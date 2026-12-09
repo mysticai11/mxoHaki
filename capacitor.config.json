@@ -1,0 +1,8 @@
+{
+  "appId": "com.haki.strength",
+  "appName": "Haki",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#0E0F11"
+  }
+}
