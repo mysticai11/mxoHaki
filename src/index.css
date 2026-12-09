@@ -1,0 +1,172 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/assets/fonts/JetBrainsMono-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/assets/fonts/JetBrainsMono-Medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('/assets/fonts/JetBrainsMono-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --wavefront-x: 50vw;
+  --wavefront-y: 50vh;
+  --wavefront-r: 150vmax;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    overflow-x: clip;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-y: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  input,
+  textarea,
+  [contenteditable='true'] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  button,
+  [role="button"],
+  a {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  [role="tab"]:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #5e9474;
+    outline-offset: 2px;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+}
+
+.font-display {
+  font-family: 'Fraunces', Georgia, serif;
+  font-optical-sizing: auto;
+  font-style: normal;
+  font-feature-settings: 'swsh' 0, 'ss01' 0, 'liga' 0;
+  font-variation-settings: 'WONK' 0, 'SOFT' 0;
+}
+
+.font-sans-ui {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 4-Level Architectural Canvas Backdrop (Layer 0 sits above this with taut acoustic strings) */
+[data-theme='dark'] .haki-canvas {
+  background-color: #0e0f11;
+  color: #f3f1ea;
+}
+
+[data-theme='light'] .haki-canvas {
+  background-color: #f1ede4;
+  color: #141518;
+}
+
+/* Specular top lip for L1 Dark Carbon cards */
+.haki-card-dark {
+  background-color: #151619;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+}
+
+.haki-card-light {
+  background-color: #faf8f4;
+  border: 1px solid rgba(20, 21, 24, 0.085);
+  box-shadow: 0 6px 14px rgba(20, 21, 24, 0.05);
+}
+
+/* Circular 580ms WavefrontThemeReveal via native View Transitions API */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+  animation: haki-wavefront-reveal 580ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
+@keyframes haki-wavefront-reveal {
+  from {
+    clip-path: circle(0px at var(--wavefront-x) var(--wavefront-y));
+  }
+  to {
+    clip-path: circle(var(--wavefront-r) at var(--wavefront-x) var(--wavefront-y));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-new(root) {
+    animation-duration: 1ms !important;
+  }
+}
+
+/* Native-clean scrollbars */
+::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.18);
+  border-radius: 999px;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

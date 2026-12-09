@@ -1,0 +1,799 @@
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { motion, useMotionValue, useSpring, useTransform } from 'motion/react';
+import { ChevronRight, RotateCw } from 'lucide-react';
+import backDarkPng from '../../assets/anatomy/back_dark.png';
+import backLightPng from '../../assets/anatomy/back_light.png';
+import frontDarkPng from '../../assets/anatomy/front_dark.png';
+import frontLightPng from '../../assets/anatomy/front_light.png';
+import type { FatigueRegionId, RegionRecoveryState } from '../../domain/fatigue';
+import {
+  ANATOMY_VIEWBOX_HEIGHT,
+  ANATOMY_VIEWBOX_WIDTH,
+  BACK_ANATOMY_REGIONS,
+  FRONT_ANATOMY_REGIONS,
+  type AnatomyRegionSpec,
+  type AnatomySide,
+} from '../../graphics/anatomy/anatomyVectors';
+import { useTheme } from '../../theme';
+import { prefersReducedMotion } from './engine';
+import { haptic } from './haptics';
+import { SPRING } from './tokens';
+
+export interface AnatomyFigureMotionProps {
+  readonly side: AnatomySide;
+  readonly onChangeSide: (side: AnatomySide) => void;
+  readonly selectedRegionId: string;
+  readonly onSelectRegion: (region: AnatomyRegionSpec) => void;
+  readonly onInspectRegion: (region: AnatomyRegionSpec) => void;
+  readonly recoveryMap: Readonly<Record<FatigueRegionId, RegionRecoveryState>>;
+}
+
+const ANATOMY_ART = {
+  dark: {
+    front: frontDarkPng,
+    back: backDarkPng,
+  },
+  light: {
+    front: frontLightPng,
+    back: backLightPng,
+  },
+} as const;
+
+const ALL_ANATOMY_SRCS: readonly string[] = [
+  frontDarkPng,
+  backDarkPng,
+  frontLightPng,
+  backLightPng,
+];
+
+/**
+ * Module-level decoded plate cache: once a studio plate has been decoded once,
+ * all subsequent Front↔Back flips and tab revisits mount with 0ms loader delay.
+ */
+const decodedPlateCache = new Set<string>();
+const inflightPlateLoads = new Map<string, Promise<boolean>>();
+
+function decodePlateAsset(src: string): Promise<boolean> {
+  if (decodedPlateCache.has(src)) return Promise.resolve(true);
+  const existing = inflightPlateLoads.get(src);
+  if (existing) return existing;
+
+  const promise = new Promise<boolean>((resolve) => {
+    if (typeof window === 'undefined' || typeof Image === 'undefined') {
+      decodedPlateCache.add(src);
+      resolve(true);
+      return;
+    }
+
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      if (ok) decodedPlateCache.add(src);
+      inflightPlateLoads.delete(src);
+      resolve(ok);
+    };
+
+    // Guardrail #3: safety timeout (~1400ms) so an unavailable/slow decode never traps the trace
+    const timeoutId = window.setTimeout(() => finish(true), 1400);
+
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img
+          .decode()
+          .then(() => finish(true))
+          .catch(() => finish(true));
+      } else {
+        finish(true);
+      }
+    };
+    img.onerror = () => finish(false);
+    img.src = src;
+
+    if (img.complete && img.naturalWidth > 0) {
+      if (typeof img.decode === 'function') {
+        img
+          .decode()
+          .then(() => finish(true))
+          .catch(() => finish(true));
+      } else {
+        finish(true);
+      }
+    }
+  });
+
+  inflightPlateLoads.set(src, promise);
+  return promise;
+}
+
+let prewarmedAllPlates = false;
+function prewarmAllAnatomyPlates(): void {
+  if (prewarmedAllPlates) return;
+  prewarmedAllPlates = true;
+  for (const src of ALL_ANATOMY_SRCS) {
+    void decodePlateAsset(src);
+  }
+}
+
+/**
+ * Sculptural Architectural Blueprint Contour Overlay
+ * Rendered strictly while an uncached studio plate is decoding.
+ * Uses hairline contour paths + registration ticks (zero spinners, zero shimmer bars).
+ */
+function ArchitecturalAnatomyTrace({
+  viewBox,
+  regions,
+  strokeColor,
+  axisColor,
+  reduced,
+}: {
+  readonly viewBox: string;
+  readonly regions: readonly AnatomyRegionSpec[];
+  readonly strokeColor: string;
+  readonly axisColor: string;
+  readonly reduced: boolean;
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox={viewBox}
+      preserveAspectRatio="xMidYMid meet"
+      className="pointer-events-none absolute inset-0 z-10 w-full h-full select-none"
+    >
+      {/* Vertical centerline + quiet anatomical registration ticks */}
+      <line x1="120" y1="22" x2="120" y2="454" stroke={axisColor} strokeWidth="0.65" strokeDasharray="3 4" />
+      <line x1="56" y1="104" x2="184" y2="104" stroke={axisColor} strokeWidth="0.6" />
+      <line x1="68" y1="216" x2="172" y2="216" stroke={axisColor} strokeWidth="0.6" />
+      <line x1="76" y1="336" x2="164" y2="336" stroke={axisColor} strokeWidth="0.6" />
+
+      {/* Hairline contour draw along the anatomical muscle silhouettes */}
+      {regions.map((region, rIdx) =>
+        region.paths.map((d, pIdx) => (
+          <motion.path
+            key={`trace-${region.id}-${pIdx}`}
+            d={d}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth="0.85"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+            initial={reduced ? { pathLength: 1, opacity: 0.42 } : { pathLength: 0, opacity: 0.12 }}
+            animate={{ pathLength: 1, opacity: 0.45 }}
+            transition={
+              reduced
+                ? { duration: 0 }
+                : {
+                    duration: 0.58,
+                    delay: Math.min(0.24, rIdx * 0.025),
+                    ease: [0.22, 1, 0.36, 1],
+                  }
+            }
+          />
+        ))
+      )}
+    </svg>
+  );
+}
+
+/**
+ * AnatomyFigureMotion v3 — Locally Bundled Studio Anatomy + Blended Vector Muscle Overlay
+ *
+ * - Guardrail #2: Uses locally bundled repository PNGs from `src/assets/anatomy/` (100% offline-safe).
+ * - Locks both `<img>` and `<svg>` inside the exact same calibrated 240×460 aspect container with
+ *   theme-appropriate blend modes (`screen` on Dark Carbon, `multiply` on Daylight Paper) so
+ *   muscle highlights integrate organically without flat sticker fills.
+ * - Point 27: Strict horizontal gesture lock (`|dx| > 10 && |dx| > |dy| * 1.5`) so vertical
+ *   scrolling starting over the anatomy figure always wins cleanly.
+ * - Point 18: Includes quiet 2-item non-color legend (`Fresh` / `Worked`).
+ */
+export function AnatomyFigureMotion({
+  side,
+  onChangeSide,
+  selectedRegionId,
+  onSelectRegion,
+  onInspectRegion,
+  recoveryMap,
+}: AnatomyFigureMotionProps) {
+  const { palette, mode } = useTheme();
+  const reduced = prefersReducedMotion();
+
+  const uid = useId().replace(/:/g, '');
+  const angleRaw = useMotionValue(side === 'front' ? 0 : 180);
+  const angle = useSpring(angleRaw, SPRING.settle);
+  const [renderedSide, setRenderedSide] = useState<AnatomySide>(side);
+  const [imgFailed, setImgFailed] = useState(false);
+
+  const artSrc = ANATOMY_ART[mode][renderedSide];
+  const [plateReady, setPlateReady] = useState<boolean>(() => decodedPlateCache.has(artSrc));
+
+  useEffect(() => {
+    prewarmAllAnatomyPlates();
+  }, []);
+
+  useEffect(() => {
+    if (decodedPlateCache.has(artSrc)) {
+      setPlateReady(true);
+      setImgFailed(false);
+      return;
+    }
+    let cancelled = false;
+    setPlateReady(false);
+    void decodePlateAsset(artSrc).then((ok) => {
+      if (cancelled) return;
+      if (ok) {
+        setImgFailed(false);
+        setPlateReady(true);
+      } else {
+        setImgFailed(true);
+        setPlateReady(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [artSrc]);
+
+  useEffect(() => {
+    setRenderedSide(side);
+    angleRaw.set(side === 'front' ? 0 : 180);
+  }, [side, angleRaw]);
+
+  const figureScaleX = useTransform(angle, (deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return Math.max(0.14, Math.abs(Math.cos(rad)));
+  });
+
+  const turnSheenOpacity = useTransform(angle, (deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return Math.sin(rad) * 0.18;
+  });
+
+  const dragRef = useRef<{
+    active: boolean;
+    axis: 'none' | 'horizontal' | 'vertical';
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    startAngle: number;
+    didDrag: boolean;
+    crossedMid: boolean;
+  }>({
+    active: false,
+    axis: 'none',
+    pointerId: null,
+    startX: 0,
+    startY: 0,
+    startAngle: 0,
+    didDrag: false,
+    crossedMid: false,
+  });
+
+  useEffect(() => {
+    const settleInterruptedDrag = () => {
+      const st = dragRef.current;
+      if (!st.active) return;
+      st.active = false;
+      st.pointerId = null;
+      const targetSide: AnatomySide = angleRaw.get() >= 90 ? 'back' : 'front';
+      angleRaw.set(targetSide === 'front' ? 0 : 180);
+      setRenderedSide(targetSide);
+    };
+    window.addEventListener('blur', settleInterruptedDrag);
+    document.addEventListener('visibilitychange', settleInterruptedDrag);
+    return () => {
+      window.removeEventListener('blur', settleInterruptedDrag);
+      document.removeEventListener('visibilitychange', settleInterruptedDrag);
+    };
+  }, [angleRaw]);
+
+  const flipSide = () => {
+    const next: AnatomySide = renderedSide === 'front' ? 'back' : 'front';
+    haptic.medium();
+    setRenderedSide(next);
+    angleRaw.set(next === 'front' ? 0 : 180);
+    onChangeSide(next);
+  };
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    dragRef.current = {
+      active: true,
+      axis: 'none',
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startAngle: renderedSide === 'front' ? 0 : 180,
+      didDrag: false,
+      crossedMid: false,
+    };
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragRef.current;
+    if (!st.active || st.pointerId !== e.pointerId || reduced) return;
+
+    const dx = e.clientX - st.startX;
+    const dy = e.clientY - st.startY;
+
+    if (st.axis === 'none') {
+      if (Math.abs(dy) > 9 && Math.abs(dy) > Math.abs(dx)) {
+        st.axis = 'vertical';
+        st.active = false;
+        return;
+      }
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+        st.axis = 'horizontal';
+        st.didDrag = true;
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      } else {
+        return;
+      }
+    }
+
+    if (st.axis !== 'horizontal') return;
+    const nextAngle = Math.max(0, Math.min(180, st.startAngle + dx * 0.92));
+    angleRaw.set(nextAngle);
+
+    const nextSide: AnatomySide = nextAngle >= 90 ? 'back' : 'front';
+    if (nextSide !== renderedSide) {
+      setRenderedSide(nextSide);
+      if (!st.crossedMid) {
+        st.crossedMid = true;
+        haptic.medium();
+      }
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragRef.current;
+    if (!st.active) return;
+    st.active = false;
+    if (st.pointerId !== null) {
+      try {
+        if (e.currentTarget.hasPointerCapture(st.pointerId)) {
+          e.currentTarget.releasePointerCapture(st.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      st.pointerId = null;
+    }
+    if (st.axis !== 'horizontal') return;
+
+    const currentAngle = angleRaw.get();
+    const targetSide: AnatomySide = currentAngle >= 90 ? 'back' : 'front';
+    angleRaw.set(targetSide === 'front' ? 0 : 180);
+    setRenderedSide(targetSide);
+    if (targetSide !== side) {
+      onChangeSide(targetSide);
+    }
+  };
+
+  const regions = renderedSide === 'front' ? FRONT_ANATOMY_REGIONS : BACK_ANATOMY_REGIONS;
+  const activeRegion = regions.find((r) => r.id === selectedRegionId) ?? regions[0];
+  const activeRecovery = recoveryMap[activeRegion.id as FatigueRegionId];
+  const activeFreshness = Math.round(activeRecovery?.freshnessPct ?? 100);
+  const activeWorked = activeFreshness < 85;
+
+  const workedCount = Object.values(recoveryMap).filter(
+    (r) => (r?.freshnessPct ?? 100) < 85,
+  ).length;
+
+  const maskStyle: React.CSSProperties | undefined = imgFailed
+    ? undefined
+    : {
+        maskImage: `url(${artSrc})`,
+        WebkitMaskImage: `url(${artSrc})`,
+        maskSize: 'contain',
+        WebkitMaskSize: 'contain',
+        maskRepeat: 'no-repeat',
+        WebkitMaskRepeat: 'no-repeat',
+        maskPosition: 'center',
+        WebkitMaskPosition: 'center',
+        maskMode: 'alpha',
+      };
+
+  const muscleCrimson = mode === 'dark' ? '#B93E46' : '#C23B43';
+  const blurFilterId = `haki-anat-feather-${uid}-${renderedSide}-${mode}`;
+  const svgViewBox = imgFailed
+    ? `0 0 ${ANATOMY_VIEWBOX_WIDTH} ${ANATOMY_VIEWBOX_HEIGHT}`
+    : renderedSide === 'front'
+      ? '20 13 200 456'
+      : '22 14 196 476';
+
+  const getSorenessIntensity = (freshnessPct: number): number => {
+    if (freshnessPct >= 85) return 0;
+    const t = Math.max(0, Math.min(1, (85 - freshnessPct) / 85));
+    return t;
+  };
+
+  return (
+    <section
+      className="rounded-[22px] border p-4 transition-colors"
+      style={{
+        backgroundColor: palette.surface,
+        borderColor: palette.hairline,
+        boxShadow:
+          mode === 'dark'
+            ? 'inset 0 1px 0 rgba(255,255,255,0.065), 0 8px 24px rgba(0,0,0,0.34)'
+            : '0 2px 12px rgba(20,21,24,0.05)',
+      }}
+    >
+      {/* Header Row */}
+      <div className="flex items-start justify-between gap-2 mb-1">
+        <div className="min-w-0">
+          <h2
+            className="font-display text-[19px] font-medium leading-tight"
+            style={{ color: palette.inkPrimary }}
+          >
+            Muscle Recovery
+          </h2>
+          <p className="text-[12.5px] mt-0.5 leading-snug" style={{ color: palette.inkSecondary }}>
+            {workedCount === 0
+              ? 'All muscles fresh'
+              : `${workedCount} ${workedCount === 1 ? 'muscle' : 'muscles'} recovering`}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={flipSide}
+          aria-label={`Flip body to ${renderedSide === 'front' ? 'back' : 'front'} view`}
+          className="shrink-0 min-h-[44px] min-w-[44px] px-3.5 rounded-full border text-[12px] font-medium flex items-center gap-1.5 transition-transform active:scale-[0.96] cursor-pointer"
+          style={{
+            backgroundColor: palette.surfaceElevated,
+            borderColor: palette.hairlineStrong,
+            color: palette.inkPrimary,
+          }}
+        >
+          <RotateCw className="w-3.5 h-3.5" style={{ color: palette.inkSecondary }} strokeWidth={1.9} />
+          <span>{renderedSide === 'front' ? 'Front' : 'Back'}</span>
+        </button>
+      </div>
+
+      {/* Interactive 3D Drag Stage (Calibrated Silhouette Container) */}
+      <div
+        onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
+        className="relative flex items-center justify-center py-2 touch-pan-y select-none cursor-grab active:cursor-grabbing overflow-hidden rounded-[16px]"
+        style={{ contain: 'layout paint' }}
+      >
+        {/* Subtle 3D Turn Specular Sheen */}
+        {!reduced && (
+          <motion.div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              opacity: turnSheenOpacity,
+              background:
+                mode === 'dark'
+                  ? 'radial-gradient(ellipse at center, rgba(243,241,234,0.22) 0%, transparent 65%)'
+                  : 'radial-gradient(ellipse at center, rgba(20,21,24,0.14) 0%, transparent 65%)',
+            }}
+          />
+        )}
+
+        <motion.div
+          style={{
+            scaleX: reduced ? 1 : figureScaleX,
+            isolation: 'isolate',
+            aspectRatio: renderedSide === 'front' ? '373 / 791' : '359 / 792',
+          }}
+          className="relative w-[186px] flex items-center justify-center"
+        >
+          {/* Sculptural Architectural Blueprint Trace (strictly while uncached plate decodes; 0ms when cached) */}
+          {!plateReady && !imgFailed && (
+            <ArchitecturalAnatomyTrace
+              viewBox={svgViewBox}
+              regions={regions}
+              strokeColor={mode === 'dark' ? 'rgba(243,241,234,0.52)' : 'rgba(20,21,24,0.42)'}
+              axisColor={mode === 'dark' ? 'rgba(243,241,234,0.14)' : 'rgba(20,21,24,0.12)'}
+              reduced={reduced}
+            />
+          )}
+
+          {/* Layer A: Real Locally Bundled Studio Anatomy PNG (Monochrome Sculptural Plate) */}
+          {!imgFailed && (
+            <img
+              src={artSrc}
+              alt={`${renderedSide} anatomical muscle diagram`}
+              draggable={false}
+              decoding="async"
+              onLoad={() => {
+                decodedPlateCache.add(artSrc);
+                setPlateReady(true);
+              }}
+              onError={() => {
+                setImgFailed(true);
+                setPlateReady(true);
+              }}
+              className="pointer-events-none absolute inset-0 w-full h-full object-contain select-none"
+              style={{
+                opacity: plateReady ? 1 : 0,
+                transform: plateReady || reduced ? 'scale(1)' : 'scale(0.985)',
+                transition: reduced ? 'none' : 'opacity 260ms cubic-bezier(0.22,1,0.36,1), transform 260ms cubic-bezier(0.22,1,0.36,1)',
+                filter:
+                  mode === 'dark'
+                    ? 'grayscale(1) contrast(1.08) brightness(0.95)'
+                    : 'grayscale(1) contrast(1.06) brightness(1.02)',
+              }}
+            />
+          )}
+
+          {/* Layer B1: Primary Clinical Recovery Chromatic SVG (Skipped entirely when workedCount === 0 for 0% idle GPU filter cost) */}
+          {workedCount > 0 && plateReady && (
+            <svg
+              aria-hidden="true"
+              viewBox={svgViewBox}
+              preserveAspectRatio={imgFailed ? 'xMidYMid meet' : 'none'}
+              className="pointer-events-none absolute inset-0 z-10 w-full h-full select-none"
+              style={{
+                ...maskStyle,
+                mixBlendMode: imgFailed ? 'normal' : mode === 'dark' ? 'color' : 'multiply',
+              }}
+            >
+              <defs>
+                <filter id={blurFilterId} x="-15%" y="-15%" width="130%" height="130%">
+                  <feGaussianBlur stdDeviation="2.0" />
+                </filter>
+              </defs>
+
+              {/* Softly feathered recovery fills for unselected worked muscles */}
+              <g filter={imgFailed ? undefined : `url(#${blurFilterId})`}>
+                {regions.map((region) => {
+                  const rec = recoveryMap[region.id as FatigueRegionId];
+                  const freshness = rec?.freshnessPct ?? 100;
+                  const isSelected = region.id === activeRegion.id;
+                  const intensity = getSorenessIntensity(freshness);
+                  if (intensity <= 0 || isSelected) return null;
+
+                  const fillOpacity = 0.32 + intensity * 0.36;
+
+                  return (
+                    <g key={`soft-${region.id}`}>
+                      {region.paths.map((d, idx) => (
+                        <path
+                          key={`soft-${region.id}-p-${idx}`}
+                          d={d}
+                          fill={muscleCrimson}
+                          fillOpacity={fillOpacity}
+                          stroke="none"
+                          style={{ transition: 'fill-opacity 220ms ease' }}
+                        />
+                      ))}
+                    </g>
+                  );
+                })}
+              </g>
+
+              {/* Crisp fill for the actively selected muscle (if worked) */}
+              {regions.map((region) => {
+                const isSelected = region.id === activeRegion.id;
+                if (!isSelected) return null;
+                const rec = recoveryMap[region.id as FatigueRegionId];
+                const freshness = rec?.freshnessPct ?? 100;
+                const intensity = getSorenessIntensity(freshness);
+                if (intensity <= 0) return null;
+
+                const fillOpacity = Math.min(0.72, 0.38 + intensity * 0.34);
+
+                return (
+                  <g key={`sel-fill-${region.id}`}>
+                    {region.paths.map((d, idx) => (
+                      <path
+                        key={`sel-fill-${region.id}-p-${idx}`}
+                        d={d}
+                        fill={muscleCrimson}
+                        fillOpacity={fillOpacity}
+                        stroke="none"
+                        style={{ transition: 'fill-opacity 180ms ease' }}
+                      />
+                    ))}
+                  </g>
+                );
+              })}
+            </svg>
+          )}
+
+          {/* Layer B2: Dark Carbon Subtle Multiply Depth Layer (Skipped when workedCount === 0) */}
+          {workedCount > 0 && plateReady && !imgFailed && mode === 'dark' && (
+            <svg
+              aria-hidden="true"
+              viewBox={svgViewBox}
+              preserveAspectRatio="none"
+              className="pointer-events-none absolute inset-0 z-10 w-full h-full select-none"
+              style={{
+                ...maskStyle,
+                mixBlendMode: 'multiply',
+              }}
+            >
+              <defs>
+                <filter id={`${blurFilterId}-depth`} x="-15%" y="-15%" width="130%" height="130%">
+                  <feGaussianBlur stdDeviation="2.0" />
+                </filter>
+              </defs>
+              <g filter={`url(#${blurFilterId}-depth)`}>
+                {regions.map((region) => {
+                  const rec = recoveryMap[region.id as FatigueRegionId];
+                  const freshness = rec?.freshnessPct ?? 100;
+                  const intensity = getSorenessIntensity(freshness);
+                  if (intensity <= 0) return null;
+
+                  const depthOpacity = 0.14 + intensity * 0.14;
+                  return (
+                    <g key={`depth-${region.id}`}>
+                      {region.paths.map((d, idx) => (
+                        <path
+                          key={`depth-${region.id}-p-${idx}`}
+                          d={d}
+                          fill={muscleCrimson}
+                          fillOpacity={depthOpacity}
+                          stroke="none"
+                        />
+                      ))}
+                    </g>
+                  );
+                })}
+              </g>
+            </svg>
+          )}
+
+          {/* Layer B3: Interactive Hit Layer + Crisp 1px Hairline Rim ONLY on Selected Muscle */}
+          <svg
+            viewBox={svgViewBox}
+            preserveAspectRatio={imgFailed ? 'xMidYMid meet' : 'none'}
+            className="relative z-20 w-full h-full select-none"
+            style={maskStyle}
+            role="img"
+            aria-label={`${renderedSide} interactive muscle selector`}
+          >
+            {regions.map((region) => {
+              const rec = recoveryMap[region.id as FatigueRegionId];
+              const freshness = rec?.freshnessPct ?? 100;
+              const isSelected = region.id === activeRegion.id;
+              const isWorked = freshness < 85;
+
+              const selectedRimColor =
+                mode === 'dark' ? 'rgba(243,241,234,0.55)' : 'rgba(20,21,24,0.45)';
+              const freshSelectTint =
+                mode === 'dark' ? 'rgba(243,241,234,0.08)' : 'rgba(20,21,24,0.07)';
+
+              return (
+                <g
+                  key={region.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${region.label}: ${Math.round(freshness)}% fresh`}
+                  onClick={(e) => {
+                    if (dragRef.current.didDrag) {
+                      e.stopPropagation();
+                      return;
+                    }
+                    haptic.tick();
+                    onSelectRegion(region);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      haptic.tick();
+                      onSelectRegion(region);
+                    }
+                  }}
+                  className="cursor-pointer outline-none"
+                >
+                  {region.paths.map((d, idx) => (
+                    <path
+                      key={`${region.id}-hit-${idx}`}
+                      d={d}
+                      fill={
+                        imgFailed
+                          ? isWorked
+                            ? muscleCrimson
+                            : palette.anatomyNeutral
+                          : isSelected && !isWorked
+                            ? freshSelectTint
+                            : 'rgba(0,0,0,0.001)'
+                      }
+                      fillOpacity={imgFailed ? (isWorked ? 0.55 : 0.85) : 1}
+                      stroke={isSelected ? selectedRimColor : imgFailed ? palette.anatomyRim : 'none'}
+                      strokeWidth={isSelected ? 1.15 : imgFailed ? 0.8 : 0}
+                      vectorEffect="non-scaling-stroke"
+                      style={{ transition: 'stroke-opacity 160ms ease, fill 160ms ease' }}
+                    />
+                  ))}
+                </g>
+              );
+            })}
+          </svg>
+        </motion.div>
+      </div>
+
+      {/* Quiet 2-Item Legend (Point 18) + Turn Hint */}
+      <div
+        className="flex items-center justify-between px-1 py-1.5 text-[11.5px]"
+        style={{ color: palette.inkTertiary }}
+      >
+        <div className="flex items-center gap-4">
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className="w-2.5 h-2.5 rounded-full border"
+              style={{
+                backgroundColor: palette.anatomyNeutral,
+                borderColor: palette.anatomyRim,
+              }}
+            />
+            Fresh
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className="w-2.5 h-2.5 rounded-full"
+              style={{ backgroundColor: muscleCrimson }}
+            />
+            Worked
+          </span>
+        </div>
+        <span style={{ color: palette.inkMuted }}>Drag to turn</span>
+      </div>
+
+      {/* Selected Muscle Callout Row */}
+      <motion.button
+        key={activeRegion.id}
+        type="button"
+        initial={reduced ? false : { opacity: 0.82, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={SPRING.callout}
+        onClick={() => {
+          haptic.tick();
+          onInspectRegion(activeRegion);
+        }}
+        className="mt-1.5 w-full min-w-0 min-h-[54px] rounded-[15px] border px-3.5 py-3 flex items-center justify-between gap-3 text-left transition-transform active:scale-[0.985] cursor-pointer"
+        style={{
+          backgroundColor: palette.well,
+          borderColor: activeWorked ? palette.dangerBorder : palette.wellBorder,
+        }}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0">
+            <span
+              className="text-[14px] font-semibold leading-tight break-words line-clamp-2"
+              style={{ color: palette.inkPrimary }}
+            >
+              {activeRegion.label}
+            </span>
+            <span style={{ color: palette.inkMuted }}>·</span>
+            <span
+              className="text-[12px] font-medium shrink-0"
+              style={{ color: activeWorked ? palette.muscleLoaded : palette.sage }}
+            >
+              {activeWorked ? 'Recovering' : 'Fresh'}
+            </span>
+          </div>
+          <p className="text-[12px] mt-0.5 leading-snug break-words" style={{ color: palette.inkTertiary }}>
+            {activeRecovery && activeRecovery.hoursRemaining > 0
+              ? `Ready in ~${Math.ceil(activeRecovery.hoursRemaining)}h · View exercises`
+              : 'Ready to train · View exercises'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <span
+            className="font-mono-num text-[14px] font-semibold"
+            style={{ color: activeWorked ? palette.muscleLoaded : palette.inkPrimary }}
+          >
+            {activeFreshness}%
+          </span>
+          <ChevronRight className="w-4 h-4" style={{ color: palette.inkMuted }} />
+        </div>
+      </motion.button>
+    </section>
+  );
+}

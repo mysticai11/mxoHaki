@@ -1,0 +1,1100 @@
+{
+  "app": "haki",
+  "version": "3.0.0",
+  "schemaVersion": 3,
+  "exportedAt": "2026-12-04T12:00:00.000Z",
+  "theme": "dark",
+  "activeProfileId": "default",
+  "profiles": [
+    {
+      "id": "default",
+      "name": "Arjun Mehta",
+      "tagline": "Lean hypertrophy block",
+      "unit": "kg",
+      "defaultRestSeconds": 90,
+      "autoStartRest": true,
+      "hapticsEnabled": true,
+      "soundEnabled": false,
+      "weightIncrementKg": 2.5,
+      "weightIncrementLb": 5,
+      "hasCompletedSetup": true,
+      "hasDismissedEffortTip": false,
+      "lastBackupAt": "2026-12-01T12:00:00.000Z",
+      "createdAt": "2026-01-01T08:00:00.000Z",
+      "schemaVersion": 3,
+      "activeProgramId": "fullbody-3day-v1",
+      "program": {
+        "id": "fullbody-3day-v1",
+        "name": "Full Body 3-Day",
+        "version": 1,
+        "weekSchedule": {
+          "0": {
+            "rest": true
+          },
+          "1": {
+            "dayId": "A"
+          },
+          "2": {
+            "rest": true
+          },
+          "3": {
+            "dayId": "B"
+          },
+          "4": {
+            "rest": true
+          },
+          "5": {
+            "dayId": "C"
+          },
+          "6": {
+            "rest": true
+          }
+        },
+        "days": [
+          {
+            "id": "A",
+            "title": "Full Body A",
+            "lifts": [
+              {
+                "exerciseId": "incline_bench",
+                "sets": 2,
+                "repMin": 6,
+                "repMax": 10,
+                "restSec": 150,
+                "alternates": [
+                  "incline_db_press"
+                ]
+              },
+              {
+                "exerciseId": "lat_pulldown",
+                "sets": 3,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 120,
+                "cue": "Elbows down toward hips, full stretch at the top"
+              },
+              {
+                "exerciseId": "lateral_raise_machine",
+                "sets": 3,
+                "repMin": 12,
+                "repMax": 15,
+                "restSec": 60,
+                "alternates": [
+                  "lateral_raise_db"
+                ],
+                "increment": 1.25
+              },
+              {
+                "exerciseId": "leg_press",
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 150
+              },
+              {
+                "exerciseId": "machine_row",
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 120
+              },
+              {
+                "exerciseId": "pec_deck",
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "restSec": 75,
+                "cue": "Slow lowering, hold the stretch",
+                "increment": 1.25
+              },
+              {
+                "exerciseId": "ez_bar_curl",
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 90
+              }
+            ]
+          },
+          {
+            "id": "B",
+            "title": "Full Body B",
+            "lifts": [
+              {
+                "exerciseId": "bench",
+                "sets": 2,
+                "repMin": 6,
+                "repMax": 10,
+                "restSec": 150,
+                "alternates": [
+                  "machine_chest_press"
+                ]
+              },
+              {
+                "exerciseId": "machine_row",
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 120
+              },
+              {
+                "exerciseId": "rdl",
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 150
+              },
+              {
+                "exerciseId": "shoulder_press_machine",
+                "sets": 2,
+                "repMin": 6,
+                "repMax": 10,
+                "restSec": 120
+              },
+              {
+                "exerciseId": "leg_extension",
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "restSec": 90,
+                "increment": 1.25
+              },
+              {
+                "exerciseId": "lateral_raise_db",
+                "sets": 3,
+                "repMin": 12,
+                "repMax": 15,
+                "restSec": 60,
+                "alternates": [
+                  "lateral_raise_machine"
+                ],
+                "increment": 1.25
+              },
+              {
+                "exerciseId": "overhead_triceps_ext",
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "restSec": 90,
+                "cue": "Deep stretch at the bottom"
+              }
+            ]
+          },
+          {
+            "id": "C",
+            "title": "Full Body C",
+            "lifts": [
+              {
+                "exerciseId": "incline_db_press",
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 120
+              },
+              {
+                "exerciseId": "neutral_lat_pulldown",
+                "sets": 3,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 90
+              },
+              {
+                "exerciseId": "leg_extension",
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "restSec": 90,
+                "increment": 1.25
+              },
+              {
+                "exerciseId": "leg_curl",
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "restSec": 90
+              },
+              {
+                "exerciseId": "lateral_raise_machine",
+                "sets": 3,
+                "repMin": 12,
+                "repMax": 15,
+                "restSec": 60,
+                "alternates": [
+                  "lateral_raise_db"
+                ],
+                "increment": 1.25
+              },
+              {
+                "exerciseId": "triceps_pushdown",
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "restSec": 90
+              },
+              {
+                "exerciseId": "incline_db_curl",
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "restSec": 75,
+                "cue": "Stretch at the bottom"
+              }
+            ]
+          }
+        ],
+        "block": {
+          "startDate": "2026-01-05",
+          "lengthWeeks": 8,
+          "deload": false
+        },
+        "targets": {
+          "chest": 8,
+          "back": 10,
+          "shoulders": 11,
+          "quads": 6,
+          "hamstrings": 4,
+          "glutes": 0,
+          "biceps": 4,
+          "triceps": 4,
+          "calves": 0,
+          "core": 0
+        }
+      },
+      "split": {
+        "id": "fullbody-3day-v1",
+        "name": "Full Body 3-Day",
+        "description": "3-day block · 8 weeks",
+        "isProgram": true,
+        "programId": "fullbody-3day-v1",
+        "days": {
+          "0": {
+            "name": "Rest Day",
+            "title": "Rest Day",
+            "dayId": null,
+            "isRest": true,
+            "exercises": []
+          },
+          "1": {
+            "name": "Full Body A",
+            "title": "Full Body A",
+            "dayId": "A",
+            "isRest": false,
+            "exercises": [
+              {
+                "id": "incline_bench",
+                "exerciseId": "incline_bench",
+                "name": "Incline Barbell Bench Press",
+                "muscle": "chest",
+                "primaryMuscle": "chest",
+                "secondaryMuscle": "shoulders",
+                "equipment": "barbell",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 6,
+                "repMax": 10,
+                "reps": "6-10",
+                "rest": 150,
+                "restSeconds": 150,
+                "alternates": [
+                  "incline_db_press"
+                ],
+                "cue": "30-degree incline for upper chest"
+              },
+              {
+                "id": "lat_pulldown",
+                "exerciseId": "lat_pulldown",
+                "name": "Lat Pulldown (Wide Grip)",
+                "muscle": "back",
+                "primaryMuscle": "back",
+                "secondaryMuscle": "biceps",
+                "equipment": "cable",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 3,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 120,
+                "restSeconds": 120,
+                "cue": "Elbows down toward hips, full stretch at the top"
+              },
+              {
+                "id": "lateral_raise_machine",
+                "exerciseId": "lateral_raise_machine",
+                "name": "Machine Lateral Raise",
+                "muscle": "shoulders",
+                "primaryMuscle": "shoulders",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 3,
+                "repMin": 12,
+                "repMax": 15,
+                "reps": "12-15",
+                "rest": 60,
+                "restSeconds": 60,
+                "increment": 1.25,
+                "alternates": [
+                  "lateral_raise_db"
+                ],
+                "cue": "Drive outward through elbows"
+              },
+              {
+                "id": "leg_press",
+                "exerciseId": "leg_press",
+                "name": "Leg Press",
+                "muscle": "quads",
+                "primaryMuscle": "quads",
+                "secondaryMuscle": "glutes",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 150,
+                "restSeconds": 150,
+                "cue": "Full depth without lower back rounding"
+              },
+              {
+                "id": "machine_row",
+                "exerciseId": "machine_row",
+                "name": "Chest-Supported Machine Row",
+                "muscle": "back",
+                "primaryMuscle": "back",
+                "secondaryMuscle": "biceps",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 120,
+                "restSeconds": 120,
+                "cue": "Drive elbows back, squeeze upper and mid back"
+              },
+              {
+                "id": "pec_deck",
+                "exerciseId": "pec_deck",
+                "name": "Pec Deck / Machine Fly",
+                "muscle": "chest",
+                "primaryMuscle": "chest",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "reps": "10-15",
+                "rest": 75,
+                "restSeconds": 75,
+                "increment": 1.25,
+                "cue": "Slow lowering, hold the stretch"
+              },
+              {
+                "id": "ez_bar_curl",
+                "exerciseId": "ez_bar_curl",
+                "name": "EZ-Bar Bicep Curl",
+                "muscle": "biceps",
+                "primaryMuscle": "biceps",
+                "equipment": "barbell",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 90,
+                "restSeconds": 90,
+                "cue": "Elbows pinned at sides, strict curl"
+              }
+            ]
+          },
+          "2": {
+            "name": "Rest Day",
+            "title": "Rest Day",
+            "dayId": null,
+            "isRest": true,
+            "exercises": []
+          },
+          "3": {
+            "name": "Full Body B",
+            "title": "Full Body B",
+            "dayId": "B",
+            "isRest": false,
+            "exercises": [
+              {
+                "id": "bench",
+                "exerciseId": "bench",
+                "name": "Flat Barbell Bench Press",
+                "muscle": "chest",
+                "primaryMuscle": "chest",
+                "secondaryMuscle": "triceps",
+                "equipment": "barbell",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 6,
+                "repMax": 10,
+                "reps": "6-10",
+                "rest": 150,
+                "restSeconds": 150,
+                "alternates": [
+                  "machine_chest_press"
+                ],
+                "cue": "Upper back tight, bar to lower chest"
+              },
+              {
+                "id": "machine_row",
+                "exerciseId": "machine_row",
+                "name": "Chest-Supported Machine Row",
+                "muscle": "back",
+                "primaryMuscle": "back",
+                "secondaryMuscle": "biceps",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 120,
+                "restSeconds": 120,
+                "cue": "Drive elbows back, squeeze upper and mid back"
+              },
+              {
+                "id": "rdl",
+                "exerciseId": "rdl",
+                "name": "Romanian Deadlift",
+                "muscle": "hamstrings",
+                "primaryMuscle": "hamstrings",
+                "secondaryMuscle": "glutes",
+                "equipment": "barbell",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 150,
+                "restSeconds": 150,
+                "cue": "Push hips back, feel hamstring stretch"
+              },
+              {
+                "id": "shoulder_press_machine",
+                "exerciseId": "shoulder_press_machine",
+                "name": "Machine Shoulder Press",
+                "muscle": "shoulders",
+                "primaryMuscle": "shoulders",
+                "secondaryMuscle": "triceps",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 6,
+                "repMax": 10,
+                "reps": "6-10",
+                "rest": 120,
+                "restSeconds": 120,
+                "cue": "Keep elbows stacked under wrists"
+              },
+              {
+                "id": "leg_extension",
+                "exerciseId": "leg_extension",
+                "name": "Leg Extension Machine",
+                "muscle": "quads",
+                "primaryMuscle": "quads",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "reps": "10-15",
+                "rest": 90,
+                "restSeconds": 90,
+                "increment": 1.25,
+                "cue": "Squeeze quads at top lockout"
+              },
+              {
+                "id": "lateral_raise_db",
+                "exerciseId": "lateral_raise_db",
+                "name": "Dumbbell Lateral Raise",
+                "muscle": "shoulders",
+                "primaryMuscle": "shoulders",
+                "equipment": "dumbbell",
+                "bilateralDumbbell": true,
+                "bodyweight": false,
+                "sets": 3,
+                "repMin": 12,
+                "repMax": 15,
+                "reps": "12-15",
+                "rest": 60,
+                "restSeconds": 60,
+                "increment": 1.25,
+                "alternates": [
+                  "lateral_raise_machine"
+                ],
+                "cue": "Raise in scapular plane, control descent"
+              },
+              {
+                "id": "overhead_triceps_ext",
+                "exerciseId": "overhead_triceps_ext",
+                "name": "Overhead Cable Triceps Extension",
+                "muscle": "triceps",
+                "primaryMuscle": "triceps",
+                "equipment": "cable",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "reps": "10-15",
+                "rest": 90,
+                "restSeconds": 90,
+                "cue": "Deep stretch at the bottom"
+              }
+            ]
+          },
+          "4": {
+            "name": "Rest Day",
+            "title": "Rest Day",
+            "dayId": null,
+            "isRest": true,
+            "exercises": []
+          },
+          "5": {
+            "name": "Full Body C",
+            "title": "Full Body C",
+            "dayId": "C",
+            "isRest": false,
+            "exercises": [
+              {
+                "id": "incline_db_press",
+                "exerciseId": "incline_db_press",
+                "name": "Incline Dumbbell Press",
+                "muscle": "chest",
+                "primaryMuscle": "chest",
+                "secondaryMuscle": "shoulders",
+                "equipment": "dumbbell",
+                "bilateralDumbbell": true,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 120,
+                "restSeconds": 120,
+                "cue": "30-degree bench, press smoothly"
+              },
+              {
+                "id": "neutral_lat_pulldown",
+                "exerciseId": "neutral_lat_pulldown",
+                "name": "Neutral-Grip Lat Pulldown",
+                "muscle": "back",
+                "primaryMuscle": "back",
+                "secondaryMuscle": "biceps",
+                "equipment": "cable",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 3,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 90,
+                "restSeconds": 90,
+                "cue": "Palms facing each other, shoulder friendly"
+              },
+              {
+                "id": "leg_extension",
+                "exerciseId": "leg_extension",
+                "name": "Leg Extension Machine",
+                "muscle": "quads",
+                "primaryMuscle": "quads",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "reps": "10-15",
+                "rest": 90,
+                "restSeconds": 90,
+                "increment": 1.25,
+                "cue": "Squeeze quads at top lockout"
+              },
+              {
+                "id": "leg_curl",
+                "exerciseId": "leg_curl",
+                "name": "Seated / Lying Leg Curl",
+                "muscle": "hamstrings",
+                "primaryMuscle": "hamstrings",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "reps": "10-15",
+                "rest": 90,
+                "restSeconds": 90,
+                "cue": "Slow controlled eccentric"
+              },
+              {
+                "id": "lateral_raise_machine",
+                "exerciseId": "lateral_raise_machine",
+                "name": "Machine Lateral Raise",
+                "muscle": "shoulders",
+                "primaryMuscle": "shoulders",
+                "equipment": "machine",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 3,
+                "repMin": 12,
+                "repMax": 15,
+                "reps": "12-15",
+                "rest": 60,
+                "restSeconds": 60,
+                "increment": 1.25,
+                "alternates": [
+                  "lateral_raise_db"
+                ],
+                "cue": "Drive outward through elbows"
+              },
+              {
+                "id": "triceps_pushdown",
+                "exerciseId": "triceps_pushdown",
+                "name": "Triceps Pushdown (Bar)",
+                "muscle": "triceps",
+                "primaryMuscle": "triceps",
+                "equipment": "cable",
+                "bilateralDumbbell": false,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 10,
+                "repMax": 15,
+                "reps": "10-15",
+                "rest": 90,
+                "restSeconds": 90,
+                "cue": "Elbows tucked, full lockout"
+              },
+              {
+                "id": "incline_db_curl",
+                "exerciseId": "incline_db_curl",
+                "name": "Incline Dumbbell Curl",
+                "muscle": "biceps",
+                "primaryMuscle": "biceps",
+                "equipment": "dumbbell",
+                "bilateralDumbbell": true,
+                "bodyweight": false,
+                "sets": 2,
+                "repMin": 8,
+                "repMax": 12,
+                "reps": "8-12",
+                "rest": 75,
+                "restSeconds": 75,
+                "cue": "Stretch at the bottom"
+              }
+            ]
+          },
+          "6": {
+            "name": "Rest Day",
+            "title": "Rest Day",
+            "dayId": null,
+            "isRest": true,
+            "exercises": []
+          }
+        }
+      },
+      "weightGoal": {
+        "targetWeightKg": 74,
+        "direction": "gain",
+        "weeklyRateKg": 0.25
+      },
+      "muscleTargets": {
+        "chest": 8,
+        "back": 10,
+        "shoulders": 11,
+        "quads": 6,
+        "hamstrings": 4,
+        "glutes": 0,
+        "biceps": 4,
+        "triceps": 4,
+        "calves": 0,
+        "core": 0
+      },
+      "customExercises": [],
+      "workouts": [
+        {
+          "id": "wk_light_dec_02",
+          "dateKey": "2026-12-04",
+          "name": "Full Body A",
+          "programId": "fullbody-3day-v1",
+          "programDayId": "A",
+          "startTime": "2026-12-04T07:00:00.000Z",
+          "endTime": "2026-12-04T07:52:00.000Z",
+          "durationMinutes": 52,
+          "exercises": [
+            {
+              "id": "ex_1",
+              "exerciseId": "incline_bench",
+              "name": "Incline Barbell Bench Press",
+              "primaryMuscle": "chest",
+              "secondaryMuscle": "shoulders",
+              "equipment": "barbell",
+              "sets": [
+                {
+                  "id": "s1",
+                  "setNumber": 1,
+                  "weightKg": 40,
+                  "reps": 10,
+                  "setType": "warmup",
+                  "isCompleted": true
+                },
+                {
+                  "id": "s2",
+                  "setNumber": 2,
+                  "weightKg": 72.5,
+                  "reps": 8,
+                  "setType": "working",
+                  "isCompleted": true,
+                  "isPR": true
+                },
+                {
+                  "id": "s3",
+                  "setNumber": 3,
+                  "weightKg": 72.5,
+                  "reps": 8,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            },
+            {
+              "id": "ex_2",
+              "exerciseId": "lateral_raise_machine",
+              "name": "Machine Lateral Raise",
+              "primaryMuscle": "shoulders",
+              "equipment": "machine",
+              "incrementKg": 1.25,
+              "sets": [
+                {
+                  "id": "s4",
+                  "setNumber": 1,
+                  "weightKg": 11.25,
+                  "reps": 14,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "s5",
+                  "setNumber": 2,
+                  "weightKg": 11.25,
+                  "reps": 15,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "s6",
+                  "setNumber": 3,
+                  "weightKg": 1.25,
+                  "reps": 12,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            },
+            {
+              "id": "ex_3",
+              "exerciseId": "lat_pulldown",
+              "name": "Lat Pulldown (Wide Grip)",
+              "primaryMuscle": "back",
+              "secondaryMuscle": "biceps",
+              "equipment": "cable",
+              "sets": [
+                {
+                  "id": "s7",
+                  "setNumber": 1,
+                  "weightKg": 65,
+                  "reps": 10,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "s8",
+                  "setNumber": 2,
+                  "weightKg": 65,
+                  "reps": 10,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wk_light_dec_01",
+          "dateKey": "2026-12-02",
+          "name": "Full Body B",
+          "programId": "fullbody-3day-v1",
+          "programDayId": "B",
+          "startTime": "2026-12-02T07:00:00.000Z",
+          "endTime": "2026-12-02T07:48:00.000Z",
+          "durationMinutes": 48,
+          "exercises": [
+            {
+              "id": "ex_b1",
+              "exerciseId": "bench",
+              "name": "Flat Barbell Bench Press",
+              "primaryMuscle": "chest",
+              "secondaryMuscle": "triceps",
+              "equipment": "barbell",
+              "sets": [
+                {
+                  "id": "sb1",
+                  "setNumber": 1,
+                  "weightKg": 80,
+                  "reps": 5,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "sb2",
+                  "setNumber": 2,
+                  "weightKg": 80,
+                  "reps": 5,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            },
+            {
+              "id": "ex_b2",
+              "exerciseId": "machine_row",
+              "name": "Chest-Supported Machine Row",
+              "primaryMuscle": "back",
+              "secondaryMuscle": "biceps",
+              "equipment": "machine",
+              "sets": [
+                {
+                  "id": "sb3",
+                  "setNumber": 1,
+                  "weightKg": 60,
+                  "reps": 10,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "sb4",
+                  "setNumber": 2,
+                  "weightKg": 60,
+                  "reps": 10,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            },
+            {
+              "id": "ex_b3",
+              "exerciseId": "face_pull",
+              "name": "Face Pull (Rope)",
+              "primaryMuscle": "shoulders",
+              "secondaryMuscle": "back",
+              "equipment": "cable",
+              "sets": [
+                {
+                  "id": "sb5",
+                  "setNumber": 1,
+                  "weightKg": 25,
+                  "reps": 15,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wk_light_warmup_only",
+          "dateKey": "2026-12-01",
+          "name": "Mobility Warmup Only",
+          "startTime": "2026-12-01T07:00:00.000Z",
+          "endTime": "2026-12-01T07:15:00.000Z",
+          "durationMinutes": 15,
+          "exercises": [
+            {
+              "id": "ex_wu",
+              "exerciseId": "bench",
+              "name": "Flat Barbell Bench Press",
+              "primaryMuscle": "chest",
+              "equipment": "barbell",
+              "sets": [
+                {
+                  "id": "swu1",
+                  "setNumber": 1,
+                  "weightKg": 20,
+                  "reps": 12,
+                  "setType": "warmup",
+                  "isCompleted": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wk_light_nov_03",
+          "dateKey": "2026-11-27",
+          "name": "Full Body C",
+          "programId": "fullbody-3day-v1",
+          "programDayId": "C",
+          "startTime": "2026-11-27T07:00:00.000Z",
+          "endTime": "2026-11-27T07:45:00.000Z",
+          "durationMinutes": 45,
+          "exercises": [
+            {
+              "id": "ex_n3_1",
+              "exerciseId": "incline_bench",
+              "name": "Incline Barbell Bench Press",
+              "primaryMuscle": "chest",
+              "equipment": "barbell",
+              "sets": [
+                {
+                  "id": "sn31",
+                  "setNumber": 1,
+                  "weightKg": 70,
+                  "reps": 8,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "sn32",
+                  "setNumber": 2,
+                  "weightKg": 70,
+                  "reps": 8,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wk_light_nov_02",
+          "dateKey": "2026-11-25",
+          "name": "Full Body B",
+          "programId": "fullbody-3day-v1",
+          "programDayId": "B",
+          "startTime": "2026-11-25T07:00:00.000Z",
+          "endTime": "2026-11-25T07:45:00.000Z",
+          "durationMinutes": 45,
+          "exercises": [
+            {
+              "id": "ex_n2_1",
+              "exerciseId": "rdl",
+              "name": "Romanian Deadlift",
+              "primaryMuscle": "hamstrings",
+              "equipment": "barbell",
+              "sets": [
+                {
+                  "id": "sn21",
+                  "setNumber": 1,
+                  "weightKg": 100,
+                  "reps": 8,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "sn22",
+                  "setNumber": 2,
+                  "weightKg": 100,
+                  "reps": 8,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "wk_light_nov_01",
+          "dateKey": "2026-11-23",
+          "name": "Full Body A",
+          "programId": "fullbody-3day-v1",
+          "programDayId": "A",
+          "startTime": "2026-11-23T07:00:00.000Z",
+          "endTime": "2026-11-23T07:50:00.000Z",
+          "durationMinutes": 50,
+          "exercises": [
+            {
+              "id": "ex_n1_1",
+              "exerciseId": "pull_ups",
+              "name": "Pull-Ups",
+              "primaryMuscle": "back",
+              "equipment": "bodyweight",
+              "bodyweight": true,
+              "sets": [
+                {
+                  "id": "sn11",
+                  "setNumber": 1,
+                  "weightKg": 0,
+                  "reps": 10,
+                  "setType": "working",
+                  "isCompleted": true
+                },
+                {
+                  "id": "sn12",
+                  "setNumber": 2,
+                  "weightKg": 5,
+                  "reps": 8,
+                  "setType": "working",
+                  "isCompleted": true
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "weights": [
+        {
+          "id": "wt_01",
+          "dateKey": "2026-11-23",
+          "weightKg": 71.2
+        },
+        {
+          "id": "wt_02",
+          "dateKey": "2026-11-27",
+          "weightKg": 71.5
+        },
+        {
+          "id": "wt_03",
+          "dateKey": "2026-12-01",
+          "weightKg": 71.8
+        },
+        {
+          "id": "wt_04",
+          "dateKey": "2026-12-04",
+          "weightKg": 72
+        }
+      ],
+      "measurements": [
+        {
+          "id": "ms_01",
+          "dateKey": "2026-11-24",
+          "waistCm": 79.5,
+          "chestCm": 102,
+          "armsCm": 36.2
+        },
+        {
+          "id": "ms_02",
+          "dateKey": "2026-12-04",
+          "waistCm": 79.2,
+          "chestCm": 102.6,
+          "armsCm": 36.5
+        }
+      ]
+    }
+  ]
+}

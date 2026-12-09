@@ -1,0 +1,6 @@
+{
+  "name": "Haki",
+  "description": "Strength and hypertrophy training atlas with live anatomy recovery, progression engine, workout logger, split simulator, and encrypted local vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
