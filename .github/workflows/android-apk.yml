@@ -25,17 +25,13 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Ensure Android SDK 36 & accept licenses
+      - name: Accept Android SDK licenses (cmdline-tools)
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "Using Android SDK at: $SDK_ROOT"
-          SDKMANAGER=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1)
-          if [ -n "$SDKMANAGER" ]; then
-            chmod +x "$SDKMANAGER"
-            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-            "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
-          else
-            echo "sdkmanager not found; relying on pre-installed SDK"
+          echo "ANDROID_HOME=$SDK_ROOT"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
           fi
 
       - name: Setup Gradle
