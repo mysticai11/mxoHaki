@@ -380,7 +380,8 @@ export function AnatomyFigureMotion({
   const activeRegion = regions.find((r) => r.id === selectedRegionId) ?? regions[0];
   const activeRecovery = recoveryMap[activeRegion.id as FatigueRegionId];
   const activeFreshness = Math.round(activeRecovery?.freshnessPct ?? 100);
-  const activeWorked = activeFreshness < 85;
+  const activeState: 'fresh' | 'recovering' | 'fatigued' =
+    activeFreshness >= 85 ? 'fresh' : activeFreshness >= 50 ? 'recovering' : 'fatigued';
 
   const workedCount = Object.values(recoveryMap).filter(
     (r) => (r?.freshnessPct ?? 100) < 85,
@@ -400,7 +401,10 @@ export function AnatomyFigureMotion({
         maskMode: 'alpha',
       };
 
-  const muscleCrimson = mode === 'dark' ? '#B93E46' : '#C23B43';
+  const recoveringColor = mode === 'dark' ? '#D08452' : '#C97A4A';
+  const fatiguedColor = mode === 'dark' ? '#D64C56' : '#B83B44';
+  const recoveringBorder =
+    mode === 'dark' ? 'rgba(208, 132, 82, 0.34)' : 'rgba(201, 122, 74, 0.34)';
   const blurFilterId = `haki-anat-feather-${uid}-${renderedSide}-${mode}`;
   const svgViewBox = imgFailed
     ? `0 0 ${ANATOMY_VIEWBOX_WIDTH} ${ANATOMY_VIEWBOX_HEIGHT}`
@@ -408,10 +412,46 @@ export function AnatomyFigureMotion({
       ? '20 13 200 456'
       : '22 14 196 476';
 
-  const getSorenessIntensity = (freshnessPct: number): number => {
-    if (freshnessPct >= 85) return 0;
-    const t = Math.max(0, Math.min(1, (85 - freshnessPct) / 85));
-    return t;
+  /**
+   * Calibrated 3-state optical fill parameters (Fresh >=85%, Recovering 50-84%, Fatigued <50%).
+   * Fresh stays pure neutral sculpture (null) unless actively selected.
+   */
+  const getOpticalFillSpec = (
+    freshnessPct: number,
+  ): {
+    readonly color: string;
+    readonly pass1Opacity: number;
+    readonly pass2Opacity: number;
+  } | null => {
+    if (freshnessPct >= 85) return null;
+    if (freshnessPct >= 50) {
+      if (mode === 'dark') {
+        return {
+          color: recoveringColor,
+          pass1Opacity: 0.65,
+          pass2Opacity: 0.22,
+        };
+      }
+      const t = Math.max(0, Math.min(1, (84 - freshnessPct) / 34));
+      return {
+        color: recoveringColor,
+        pass1Opacity: 0.28 + t * 0.14,
+        pass2Opacity: 0,
+      };
+    }
+    if (mode === 'dark') {
+      return {
+        color: fatiguedColor,
+        pass1Opacity: 0.78,
+        pass2Opacity: 0.30,
+      };
+    }
+    const t = Math.max(0, Math.min(1, (50 - freshnessPct) / 50));
+    return {
+      color: fatiguedColor,
+      pass1Opacity: 0.48 + t * 0.16,
+      pass2Opacity: 0,
+    };
   };
 
   return (
@@ -524,7 +564,7 @@ export function AnatomyFigureMotion({
                 filter:
                   mode === 'dark'
                     ? 'grayscale(1) contrast(1.08) brightness(0.95)'
-                    : 'grayscale(1) contrast(1.06) brightness(1.02)',
+                    : 'grayscale(1) contrast(1.02) brightness(1.16)',
               }}
             />
           )}
@@ -543,20 +583,17 @@ export function AnatomyFigureMotion({
             >
               <defs>
                 <filter id={blurFilterId} x="-15%" y="-15%" width="130%" height="130%">
-                  <feGaussianBlur stdDeviation="2.0" />
+                  <feGaussianBlur stdDeviation="1.6" />
                 </filter>
               </defs>
 
-              {/* Softly feathered recovery fills for unselected worked muscles */}
+              {/* Softly feathered luminance-preserving fills inside the PNG silhouette mask */}
               <g filter={imgFailed ? undefined : `url(#${blurFilterId})`}>
                 {regions.map((region) => {
                   const rec = recoveryMap[region.id as FatigueRegionId];
                   const freshness = rec?.freshnessPct ?? 100;
-                  const isSelected = region.id === activeRegion.id;
-                  const intensity = getSorenessIntensity(freshness);
-                  if (intensity <= 0 || isSelected) return null;
-
-                  const fillOpacity = 0.32 + intensity * 0.36;
+                  const spec = getOpticalFillSpec(freshness);
+                  if (!spec) return null;
 
                   return (
                     <g key={`soft-${region.id}`}>
@@ -564,47 +601,20 @@ export function AnatomyFigureMotion({
                         <path
                           key={`soft-${region.id}-p-${idx}`}
                           d={d}
-                          fill={muscleCrimson}
-                          fillOpacity={fillOpacity}
+                          fill={spec.color}
+                          fillOpacity={spec.pass1Opacity}
                           stroke="none"
-                          style={{ transition: 'fill-opacity 220ms ease' }}
+                          style={{ transition: 'fill-opacity 220ms ease, fill 220ms ease' }}
                         />
                       ))}
                     </g>
                   );
                 })}
               </g>
-
-              {/* Crisp fill for the actively selected muscle (if worked) */}
-              {regions.map((region) => {
-                const isSelected = region.id === activeRegion.id;
-                if (!isSelected) return null;
-                const rec = recoveryMap[region.id as FatigueRegionId];
-                const freshness = rec?.freshnessPct ?? 100;
-                const intensity = getSorenessIntensity(freshness);
-                if (intensity <= 0) return null;
-
-                const fillOpacity = Math.min(0.72, 0.38 + intensity * 0.34);
-
-                return (
-                  <g key={`sel-fill-${region.id}`}>
-                    {region.paths.map((d, idx) => (
-                      <path
-                        key={`sel-fill-${region.id}-p-${idx}`}
-                        d={d}
-                        fill={muscleCrimson}
-                        fillOpacity={fillOpacity}
-                        stroke="none"
-                        style={{ transition: 'fill-opacity 180ms ease' }}
-                      />
-                    ))}
-                  </g>
-                );
-              })}
             </svg>
           )}
 
-          {/* Layer B2: Dark Carbon Subtle Multiply Depth Layer (Skipped when workedCount === 0) */}
+          {/* Layer B2: Dark Carbon Soft-Light Relief Lift Layer (Pass 2 of optical stack; skipped when workedCount === 0) */}
           {workedCount > 0 && plateReady && !imgFailed && mode === 'dark' && (
             <svg
               aria-hidden="true"
@@ -613,30 +623,29 @@ export function AnatomyFigureMotion({
               className="pointer-events-none absolute inset-0 z-10 w-full h-full select-none"
               style={{
                 ...maskStyle,
-                mixBlendMode: 'multiply',
+                mixBlendMode: 'soft-light',
               }}
             >
               <defs>
-                <filter id={`${blurFilterId}-depth`} x="-15%" y="-15%" width="130%" height="130%">
-                  <feGaussianBlur stdDeviation="2.0" />
+                <filter id={`${blurFilterId}-lift`} x="-15%" y="-15%" width="130%" height="130%">
+                  <feGaussianBlur stdDeviation="1.6" />
                 </filter>
               </defs>
-              <g filter={`url(#${blurFilterId}-depth)`}>
+              <g filter={`url(#${blurFilterId}-lift)`}>
                 {regions.map((region) => {
                   const rec = recoveryMap[region.id as FatigueRegionId];
                   const freshness = rec?.freshnessPct ?? 100;
-                  const intensity = getSorenessIntensity(freshness);
-                  if (intensity <= 0) return null;
+                  const spec = getOpticalFillSpec(freshness);
+                  if (!spec || spec.pass2Opacity <= 0) return null;
 
-                  const depthOpacity = 0.14 + intensity * 0.14;
                   return (
-                    <g key={`depth-${region.id}`}>
+                    <g key={`lift-${region.id}`}>
                       {region.paths.map((d, idx) => (
                         <path
-                          key={`depth-${region.id}-p-${idx}`}
+                          key={`lift-${region.id}-p-${idx}`}
                           d={d}
-                          fill={muscleCrimson}
-                          fillOpacity={depthOpacity}
+                          fill={spec.color}
+                          fillOpacity={spec.pass2Opacity}
                           stroke="none"
                         />
                       ))}
@@ -647,7 +656,7 @@ export function AnatomyFigureMotion({
             </svg>
           )}
 
-          {/* Layer B3: Interactive Hit Layer + Crisp 1px Hairline Rim ONLY on Selected Muscle */}
+          {/* Layer B3: Interactive Hit Layer + Crisp 1.1px Hairline Rim ONLY on Selected Muscle */}
           <svg
             viewBox={svgViewBox}
             preserveAspectRatio={imgFailed ? 'xMidYMid meet' : 'none'}
@@ -660,12 +669,11 @@ export function AnatomyFigureMotion({
               const rec = recoveryMap[region.id as FatigueRegionId];
               const freshness = rec?.freshnessPct ?? 100;
               const isSelected = region.id === activeRegion.id;
-              const isWorked = freshness < 85;
+              const spec = getOpticalFillSpec(freshness);
+              const isWorked = spec !== null;
 
               const selectedRimColor =
-                mode === 'dark' ? 'rgba(243,241,234,0.55)' : 'rgba(20,21,24,0.45)';
-              const freshSelectTint =
-                mode === 'dark' ? 'rgba(243,241,234,0.08)' : 'rgba(20,21,24,0.07)';
+                mode === 'dark' ? 'rgba(243,241,234,0.65)' : 'rgba(20,21,24,0.55)';
 
               return (
                 <g
@@ -697,17 +705,25 @@ export function AnatomyFigureMotion({
                       fill={
                         imgFailed
                           ? isWorked
-                            ? muscleCrimson
+                            ? spec.color
                             : palette.anatomyNeutral
                           : isSelected && !isWorked
-                            ? freshSelectTint
+                            ? palette.sage
                             : 'rgba(0,0,0,0.001)'
                       }
-                      fillOpacity={imgFailed ? (isWorked ? 0.55 : 0.85) : 1}
+                      fillOpacity={
+                        imgFailed
+                          ? isWorked
+                            ? 0.55
+                            : 0.85
+                          : isSelected && !isWorked
+                            ? 0.18
+                            : 1
+                      }
                       stroke={isSelected ? selectedRimColor : imgFailed ? palette.anatomyRim : 'none'}
-                      strokeWidth={isSelected ? 1.15 : imgFailed ? 0.8 : 0}
+                      strokeWidth={isSelected ? 1.1 : imgFailed ? 0.8 : 0}
                       vectorEffect="non-scaling-stroke"
-                      style={{ transition: 'stroke-opacity 160ms ease, fill 160ms ease' }}
+                      style={{ transition: 'stroke-opacity 160ms ease, fill-opacity 160ms ease, fill 160ms ease' }}
                     />
                   ))}
                 </g>
@@ -717,15 +733,15 @@ export function AnatomyFigureMotion({
         </motion.div>
       </div>
 
-      {/* Quiet 2-Item Legend (Point 18) + Turn Hint */}
+      {/* Ultra-Clean 3-Dot Architectural Legend + Turn Hint */}
       <div
-        className="flex items-center justify-between px-1 py-1.5 text-[11.5px]"
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-1 py-1.5 text-[11px] min-[360px]:text-[11.5px]"
         style={{ color: palette.inkTertiary }}
       >
-        <div className="flex items-center gap-4">
-          <span className="inline-flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span
-              className="w-2.5 h-2.5 rounded-full border"
+              className="w-2.5 h-2.5 rounded-full border shrink-0"
               style={{
                 backgroundColor: palette.anatomyNeutral,
                 borderColor: palette.anatomyRim,
@@ -733,15 +749,24 @@ export function AnatomyFigureMotion({
             />
             Fresh
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span
-              className="w-2.5 h-2.5 rounded-full"
-              style={{ backgroundColor: muscleCrimson }}
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: recoveringColor }}
             />
-            Worked
+            Recovering
+          </span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: fatiguedColor }}
+            />
+            Fatigued
           </span>
         </div>
-        <span style={{ color: palette.inkMuted }}>Drag to turn</span>
+        <span className="whitespace-nowrap" style={{ color: palette.inkMuted }}>
+          Drag to turn
+        </span>
       </div>
 
       {/* Selected Muscle Callout Row */}
@@ -758,7 +783,12 @@ export function AnatomyFigureMotion({
         className="mt-1.5 w-full min-w-0 min-h-[54px] rounded-[15px] border px-3.5 py-3 flex items-center justify-between gap-3 text-left transition-transform active:scale-[0.985] cursor-pointer"
         style={{
           backgroundColor: palette.well,
-          borderColor: activeWorked ? palette.dangerBorder : palette.wellBorder,
+          borderColor:
+            activeState === 'fatigued'
+              ? palette.dangerBorder
+              : activeState === 'recovering'
+                ? recoveringBorder
+                : palette.wellBorder,
         }}
       >
         <div className="min-w-0 flex-1">
@@ -772,9 +802,20 @@ export function AnatomyFigureMotion({
             <span style={{ color: palette.inkMuted }}>·</span>
             <span
               className="text-[12px] font-medium shrink-0"
-              style={{ color: activeWorked ? palette.muscleLoaded : palette.sage }}
+              style={{
+                color:
+                  activeState === 'fatigued'
+                    ? fatiguedColor
+                    : activeState === 'recovering'
+                      ? recoveringColor
+                      : palette.sage,
+              }}
             >
-              {activeWorked ? 'Recovering' : 'Fresh'}
+              {activeState === 'fatigued'
+                ? 'Fatigued'
+                : activeState === 'recovering'
+                  ? 'Recovering'
+                  : 'Fresh'}
             </span>
           </div>
           <p className="text-[12px] mt-0.5 leading-snug break-words" style={{ color: palette.inkTertiary }}>
@@ -787,7 +828,14 @@ export function AnatomyFigureMotion({
         <div className="flex items-center gap-1 shrink-0">
           <span
             className="font-mono-num text-[14px] font-semibold"
-            style={{ color: activeWorked ? palette.muscleLoaded : palette.inkPrimary }}
+            style={{
+              color:
+                activeState === 'fatigued'
+                  ? fatiguedColor
+                  : activeState === 'recovering'
+                    ? recoveringColor
+                    : palette.inkPrimary,
+            }}
           >
             {activeFreshness}%
           </span>

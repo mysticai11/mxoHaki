@@ -137,8 +137,8 @@ function PreviewLiftReorderRow({
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <div className="font-mono-num text-[11.5px] min-w-0 truncate" style={{ color: palette.inkSecondary }}>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 min-w-0">
+            <div className="font-mono-num text-[11.5px] min-w-0 leading-snug break-words" style={{ color: palette.inkSecondary }}>
               {lift.repMin}–{lift.repMax} reps{prefillLabel ? ` · ${prefillLabel}` : ''}
             </div>
 

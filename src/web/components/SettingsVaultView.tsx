@@ -803,16 +803,16 @@ export function SettingsVaultView({ onBack, onOpenImport }: SettingsVaultViewPro
               <TactilePress
                 hapticFeedback="light"
                 onPress={() => onOpenImport('baseline')}
-                className="min-w-0 h-[44px] px-2.5 rounded-[12px] text-[12.5px] font-semibold flex items-center justify-center gap-1.5"
+                className="min-w-0 min-h-[44px] py-2 px-2.5 rounded-[12px] text-[12px] min-[360px]:text-[12.5px] font-semibold flex items-center justify-center gap-1.5 leading-tight text-center"
                 style={{ backgroundColor: palette.ctaFill, color: palette.ctaInk }}
               >
                 <FileText className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Import Baselines</span>
+                <span>Import Baselines</span>
               </TactilePress>
               <TactilePress
                 hapticFeedback="tick"
                 onPress={() => onOpenImport('history')}
-                className="min-w-0 h-[44px] px-2.5 rounded-[12px] border text-[12.5px] font-semibold flex items-center justify-center gap-1.5"
+                className="min-w-0 min-h-[44px] py-2 px-2.5 rounded-[12px] border text-[12px] min-[360px]:text-[12.5px] font-semibold flex items-center justify-center gap-1.5 leading-tight text-center"
                 style={{
                   backgroundColor: palette.surfaceElevated,
                   borderColor: palette.hairlineStrong,
@@ -820,7 +820,7 @@ export function SettingsVaultView({ onBack, onOpenImport }: SettingsVaultViewPro
                 }}
               >
                 <Upload className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Import History</span>
+                <span>Import History</span>
               </TactilePress>
             </div>
 
@@ -1022,23 +1022,23 @@ export function SettingsVaultView({ onBack, onOpenImport }: SettingsVaultViewPro
                     <TactilePress
                       hapticFeedback="tick"
                       onPress={() => csvFileRef.current?.click()}
-                      className="h-[44px] px-3 rounded-[12px] border text-[13px] font-medium flex items-center justify-center gap-1.5"
+                      className="min-w-0 min-h-[44px] py-2 px-3 rounded-[12px] border text-[12.5px] min-[360px]:text-[13px] font-medium flex items-center justify-center gap-1.5"
                       style={{
                         borderColor: palette.hairlineStrong,
                         color: palette.inkPrimary,
                         backgroundColor: palette.surfaceElevated,
                       }}
                     >
-                      <Upload className="w-3.5 h-3.5" />
+                      <Upload className="w-3.5 h-3.5 shrink-0" />
                       <span>Import CSV</span>
                     </TactilePress>
                     <TactilePress
                       hapticFeedback="tick"
                       onPress={handleExportCsv}
-                      className="h-[44px] px-3 rounded-[12px] border text-[13px] font-medium flex items-center justify-center gap-1.5"
+                      className="min-w-0 min-h-[44px] py-2 px-3 rounded-[12px] border text-[12.5px] min-[360px]:text-[13px] font-medium flex items-center justify-center gap-1.5"
                       style={{ borderColor: palette.hairline, color: palette.inkSecondary }}
                     >
-                      <Download className="w-3.5 h-3.5" />
+                      <Download className="w-3.5 h-3.5 shrink-0" />
                       <span>Export CSV</span>
                     </TactilePress>
                   </div>

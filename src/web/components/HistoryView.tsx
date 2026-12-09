@@ -439,17 +439,17 @@ export function HistoryView({
 
   return (
     <div className={`space-y-5 ${hasMiniBar ? 'pb-40' : 'pb-28'}`}>
-      {/* Top Header + Canonical Utility Chips (Weight Trend & Strength Record — Audit Point 03) */}
+      {/* Top Header + Canonical Utility Chips (Weight Trend & Strength Records — Zero Truncation) */}
       <header className="space-y-3.5 pt-1">
-        <div className="flex items-center justify-between gap-2">
-          <div>
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="min-w-0 flex-1">
             <h1
               className="font-display text-[28px] leading-none font-medium tracking-tight"
               style={{ color: palette.inkPrimary }}
             >
               History
             </h1>
-            <p className="text-[12.5px] mt-1" style={{ color: palette.inkTertiary }}>
+            <p className="text-[12.5px] mt-1 leading-snug break-words" style={{ color: palette.inkTertiary }}>
               {pluralize(workouts.length, 'session')} logged · {consistency.averageSessionsPerWeek.toFixed(1)} per week
             </p>
           </div>
@@ -498,8 +498,8 @@ export function HistoryView({
           </div>
         </div>
 
-        {/* Canonical Utility Pair — locked equal height & aligned baselines */}
-        <div className="grid grid-cols-2 gap-2.5 items-stretch">
+        {/* Canonical Utility Pair — locked equal height, p-4, untruncated titles & aligned baselines */}
+        <div className="grid grid-cols-2 auto-rows-fr gap-2.5 items-stretch">
           <TactilePress
             surfaceVariant="card"
             showSpecularRim
@@ -508,24 +508,27 @@ export function HistoryView({
             scrollSafe
             hapticFeedback="tick"
             onPress={openWeightTrend}
-            className="min-w-0 h-full min-h-[76px] rounded-[20px] border px-3.5 py-3 text-left flex items-center justify-between gap-2"
+            className="min-w-0 h-full min-h-[84px] rounded-[20px] border p-4 text-left flex flex-col justify-between gap-2.5"
             style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
           >
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11.5px] min-w-0" style={{ color: palette.inkTertiary }}>
-                <Scale className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate leading-tight">Weight Trend</span>
-              </div>
+            <div className="flex items-start justify-between gap-1.5 w-full min-w-0">
               <div
-                className="font-mono-num text-[15px] font-bold mt-1 leading-tight whitespace-nowrap truncate"
-                style={{ color: palette.inkPrimary }}
+                className="flex items-start gap-1.5 min-w-0 flex-1 text-[13px] min-[375px]:text-[13.5px] font-medium leading-tight"
+                style={{ color: palette.inkTertiary }}
               >
-                {canonicalWeightKg !== null
-                  ? formatBodyweightOneDecimal(canonicalWeightKg, unit)
-                  : 'Log weight'}
+                <Scale className="w-3.5 h-3.5 shrink-0 mt-[2px]" />
+                <span>Weight Trend</span>
               </div>
+              <ChevronRight className="w-4 h-4 shrink-0 mt-[1px]" style={{ color: palette.inkMuted }} />
             </div>
-            <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.inkMuted }} />
+            <div
+              className="w-full min-w-0 font-mono-num text-[15px] font-bold leading-tight break-words"
+              style={{ color: palette.inkPrimary }}
+            >
+              {canonicalWeightKg !== null
+                ? formatBodyweightOneDecimal(canonicalWeightKg, unit)
+                : 'Log weight'}
+            </div>
           </TactilePress>
 
           <TactilePress
@@ -536,24 +539,27 @@ export function HistoryView({
             scrollSafe
             hapticFeedback="tick"
             onPress={() => setRecordSheetOpen(true)}
-            className="min-w-0 h-full min-h-[76px] rounded-[20px] border px-3.5 py-3 text-left flex items-center justify-between gap-2"
+            className="min-w-0 h-full min-h-[84px] rounded-[20px] border p-4 text-left flex flex-col justify-between gap-2.5"
             style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
           >
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11.5px] min-w-0" style={{ color: palette.inkTertiary }}>
-                <Award className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate leading-tight">Strength Record</span>
-              </div>
+            <div className="flex items-start justify-between gap-1.5 w-full min-w-0">
               <div
-                className="font-mono-num text-[15px] font-bold mt-1 leading-tight whitespace-nowrap truncate"
-                style={{ color: palette.inkPrimary }}
+                className="flex items-start gap-1.5 min-w-0 flex-1 text-[13px] min-[375px]:text-[13.5px] font-medium leading-tight"
+                style={{ color: palette.inkTertiary }}
               >
-                {passport.clubTotalKg > 0
-                  ? formatE1RM(passport.clubTotalKg, unit)
-                  : pluralize(prLedger.length, 'personal best')}
+                <Award className="w-3.5 h-3.5 shrink-0 mt-[2px]" />
+                <span>Strength Records</span>
               </div>
+              <ChevronRight className="w-4 h-4 shrink-0 mt-[1px]" style={{ color: palette.inkMuted }} />
             </div>
-            <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.inkMuted }} />
+            <div
+              className="w-full min-w-0 font-mono-num text-[15px] font-bold leading-tight break-words"
+              style={{ color: palette.inkPrimary }}
+            >
+              {passport.clubTotalKg > 0
+                ? formatE1RM(passport.clubTotalKg, unit)
+                : pluralize(prLedger.length, 'personal best')}
+            </div>
           </TactilePress>
         </div>
 
@@ -1011,35 +1017,35 @@ export function HistoryView({
 
                           <div className="grid grid-cols-3 gap-2">
                             <div
-                              className="rounded-[13px] border p-2.5"
+                              className="min-w-0 rounded-[13px] border p-2.5"
                               style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                             >
                               <div className="text-[10.5px]" style={{ color: palette.inkTertiary }}>
                                 Workouts
                               </div>
-                              <div className="font-mono-num text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
+                              <div className="font-mono-num text-[15px] min-[360px]:text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
                                 {block.sessionCount}
                               </div>
                             </div>
                             <div
-                              className="rounded-[13px] border p-2.5"
+                              className="min-w-0 rounded-[13px] border p-2.5"
                               style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                             >
                               <div className="text-[10.5px]" style={{ color: palette.inkTertiary }}>
                                 Volume
                               </div>
-                              <div className="font-mono-num text-[15px] font-bold leading-snug" style={{ color: palette.inkPrimary }}>
+                              <div className="font-mono-num text-[13.5px] min-[360px]:text-[15px] font-bold leading-snug break-words" style={{ color: palette.inkPrimary }}>
                                 {formatInlineTonnage(block.totalVolumeKg, unit)}
                               </div>
                             </div>
                             <div
-                              className="rounded-[13px] border p-2.5"
+                              className="min-w-0 rounded-[13px] border p-2.5"
                               style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                             >
                               <div className="text-[10.5px]" style={{ color: palette.inkTertiary }}>
                                 Sets
                               </div>
-                              <div className="font-mono-num text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
+                              <div className="font-mono-num text-[15px] min-[360px]:text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
                                 {block.totalSets}
                               </div>
                             </div>
@@ -1186,35 +1192,35 @@ export function HistoryView({
 
                           <div className="grid grid-cols-3 gap-2">
                             <div
-                              className="rounded-[13px] border p-2.5"
+                              className="min-w-0 rounded-[13px] border p-2.5"
                               style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                             >
                               <div className="text-[10.5px]" style={{ color: palette.inkTertiary }}>
                                 Sessions
                               </div>
-                              <div className="font-mono-num text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
+                              <div className="font-mono-num text-[15px] min-[360px]:text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
                                 {block.sessionCount}
                               </div>
                             </div>
                             <div
-                              className="rounded-[13px] border p-2.5"
+                              className="min-w-0 rounded-[13px] border p-2.5"
                               style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                             >
                               <div className="text-[10.5px]" style={{ color: palette.inkTertiary }}>
                                 Volume
                               </div>
-                              <div className="font-mono-num text-[15px] font-bold leading-snug" style={{ color: palette.inkPrimary }}>
+                              <div className="font-mono-num text-[13.5px] min-[360px]:text-[15px] font-bold leading-snug break-words" style={{ color: palette.inkPrimary }}>
                                 {formatInlineTonnage(block.totalVolumeKg, unit)}
                               </div>
                             </div>
                             <div
-                              className="rounded-[13px] border p-2.5"
+                              className="min-w-0 rounded-[13px] border p-2.5"
                               style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                             >
                               <div className="text-[10.5px]" style={{ color: palette.inkTertiary }}>
                                 Sets
                               </div>
-                              <div className="font-mono-num text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
+                              <div className="font-mono-num text-[15px] min-[360px]:text-[16px] font-bold" style={{ color: palette.inkPrimary }}>
                                 {block.totalSets}
                               </div>
                             </div>
@@ -1531,62 +1537,72 @@ export function HistoryView({
               })}
             </div>
 
-            {/* 4-Metric KPI Strip */}
-            <div className="grid grid-cols-2 gap-2.5">
+            {/* 4-Metric KPI Strip — Equal-Height Cards, p-4, 3-Tier Vertical Total Volume */}
+            <div className="grid grid-cols-2 auto-rows-fr gap-2.5 items-stretch">
               <div
-                className="min-w-0 rounded-[16px] border p-3.5"
+                className="min-w-0 h-full rounded-[16px] border p-4 flex flex-col justify-start"
                 style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
               >
-                <div className="text-[11.5px] truncate" style={{ color: palette.inkTertiary }}>
+                <div className="text-[11px] leading-tight min-w-0" style={{ color: palette.inkTertiary }}>
                   Workouts
                 </div>
-                <div className="font-mono-num text-[22px] font-bold mt-0.5 truncate" style={{ color: palette.inkPrimary }}>
+                <div
+                  className="font-mono-num text-[17.5px] min-[360px]:text-[22px] font-bold leading-tight whitespace-nowrap mt-1"
+                  style={{ color: palette.inkPrimary }}
+                >
                   {statsOverview.sessionCount}
                 </div>
               </div>
               <div
-                className="min-w-0 rounded-[16px] border p-3.5"
+                className="min-w-0 h-full rounded-[16px] border p-4 flex flex-col justify-start"
                 style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
               >
-                <div className="flex items-center justify-between gap-1 min-w-0">
-                  <span className="text-[11.5px] truncate" style={{ color: palette.inkTertiary }}>
-                    Total Volume
-                  </span>
-                  <span
-                    className="font-mono-num text-[10.5px] font-semibold shrink-0 whitespace-nowrap"
-                    style={{
-                      color:
-                        statsOverview.volumeDelta.direction === 'up'
-                          ? palette.sage
-                          : palette.inkTertiary,
-                    }}
-                  >
-                    {statsOverview.volumeDelta.label}
-                  </span>
+                <div className="text-[11px] leading-tight min-w-0" style={{ color: palette.inkTertiary }}>
+                  Total Volume
                 </div>
-                <div className="font-mono-num text-[19px] font-bold mt-0.5 leading-snug truncate" style={{ color: palette.inkPrimary }}>
+                <div
+                  className="font-mono-num text-[17.5px] min-[360px]:text-[22px] font-bold leading-tight whitespace-nowrap mt-1"
+                  style={{ color: palette.inkPrimary }}
+                >
                   {formatInlineTonnage(statsOverview.totalVolumeKg, unit)}
+                </div>
+                <div
+                  className="font-mono-num text-[11px] font-medium leading-tight mt-1 min-w-0 break-words"
+                  style={{
+                    color:
+                      statsOverview.volumeDelta.direction === 'up'
+                        ? palette.sage
+                        : palette.inkTertiary,
+                  }}
+                >
+                  {statsOverview.volumeDelta.label}
                 </div>
               </div>
               <div
-                className="min-w-0 rounded-[16px] border p-3.5"
+                className="min-w-0 h-full rounded-[16px] border p-4 flex flex-col justify-start"
                 style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
               >
-                <div className="text-[11.5px] truncate" style={{ color: palette.inkTertiary }}>
+                <div className="text-[11px] leading-tight min-w-0" style={{ color: palette.inkTertiary }}>
                   Working Sets
                 </div>
-                <div className="font-mono-num text-[22px] font-bold mt-0.5 truncate" style={{ color: palette.inkPrimary }}>
+                <div
+                  className="font-mono-num text-[17.5px] min-[360px]:text-[22px] font-bold leading-tight whitespace-nowrap mt-1"
+                  style={{ color: palette.inkPrimary }}
+                >
                   {statsOverview.totalSets}
                 </div>
               </div>
               <div
-                className="min-w-0 rounded-[16px] border p-3.5"
+                className="min-w-0 h-full rounded-[16px] border p-4 flex flex-col justify-start"
                 style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
               >
-                <div className="text-[11.5px] truncate" style={{ color: palette.inkTertiary }}>
+                <div className="text-[11px] leading-tight min-w-0" style={{ color: palette.inkTertiary }}>
                   Average Duration
                 </div>
-                <div className="font-mono-num text-[22px] font-bold mt-0.5 truncate" style={{ color: palette.inkPrimary }}>
+                <div
+                  className="font-mono-num text-[17.5px] min-[360px]:text-[22px] font-bold leading-tight whitespace-nowrap mt-1"
+                  style={{ color: palette.inkPrimary }}
+                >
                   {statsOverview.avgDurationMinutes > 0
                     ? `${statsOverview.avgDurationMinutes}\u00A0min`
                     : '—'}
@@ -1675,8 +1691,8 @@ export function HistoryView({
               className="rounded-[20px] border p-4 space-y-3"
               style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
             >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <h2 className="text-[14px] font-semibold" style={{ color: palette.inkPrimary }}>
                     Muscle Group Balance
                   </h2>
@@ -1685,7 +1701,7 @@ export function HistoryView({
                     text="Compares your average weekly hard sets per muscle against your target range so nothing falls behind."
                   />
                 </div>
-                <span className="text-[11px]" style={{ color: palette.inkTertiary }}>
+                <span className="text-[11px] shrink-0" style={{ color: palette.inkTertiary }}>
                   Average sets / week
                 </span>
               </div>
@@ -1693,8 +1709,8 @@ export function HistoryView({
               <div className="space-y-2.5">
                 {statsOverview.muscles.slice(0, 8).map((m) => (
                   <div key={m.id} className="space-y-1">
-                    <div className="flex items-center justify-between text-[12.5px]">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2 text-[12.5px] min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
                         <span className="font-medium" style={{ color: palette.inkPrimary }}>
                           {m.label}
                         </span>
@@ -1712,7 +1728,7 @@ export function HistoryView({
                           {m.status}
                         </span>
                       </div>
-                      <span className="font-mono-num text-[12px]" style={{ color: palette.inkSecondary }}>
+                      <span className="font-mono-num text-[12px] shrink-0" style={{ color: palette.inkSecondary }}>
                         {m.weeklyAvgSets}/{m.targetSets}
                       </span>
                     </div>
@@ -2194,14 +2210,14 @@ export function HistoryView({
         </div>
       </PhysicsSheet>
 
-      {/* Strength Record Sheet */}
+      {/* Strength Records Sheet */}
       <PhysicsSheet
         open={recordSheetOpen}
         onClose={() => {
           setRecordSheetOpen(false);
           setShowAllMilestones(false);
         }}
-        title="Strength Record"
+        title="Strength Records"
         subtitle="Your all-time training totals and Big 3 benchmarks"
       >
         <div className="space-y-3.5 pb-3">

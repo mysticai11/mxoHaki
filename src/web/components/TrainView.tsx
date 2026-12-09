@@ -411,7 +411,7 @@ export function TrainView({
           sakugaCommit
           hapticFeedback="light"
           onPress={() => void handleHeroPrimaryPress()}
-          className="w-full h-[54px] rounded-full text-[15px] font-semibold flex items-center justify-center px-5 shadow-lg"
+          className="w-full h-[54px] rounded-full text-[15px] font-semibold flex items-center justify-center px-4 min-[360px]:px-5 shadow-lg"
           style={{
             backgroundColor: palette.ctaFill,
             color: palette.ctaInk,
@@ -421,9 +421,9 @@ export function TrainView({
             <span className="w-full min-w-0 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2 min-w-0">
                 <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-                <span className="truncate">Resume Workout</span>
+                <span className="whitespace-nowrap">Resume Workout</span>
               </span>
-              <span className="font-mono-num text-[12.5px] opacity-80 shrink-0 whitespace-nowrap">
+              <span className="font-mono-num text-[12px] min-[360px]:text-[12.5px] opacity-80 shrink-0 whitespace-nowrap">
                 <ActiveSessionElapsed session={activeSession} /> ·{' '}
                 {dashboard.activeSessionProgress.completed}/{dashboard.activeSessionProgress.total}
               </span>
@@ -431,7 +431,7 @@ export function TrainView({
           ) : (
             <span className="inline-flex items-center gap-2 min-w-0">
               <Play className="w-3.5 h-3.5 fill-current shrink-0" />
-              <span className="truncate">{dashboard.nextDay ? 'Preview & Start' : 'Start Open Workout'}</span>
+              <span className="whitespace-nowrap">{dashboard.nextDay ? 'Preview & Start' : 'Start Open Workout'}</span>
             </span>
           )}
         </TactilePress>
@@ -641,7 +641,16 @@ export function TrainView({
                     <div
                       className="font-mono-num text-[26px] font-bold mt-0.5"
                       style={{
-                        color: freshness < 85 ? palette.muscleLoaded : palette.sage,
+                        color:
+                          freshness >= 85
+                            ? palette.sage
+                            : freshness >= 50
+                              ? mode === 'dark'
+                                ? '#D08452'
+                                : '#C97A4A'
+                              : mode === 'dark'
+                                ? '#D64C56'
+                                : '#B83B44',
                       }}
                     >
                       {freshness}%

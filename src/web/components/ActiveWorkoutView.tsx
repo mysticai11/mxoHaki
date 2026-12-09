@@ -1558,7 +1558,7 @@ export function ActiveWorkoutView({
                 <ActiveElapsedClock session={activeSession} />
               </span>
               <span>·</span>
-              <span className="truncate" style={{ color: completedSetsTotal > 0 ? palette.sage : palette.inkTertiary }}>
+              <span className="whitespace-nowrap" style={{ color: completedSetsTotal > 0 ? palette.sage : palette.inkTertiary }}>
                 {completedSetsTotal} of {totalSetsCount} sets
               </span>
             </div>
@@ -3161,7 +3161,7 @@ export function ActiveWorkoutView({
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <label
                           htmlFor="finish-time-input"
                           className="block text-[11px] mb-1"
@@ -3182,7 +3182,7 @@ export function ActiveWorkoutView({
                             d.setHours(h, m, 0, 0);
                             setFinishCompletedAtMs(Math.min(Date.now(), d.getTime()));
                           }}
-                          className="w-full h-[38px] rounded-[10px] border px-2.5 font-mono-num text-[13px] outline-none"
+                          className="w-full min-w-0 h-[38px] rounded-[10px] border px-2.5 font-mono-num text-[13px] outline-none"
                           style={{
                             backgroundColor: palette.surface,
                             borderColor: palette.hairline,
@@ -3190,7 +3190,7 @@ export function ActiveWorkoutView({
                           }}
                         />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <label
                           htmlFor="finish-duration-input"
                           className="block text-[11px] mb-1"
@@ -3209,7 +3209,7 @@ export function ActiveWorkoutView({
                             if (!Number.isFinite(n)) return;
                             setFinishDurationMin(Math.max(1, Math.min(360, Math.round(n))));
                           }}
-                          className="w-full h-[38px] rounded-[10px] border px-2.5 font-mono-num text-[13px] outline-none"
+                          className="w-full min-w-0 h-[38px] rounded-[10px] border px-2.5 font-mono-num text-[13px] outline-none"
                           style={{
                             backgroundColor: palette.surface,
                             borderColor: palette.hairline,

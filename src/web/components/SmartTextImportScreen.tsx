@@ -635,7 +635,7 @@ export function SmartTextImportScreen({
 
             {/* Text Input + Paste & Upload */}
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                 <label
                   htmlFor="smart-import-textarea"
                   className="text-[12px] font-semibold"
@@ -742,7 +742,7 @@ export function SmartTextImportScreen({
                       className="rounded-[12px] border p-3 space-y-2"
                       style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                         <span className="text-[12px] font-semibold" style={{ color: palette.inkPrimary }}>
                           {ex.label}
                         </span>
@@ -932,7 +932,7 @@ export function SmartTextImportScreen({
                   >
                     {/* Session Metadata Header */}
                     <div className="space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                         <input
                           type="text"
                           value={sess.title}
@@ -965,7 +965,7 @@ export function SmartTextImportScreen({
                       {mode !== 'baseline' && (
                         <div className="grid grid-cols-3 gap-2">
                           <div className="min-w-0">
-                            <span className="block text-[10.5px] mb-0.5 truncate" style={{ color: palette.inkTertiary }}>
+                            <span className="block text-[10.5px] leading-tight mb-0.5" style={{ color: palette.inkTertiary }}>
                               Date
                             </span>
                             <input
@@ -987,7 +987,7 @@ export function SmartTextImportScreen({
                             />
                           </div>
                           <div className="min-w-0">
-                            <span className="block text-[10.5px] mb-0.5 truncate" style={{ color: palette.inkTertiary }}>
+                            <span className="block text-[10.5px] leading-tight mb-0.5" style={{ color: palette.inkTertiary }}>
                               Finished At
                             </span>
                             <input
@@ -1008,8 +1008,8 @@ export function SmartTextImportScreen({
                             />
                           </div>
                           <div className="min-w-0">
-                            <span className="block text-[10.5px] mb-0.5 truncate" style={{ color: palette.inkTertiary }}>
-                              Duration (min)
+                            <span className="block text-[10.5px] leading-tight mb-0.5" style={{ color: palette.inkTertiary }}>
+                              Minutes
                             </span>
                             <input
                               type="number"

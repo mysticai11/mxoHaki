@@ -316,14 +316,14 @@ export function SplitBalanceDiffSheet({
                     return (
                       <div
                         key={muscle}
-                        className="min-w-0 rounded-[10px] px-2.5 py-2 border flex items-center justify-between gap-1.5"
+                        className="min-w-0 rounded-[10px] px-2.5 py-2 border flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5"
                         style={{
                           backgroundColor: changed ? palette.sageSoft : palette.well,
                           borderColor: changed ? palette.sage : palette.wellBorder,
                         }}
                       >
                         <span
-                          className="text-[12px] font-medium capitalize truncate min-w-0"
+                          className="text-[12px] font-medium capitalize leading-tight min-w-0"
                           style={{ color: palette.inkPrimary }}
                         >
                           {muscle}
@@ -427,7 +427,7 @@ export function SplitBalanceDiffSheet({
                             <div className="text-[13px] font-medium leading-snug break-words line-clamp-2" style={{ color: palette.inkPrimary }}>
                               {def?.name ?? lift.exerciseId}
                             </div>
-                            <div className="font-mono-num text-[11px] truncate" style={{ color: palette.inkTertiary }}>
+                            <div className="font-mono-num text-[11px] leading-snug" style={{ color: palette.inkTertiary }}>
                               {lift.sets} sets × {lift.repMin}–{lift.repMax}
                             </div>
                           </div>
