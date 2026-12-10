@@ -1,0 +1,1212 @@
+/**
+ * HAKI Pre-Workout Preview & Customizer Sheet (Always-First Root-Portal Sheet)
+ *
+ * - Single-row top utility pills: [Balance Today's Session] [25 min] [35 min] (+ [Reset] when edited).
+ * - Uniform 2-row exercise cards with BOTH a >= 44dp left drag-handle rail (`Gesture.Pan()`
+ *   spring lift + live vertical reorder) AND compact one-tap up/down reorder buttons.
+ * - Inline Top-3 biomechanical Swap sub-view filtered to `gymSetup` with bar-minimum-clamped
+ *   weights (`>= 20 kg` barbell / `>= 10 kg` EZ-bar) + pinned library search input at top.
+ * - Inline Add Exercise picker with pinned search input and `keyboardShouldPersistTaps="handled"`.
+ * - Sticky opaque bottom footer: "Also update my weekly routine" toggle (default OFF) +
+ *   full-width Tier-1 `Begin Workout` CTA ("N exercises · ~M min", never "lifts").
+ */
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Keyboard,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  GripVertical,
+  Minus,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Trash2,
+} from 'lucide-react-native';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
+import {
+  EXERCISE_CATALOG,
+  formatLoadWithUnit,
+  formatMuscleLabel,
+  getExerciseById,
+  getLocalDateKey,
+  resolveBodyweightKgAt,
+  splitBalancer,
+  swap,
+} from '../../domain';
+import type { SessionDraftLift } from '../../domain/splitBalancer';
+import type { ExerciseDefinition, ProgramDay } from '../../domain/types';
+import { RecessedWell, TactileButton } from '../../kit';
+import { SPRING_PRESETS } from '../../motion/tokens';
+import { haptics } from '../../native/haptics';
+import { useActiveSessionStore } from '../../state/activeSessionStore';
+import { usePreferencesStore } from '../../state/preferencesStore';
+import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
+import {
+  clampSwapWeightToBarMinimumKg,
+  formatExerciseDurationSummary,
+  reorderArray,
+} from './workoutHelpers';
+
+const CARD_SLOT_STEP_DP = 104;
+
+export interface PreWorkoutPreviewSheetProps {
+  readonly day: ProgramDay;
+  readonly onStarted: () => void;
+  readonly onClose: () => void;
+}
+
+interface RemovedUndoState {
+  readonly lift: SessionDraftLift;
+  readonly index: number;
+  readonly name: string;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * Reorderable 2-Row Exercise Card (Drag Handle + Quick Up/Down Buttons)
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+interface DraftExerciseCardProps {
+  readonly lift: SessionDraftLift;
+  readonly index: number;
+  readonly total: number;
+  readonly exerciseDef: ExerciseDefinition | null;
+  readonly onMove: (fromIdx: number, toIdx: number) => void;
+  readonly onStepSets: (index: number, delta: -1 | 1) => void;
+  readonly onOpenSwap: (index: number) => void;
+  readonly onRemove: (index: number) => void;
+}
+
+function DraftExerciseCard({
+  lift,
+  index,
+  total,
+  exerciseDef,
+  onMove,
+  onStepSets,
+  onOpenSwap,
+  onRemove,
+}: DraftExerciseCardProps): React.ReactElement {
+  const { palette } = useTheme();
+  const dragY = useSharedValue(0);
+  const isDragging = useSharedValue(0);
+  const lastStepOffset = useSharedValue(0);
+
+  const triggerDragStartHaptic = useCallback(() => {
+    haptics.tick();
+  }, []);
+
+  const triggerSwapStep = useCallback(
+    (delta: number) => {
+      const target = Math.max(0, Math.min(total - 1, index + delta));
+      if (target !== index) {
+        haptics.tick();
+        onMove(index, target);
+      }
+    },
+    [index, onMove, total]
+  );
+
+  // Dedicated left drag-handle gesture (only active on the 44dp handle rail — zero scroll steal)
+  const dragGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .enabled(total > 1)
+        .activeOffsetY([-4, 4])
+        .onStart(() => {
+          'worklet';
+          isDragging.value = withSpring(1, SPRING_PRESETS.pressDown);
+          lastStepOffset.value = 0;
+          scheduleOnRN(triggerDragStartHaptic);
+        })
+        .onUpdate((e) => {
+          'worklet';
+          dragY.value = e.translationY;
+          const stepDelta = Math.trunc(e.translationY / CARD_SLOT_STEP_DP);
+          if (stepDelta !== lastStepOffset.value) {
+            const diff = stepDelta - lastStepOffset.value;
+            lastStepOffset.value = stepDelta;
+            scheduleOnRN(triggerSwapStep, diff);
+          }
+        })
+        .onFinalize(() => {
+          'worklet';
+          dragY.value = withSpring(0, SPRING_PRESETS.settle);
+          isDragging.value = withSpring(0, SPRING_PRESETS.settle);
+          lastStepOffset.value = 0;
+        }),
+    [dragY, isDragging, lastStepOffset, total, triggerDragStartHaptic, triggerSwapStep]
+  );
+
+  const animatedCardStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateY: dragY.value * 0.35 },
+      { scale: 1 + isDragging.value * 0.02 },
+    ],
+    zIndex: isDragging.value > 0.1 ? 20 : 1,
+  }));
+
+  const name = exerciseDef?.name ?? lift.exerciseId;
+  const muscleLabel = exerciseDef ? formatMuscleLabel(exerciseDef.primaryMuscle) : 'Full Body';
+  const equipLabel = exerciseDef?.equipment ?? 'machine';
+
+  return (
+    <Animated.View
+      style={[
+        styles.exerciseCard,
+        {
+          backgroundColor: palette.surface,
+          borderColor: palette.border,
+        },
+        animatedCardStyle,
+      ]}
+    >
+      {/* Row 1: Drag Handle + Up/Down + 2-Line Exercise Name + Swap / Remove */}
+      <View style={styles.cardRow1}>
+        <GestureDetector gesture={dragGesture}>
+          <View
+            style={styles.dragHandleRail}
+            accessibilityRole="adjustable"
+            accessibilityLabel={`Drag to reorder ${name}`}
+          >
+            <GripVertical size={16} strokeWidth={2} color={palette.textMuted} />
+          </View>
+        </GestureDetector>
+
+        <View style={styles.upDownStack}>
+          <Pressable
+            disabled={index === 0}
+            onPress={() => {
+              haptics.tick();
+              onMove(index, index - 1);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Move ${name} up`}
+            style={[styles.orderBtn, { opacity: index === 0 ? 0.28 : 1 }]}
+          >
+            <ChevronUp size={15} strokeWidth={2.2} color={palette.textSecondary} />
+          </Pressable>
+          <Pressable
+            disabled={index === total - 1}
+            onPress={() => {
+              haptics.tick();
+              onMove(index, index + 1);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Move ${name} down`}
+            style={[styles.orderBtn, { opacity: index === total - 1 ? 0.28 : 1 }]}
+          >
+            <ChevronDown size={15} strokeWidth={2.2} color={palette.textSecondary} />
+          </Pressable>
+        </View>
+
+        <View style={styles.cardTitleWrap}>
+          <Text
+            numberOfLines={2}
+            style={[styles.cardExerciseName, { color: palette.textPrimary }]}
+          >
+            {name}
+          </Text>
+        </View>
+
+        <View style={styles.cardIconActions}>
+          <Pressable
+            onPress={() => {
+              haptics.light();
+              onOpenSwap(index);
+            }}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={`Swap ${name}`}
+            style={[
+              styles.smallIconBtn,
+              {
+                backgroundColor: palette.well,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <ArrowLeftRight size={14} strokeWidth={2} color={palette.textSecondary} />
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              haptics.light();
+              onRemove(index);
+            }}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel={`Remove ${name}`}
+            style={[
+              styles.smallIconBtn,
+              {
+                backgroundColor: palette.well,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Trash2 size={14} strokeWidth={2} color={palette.danger} />
+          </Pressable>
+        </View>
+      </View>
+
+      {/* Row 2: Metadata Left + Pinned [-] N sets [+] Stepper Right */}
+      <View style={styles.cardRow2}>
+        <View style={styles.cardMetaCol}>
+          <Text numberOfLines={1} style={[styles.cardMetaText, { color: palette.textMuted }]}>
+            {muscleLabel} · {equipLabel} · {lift.repMin}–{lift.repMax} reps
+          </Text>
+          {lift.rationale ? (
+            <Text
+              numberOfLines={1}
+              style={[styles.cardRationale, { color: palette.accentBright }]}
+            >
+              {lift.rationale}
+            </Text>
+          ) : null}
+        </View>
+
+        <View
+          style={[
+            styles.setStepper,
+            {
+              backgroundColor: palette.well,
+              borderColor: palette.border,
+            },
+          ]}
+        >
+          <Pressable
+            disabled={lift.sets <= 1}
+            onPress={() => {
+              haptics.tick();
+              onStepSets(index, -1);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Decrease sets for ${name}`}
+            style={[styles.setStepBtn, { opacity: lift.sets <= 1 ? 0.3 : 1 }]}
+          >
+            <Minus size={14} strokeWidth={2.2} color={palette.textPrimary} />
+          </Pressable>
+
+          <Text
+            style={[
+              styles.setStepLabel,
+              TABULAR_NUMS_STYLE,
+              { color: palette.textPrimary },
+            ]}
+          >
+            {lift.sets} {lift.sets === 1 ? 'set' : 'sets'}
+          </Text>
+
+          <Pressable
+            disabled={lift.sets >= 12}
+            onPress={() => {
+              haptics.tick();
+              onStepSets(index, 1);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Increase sets for ${name}`}
+            style={[styles.setStepBtn, { opacity: lift.sets >= 12 ? 0.3 : 1 }]}
+          >
+            <Plus size={14} strokeWidth={2.2} color={palette.textPrimary} />
+          </Pressable>
+        </View>
+      </View>
+    </Animated.View>
+  );
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+ * PreWorkoutPreviewSheet
+ * ─────────────────────────────────────────────────────────────────────────── */
+
+export function PreWorkoutPreviewSheet({
+  day,
+  onStarted,
+  onClose,
+}: PreWorkoutPreviewSheetProps): React.ReactElement {
+  const { palette } = useTheme();
+  const profile = useActiveSessionStore((s) => s.profile);
+  const startCustomDraftSession = useActiveSessionStore((s) => s.startCustomDraftSession);
+  const unit = usePreferencesStore((s) => s.unit);
+  const gymSetup = usePreferencesStore((s) => s.gymSetup);
+  const volumeLandmarkPreset = usePreferencesStore((s) => s.volumeLandmarkPreset);
+  const availablePlatesKg = usePreferencesStore((s) => s.availablePlatesKg);
+
+  const customExercises = useMemo(
+    () => profile?.customExercises ?? [],
+    [profile?.customExercises]
+  );
+  const workouts = useMemo(() => profile?.workouts ?? [], [profile?.workouts]);
+  const todayKey = useMemo(() => getLocalDateKey(Date.now()), []);
+  const bodyweightKg = useMemo(
+    () => resolveBodyweightKgAt(profile?.weights, todayKey),
+    [profile?.weights, todayKey]
+  );
+
+  const initialDrafts = useMemo<SessionDraftLift[]>(
+    () =>
+      day.lifts.map((l, idx) => ({
+        draftId: `draft_${day.id}_${idx}_${l.exerciseId}`,
+        exerciseId: l.exerciseId,
+        sets: Math.max(1, l.sets),
+        repMin: Math.max(1, l.repMin),
+        repMax: Math.max(l.repMin, l.repMax),
+        restSec: Math.max(30, l.restSec),
+        ...(l.cue ? { cue: l.cue } : {}),
+        ...(l.increment ? { increment: l.increment } : {}),
+      })),
+    [day]
+  );
+
+  const [draftLifts, setDraftLifts] = useState<SessionDraftLift[]>(initialDrafts);
+  const [isModified, setIsModified] = useState<boolean>(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [alsoUpdateRoutine, setAlsoUpdateRoutine] = useState<boolean>(false);
+  const [subMode, setSubMode] = useState<'list' | 'swap' | 'add'>('list');
+  const [swapIndex, setSwapIndex] = useState<number | null>(null);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [starting, setStarting] = useState<boolean>(false);
+  const [removedUndo, setRemovedUndo] = useState<RemovedUndoState | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        clearTimeout(undoTimerRef.current);
+      }
+    };
+  }, []);
+
+  const estimatedMinutes = useMemo(
+    () => splitBalancer.estimateProgramDayDurationMinutes(draftLifts),
+    [draftLifts]
+  );
+
+  const allowedEquipment = useMemo(
+    () => splitBalancer.getAllowedEquipmentForGymSetup(gymSetup),
+    [gymSetup]
+  );
+
+  const allExercises = useMemo(
+    () => [...EXERCISE_CATALOG, ...customExercises],
+    [customExercises]
+  );
+
+  const handleBalanceToday = () => {
+    haptics.medium();
+    const result = splitBalancer.balanceSingleSessionInWeeklyContext({
+      program: profile?.program ?? null,
+      todayDateKey: getLocalDateKey(Date.now()),
+      draftLifts,
+      workouts,
+      gymSetup,
+      volumeLandmarkPreset,
+      customExercises,
+      nowMs: Date.now(),
+    });
+    setDraftLifts([...result.adjustedLifts]);
+    if (result.hasChanges) setIsModified(true);
+    setStatusNote(result.summary.replace(/\blift(s?)\b/gi, 'exercise$1'));
+  };
+
+  const handleTrimDuration = (targetMinutes: number) => {
+    haptics.light();
+    const result = splitBalancer.trimSessionDraftToDuration({
+      draftLifts,
+      targetMinutes,
+      customExercises,
+    });
+    setDraftLifts([...result.lifts]);
+    setIsModified(true);
+    setStatusNote(result.summary.replace(/\blift(s?)\b/gi, 'exercise$1'));
+  };
+
+  const handleReset = () => {
+    haptics.light();
+    setDraftLifts(initialDrafts);
+    setIsModified(false);
+    setStatusNote(null);
+    setRemovedUndo(null);
+  };
+
+  const handleMove = useCallback((fromIdx: number, toIdx: number) => {
+    setDraftLifts((prev) => reorderArray(prev, fromIdx, toIdx));
+    setIsModified(true);
+  }, []);
+
+  const handleStepSets = useCallback((index: number, delta: -1 | 1) => {
+    setDraftLifts((prev) =>
+      prev.map((item, idx) =>
+        idx === index
+          ? { ...item, sets: Math.max(1, Math.min(12, item.sets + delta)) }
+          : item
+      )
+    );
+    setIsModified(true);
+  }, []);
+
+  const handleRemove = useCallback(
+    (index: number) => {
+      setDraftLifts((prev) => {
+        const target = prev[index];
+        if (!target) return prev;
+        const def = getExerciseById(target.exerciseId, customExercises);
+        if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
+        setRemovedUndo({
+          lift: target,
+          index,
+          name: def?.name ?? target.exerciseId,
+        });
+        undoTimerRef.current = setTimeout(() => {
+          setRemovedUndo(null);
+        }, 4000);
+        return prev.filter((_, idx) => idx !== index);
+      });
+      setIsModified(true);
+    },
+    [customExercises]
+  );
+
+  const handleUndoRemove = () => {
+    if (!removedUndo) return;
+    haptics.light();
+    if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
+    const snap = removedUndo;
+    setRemovedUndo(null);
+    setDraftLifts((prev) => {
+      const next = [...prev];
+      next.splice(Math.min(snap.index, next.length), 0, snap.lift);
+      return next;
+    });
+  };
+
+  const handleOpenSwap = useCallback((index: number) => {
+    setSwapIndex(index);
+    setSearchQuery('');
+    setSubMode('swap');
+  }, []);
+
+  // Top-3 Biomechanical Swaps with bar-minimum-clamped converted weights
+  const swapTargetLift = swapIndex !== null ? draftLifts[swapIndex] ?? null : null;
+  const swapTargetDef = swapTargetLift
+    ? getExerciseById(swapTargetLift.exerciseId, customExercises) ?? null
+    : null;
+
+  const top3Swaps = useMemo(() => {
+    if (!swapTargetLift) return [];
+    const excludeIds = draftLifts
+      .filter((_, idx) => idx !== swapIndex)
+      .map((l) => l.exerciseId);
+    const ranked = swap.rankSwapCandidates({
+      exerciseId: swapTargetLift.exerciseId,
+      availableEquipment: allowedEquipment,
+      excludeIds,
+      customExercises,
+      limit: 3,
+    });
+    const baseWorkingKg = swapTargetLift.prefillWeightKg ?? 40;
+    return ranked.map((cand) => {
+      const candDef = getExerciseById(cand.exerciseId, customExercises) ?? null;
+      const est = swap.estimateSwapLoad({
+        fromExerciseId: swapTargetLift.exerciseId,
+        toExerciseId: cand.exerciseId,
+        fromWorkingKg: baseWorkingKg,
+        fromReps: swapTargetLift.repMin,
+        nowDateKey: todayKey,
+        workouts,
+        customExercises,
+        availablePlatesKg,
+        bodyweightKg,
+      });
+      const clampedKg = clampSwapWeightToBarMinimumKg(candDef, est.startKg);
+      return {
+        candidate: cand,
+        def: candDef,
+        convertedKg: clampedKg,
+        perSide: est.perSide,
+      };
+    });
+  }, [
+    swapTargetLift,
+    draftLifts,
+    swapIndex,
+    allowedEquipment,
+    customExercises,
+    todayKey,
+    workouts,
+    availablePlatesKg,
+    bodyweightKg,
+  ]);
+
+  const filteredCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const allowedSet = new Set(allowedEquipment);
+    const pool = allExercises.filter((ex) => {
+      if (subMode === 'swap' && swapTargetLift && ex.id === swapTargetLift.exerciseId) {
+        return false;
+      }
+      if (!q && !allowedSet.has(ex.equipment)) return false;
+      if (!q) return true;
+      return (
+        ex.name.toLowerCase().includes(q) ||
+        ex.primaryMuscle.toLowerCase().includes(q) ||
+        ex.equipment.toLowerCase().includes(q)
+      );
+    });
+    return pool.slice(0, 32);
+  }, [searchQuery, allowedEquipment, allExercises, subMode, swapTargetLift]);
+
+  const handleConfirmSwap = (newExerciseId: string, convertedKg: number | null) => {
+    if (swapIndex === null) return;
+    haptics.medium();
+    Keyboard.dismiss();
+    const def = getExerciseById(newExerciseId, customExercises) ?? null;
+    const clampedKg = clampSwapWeightToBarMinimumKg(def, convertedKg);
+    setDraftLifts((prev) =>
+      prev.map((item, idx) =>
+        idx === swapIndex
+          ? {
+              ...item,
+              exerciseId: newExerciseId,
+              prefillWeightKg: clampedKg,
+              cue: def?.cue ?? item.cue,
+              rationale: 'Swapped for today',
+              changeKind: 'swapped',
+            }
+          : item
+      )
+    );
+    setIsModified(true);
+    setSubMode('list');
+    setSwapIndex(null);
+  };
+
+  const handleAddExercise = (def: ExerciseDefinition) => {
+    haptics.medium();
+    Keyboard.dismiss();
+    const repMatch = /^(\d+)\D+(\d+)/.exec(def.reps ?? '8-12');
+    const repMin = repMatch ? Number(repMatch[1]) : 8;
+    const repMax = repMatch ? Number(repMatch[2]) : 12;
+    const nextLift: SessionDraftLift = {
+      draftId: `add_${Date.now()}_${def.id}`,
+      exerciseId: def.id,
+      sets: Math.max(1, def.sets || 3),
+      repMin,
+      repMax: Math.max(repMin, repMax),
+      restSec: Math.max(30, def.rest || 90),
+      cue: def.cue,
+      rationale: 'Added for today',
+      changeKind: 'added',
+    };
+    setDraftLifts((prev) => [...prev, nextLift]);
+    setIsModified(true);
+    setSubMode('list');
+    setSearchQuery('');
+  };
+
+  const handleBeginWorkout = async () => {
+    if (draftLifts.length === 0 || starting) {
+      haptics.error();
+      return;
+    }
+    setStarting(true);
+    haptics.heavy();
+    await startCustomDraftSession({
+      dayTitle: day.title,
+      programId: profile?.program?.id ?? null,
+      programDayId: day.id,
+      draftLifts,
+      dateKey: todayKey,
+      nowMs: Date.now(),
+      alsoUpdateRoutine,
+    });
+    setStarting(false);
+    onClose();
+    onStarted();
+  };
+
+  /* ── Sub-view: Swap or Add Exercise Picker ── */
+  if (subMode === 'swap' || subMode === 'add') {
+    const isSwap = subMode === 'swap';
+    return (
+      <View style={styles.container}>
+        {/* Sub-view Top Return + Pinned Search Input */}
+        <View style={styles.subHeader}>
+          <Pressable
+            onPress={() => {
+              Keyboard.dismiss();
+              haptics.light();
+              setSubMode('list');
+              setSwapIndex(null);
+            }}
+            hitSlop={10}
+            style={styles.backRowBtn}
+          >
+            <ArrowLeft size={16} strokeWidth={2.2} color={palette.textPrimary} />
+            <Text style={[styles.backRowLabel, { color: palette.textPrimary }]}>
+              {isSwap ? `Swap ${swapTargetDef?.name ?? 'Exercise'}` : 'Add Exercise'}
+            </Text>
+          </Pressable>
+
+          <View
+            style={[
+              styles.searchBox,
+              {
+                backgroundColor: palette.well,
+                borderColor: palette.border,
+              },
+            ]}
+          >
+            <Search size={15} strokeWidth={2} color={palette.textMuted} />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Search exercises, muscle, equipment..."
+              placeholderTextColor={palette.textMuted}
+              returnKeyType="search"
+              style={[styles.searchInput, { color: palette.textPrimary }]}
+            />
+          </View>
+        </View>
+
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={styles.subListContent}
+        >
+          {isSwap && searchQuery.trim().length === 0 && top3Swaps.length > 0 ? (
+            <View style={styles.subSection}>
+              <Text style={[styles.sectionEyebrow, { color: palette.accentBright }]}>
+                TOP BIOMECHANICAL MATCHES
+              </Text>
+              {top3Swaps.map(({ candidate, def, convertedKg, perSide }) => (
+                <Pressable
+                  key={candidate.exerciseId}
+                  onPress={() => handleConfirmSwap(candidate.exerciseId, convertedKg)}
+                  style={[
+                    styles.pickRow,
+                    {
+                      backgroundColor: palette.surface,
+                      borderColor: palette.borderStrong,
+                    },
+                  ]}
+                >
+                  <View style={styles.pickRowMain}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.pickName, { color: palette.textPrimary }]}
+                    >
+                      {candidate.name}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.pickMeta, { color: palette.textMuted }]}
+                    >
+                      {candidate.equipment} · {candidate.reasons[0] ?? 'Matched pattern'}
+                    </Text>
+                  </View>
+                  {convertedKg !== null && convertedKg > 0 && !def?.bodyweight ? (
+                    <Text
+                      style={[
+                        styles.convertedBadge,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.accentBright },
+                      ]}
+                    >
+                      ~{formatLoadWithUnit(convertedKg, unit)}
+                      {perSide ? '/side' : ''}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+
+          <View style={styles.subSection}>
+            <Text style={[styles.sectionEyebrow, { color: palette.textMuted }]}>
+              {searchQuery.trim().length > 0 ? 'SEARCH RESULTS' : 'EXERCISE LIBRARY'}
+            </Text>
+            {filteredCatalog.map((ex) => (
+              <Pressable
+                key={ex.id}
+                onPress={() => {
+                  if (isSwap && swapTargetLift) {
+                    const est = swap.estimateSwapLoad({
+                      fromExerciseId: swapTargetLift.exerciseId,
+                      toExerciseId: ex.id,
+                      fromWorkingKg: swapTargetLift.prefillWeightKg ?? 40,
+                      fromReps: swapTargetLift.repMin,
+                      nowDateKey: todayKey,
+                      workouts,
+                      customExercises,
+                      availablePlatesKg,
+                      bodyweightKg,
+                    });
+                    handleConfirmSwap(ex.id, est.startKg);
+                  } else {
+                    handleAddExercise(ex);
+                  }
+                }}
+                style={[
+                  styles.pickRow,
+                  {
+                    backgroundColor: palette.surface,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <View style={styles.pickRowMain}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.pickName, { color: palette.textPrimary }]}
+                  >
+                    {ex.name}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.pickMeta, { color: palette.textMuted }]}
+                  >
+                    {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
+                  </Text>
+                </View>
+                <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
+              </Pressable>
+            ))}
+          </View>
+        </ScrollView>
+      </View>
+    );
+  }
+
+  /* ── Primary List View ── */
+  return (
+    <View style={styles.container}>
+      {/* Single-Row Top Utility Pills */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentContainerStyle={styles.utilityRow}
+        style={styles.utilityStrip}
+      >
+        <TactileButton
+          label="Balance Today's Session"
+          variant="chip"
+          size="sm"
+          leftIcon={<Sparkles size={13} strokeWidth={2} color={palette.accentBright} />}
+          onPress={handleBalanceToday}
+        />
+        <TactileButton
+          label="25 min"
+          variant="chip"
+          size="sm"
+          leftIcon={<Clock size={12} strokeWidth={2} color={palette.textSecondary} />}
+          onPress={() => handleTrimDuration(25)}
+        />
+        <TactileButton
+          label="35 min"
+          variant="chip"
+          size="sm"
+          leftIcon={<Clock size={12} strokeWidth={2} color={palette.textSecondary} />}
+          onPress={() => handleTrimDuration(35)}
+        />
+        {isModified ? (
+          <TactileButton
+            label="Reset"
+            variant="chip"
+            size="sm"
+            leftIcon={<RotateCcw size={12} strokeWidth={2} color={palette.textSecondary} />}
+            onPress={handleReset}
+          />
+        ) : null}
+      </ScrollView>
+
+      {statusNote ? (
+        <View style={styles.statusNoteWrap}>
+          <RecessedWell radius={12} padding={10}>
+            <Text style={[styles.statusNoteText, { color: palette.textSecondary }]}>
+              {statusNote}
+            </Text>
+          </RecessedWell>
+        </View>
+      ) : null}
+
+      {removedUndo ? (
+        <View style={styles.statusNoteWrap}>
+          <View
+            style={[
+              styles.undoBanner,
+              {
+                backgroundColor: palette.surface,
+                borderColor: palette.borderStrong,
+              },
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[styles.undoText, { color: palette.textSecondary }]}
+            >
+              Removed {removedUndo.name}
+            </Text>
+            <Pressable onPress={handleUndoRemove} hitSlop={10}>
+              <Text style={[styles.undoBtnText, { color: palette.accentBright }]}>Undo</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Exercise Cards List */}
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={styles.listContent}
+      >
+        {draftLifts.map((lift, idx) => (
+          <DraftExerciseCard
+            key={lift.draftId}
+            lift={lift}
+            index={idx}
+            total={draftLifts.length}
+            exerciseDef={getExerciseById(lift.exerciseId, customExercises) ?? null}
+            onMove={handleMove}
+            onStepSets={handleStepSets}
+            onOpenSwap={handleOpenSwap}
+            onRemove={handleRemove}
+          />
+        ))}
+
+        <TactileButton
+          label="Add Exercise"
+          variant="secondary"
+          size="md"
+          fullWidth
+          leftIcon={<Plus size={15} strokeWidth={2} color={palette.textPrimary} />}
+          onPress={() => {
+            setSearchQuery('');
+            setSubMode('add');
+          }}
+        />
+      </ScrollView>
+
+      {/* Sticky Opaque Bottom Footer */}
+      <View
+        style={[
+          styles.stickyFooter,
+          {
+            backgroundColor: palette.elevated,
+            borderTopColor: palette.hairline,
+          },
+        ]}
+      >
+        <Pressable
+          onPress={() => {
+            haptics.tick();
+            setAlsoUpdateRoutine((v) => !v);
+          }}
+          hitSlop={6}
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: alsoUpdateRoutine }}
+          style={styles.routineToggleRow}
+        >
+          <View
+            style={[
+              styles.checkboxBox,
+              {
+                backgroundColor: alsoUpdateRoutine ? palette.accent : 'transparent',
+                borderColor: alsoUpdateRoutine ? palette.accent : palette.borderStrong,
+              },
+            ]}
+          >
+            {alsoUpdateRoutine ? (
+              <Check size={12} strokeWidth={2.6} color={palette.ctaText} />
+            ) : null}
+          </View>
+          <Text style={[styles.routineToggleLabel, { color: palette.textSecondary }]}>
+            Also update my weekly routine
+          </Text>
+        </Pressable>
+
+        <TactileButton
+          label={
+            starting
+              ? 'Starting Workout...'
+              : `Begin Workout · ${formatExerciseDurationSummary(draftLifts.length, estimatedMinutes)}`
+          }
+          variant="primary"
+          size="lg"
+          fullWidth
+          disabled={draftLifts.length === 0 || starting}
+          onPress={handleBeginWorkout}
+        />
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    minHeight: 0,
+  },
+  utilityStrip: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  utilityRow: {
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    gap: 8,
+    alignItems: 'center',
+  },
+  statusNoteWrap: {
+    paddingHorizontal: 20,
+    paddingBottom: 10,
+  },
+  statusNoteText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  undoBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  undoText: {
+    flex: 1,
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12.5,
+  },
+  undoBtnText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13,
+  },
+  listContent: {
+    paddingHorizontal: 20,
+    paddingBottom: 16,
+    gap: 10,
+  },
+  exerciseCard: {
+    borderRadius: 16,
+    borderWidth: 1,
+    paddingRight: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  cardRow1: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dragHandleRail: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  upDownStack: {
+    gap: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  orderBtn: {
+    width: 24,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardTitleWrap: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 2,
+  },
+  cardExerciseName: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 14.5,
+    lineHeight: 19,
+  },
+  cardIconActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  smallIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardRow2: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingLeft: 14,
+  },
+  cardMetaCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  cardMetaText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12,
+  },
+  cardRationale: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 11,
+  },
+  setStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 11,
+    borderWidth: 1,
+    height: 34,
+    paddingHorizontal: 4,
+    gap: 6,
+    flexShrink: 0,
+  },
+  setStepBtn: {
+    width: 28,
+    height: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  setStepLabel: {
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 12,
+    minWidth: 46,
+    textAlign: 'center',
+  },
+  stickyFooter: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 8,
+    borderTopWidth: 1,
+    gap: 10,
+  },
+  routineToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 32,
+  },
+  checkboxBox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  routineToggleLabel: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 13,
+  },
+  subHeader: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 10,
+    gap: 10,
+  },
+  backRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 36,
+  },
+  backRowLabel: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 15,
+    flex: 1,
+  },
+  searchBox: {
+    height: 44,
+    borderRadius: 13,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 14,
+    paddingVertical: 4,
+  },
+  subListContent: {
+    paddingHorizontal: 20,
+    paddingBottom: 24,
+    gap: 16,
+  },
+  subSection: {
+    gap: 8,
+  },
+  sectionEyebrow: {
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 10.5,
+    letterSpacing: 0.9,
+  },
+  pickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  pickRowMain: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  pickName: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 14,
+  },
+  pickMeta: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12,
+  },
+  convertedBadge: {
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 12,
+    flexShrink: 0,
+  },
+});

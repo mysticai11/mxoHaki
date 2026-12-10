@@ -1,0 +1,52 @@
+{
+  "name": "mobile",
+  "version": "1.0.0",
+  "main": "index.ts",
+  "dependencies": {
+    "@shopify/react-native-skia": "2.14.0",
+    "expo": "~58.1.2",
+    "expo-audio": "~58.0.12",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.17",
+    "expo-font": "~58.0.12",
+    "expo-haptics": "~58.0.8",
+    "expo-image-picker": "~58.0.10",
+    "expo-keep-awake": "~58.0.4",
+    "expo-linear-gradient": "~58.0.4",
+    "expo-sharing": "~58.0.24",
+    "expo-splash-screen": "~58.0.15",
+    "expo-sqlite": "~58.0.18",
+    "expo-status-bar": "~58.0.6",
+    "lucide-react-native": "^1.89.0",
+    "react": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-gesture-handler": "~3.3.0",
+    "react-native-reanimated": "4.7.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0",
+    "react-native-worklets": "0.13.0",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "~19.3.0",
+    "babel-preset-expo": "^58.0.29",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web",
+    "typecheck": "tsc --noEmit",
+    "test:domain": "tsx src/domain/__tests__/personalizationSuite.test.ts",
+    "test:phase2": "tsx src/__tests__/phase2NativeCore.test.ts",
+    "test:phase3": "tsx src/__tests__/phase3DesignMotion.test.ts",
+    "test:phase4": "tsx src/__tests__/phase4Instruments.test.ts",
+    "test:phase5": "tsx src/__tests__/phase5CoreGymLoop.test.ts",
+    "test:phase6": "tsx src/__tests__/phase6RemainingScreens.test.ts",
+    "test:all": "npm run test:domain && npm run test:phase2 && npm run test:phase3 && npm run test:phase4 && npm run test:phase5 && npm run test:phase6"
+  },
+  "private": true
+}

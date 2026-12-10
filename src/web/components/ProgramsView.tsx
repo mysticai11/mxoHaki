@@ -297,54 +297,54 @@ export function ProgramsView({
 
   return (
     <div className={`space-y-5 ${hasMiniBar ? 'pb-40' : 'pb-28'}`}>
-      {/* Editorial Header — Eyebrow + Full-Width Split Title + Contained Action Row */}
-      <header className="space-y-2.5 pt-1 min-w-0 max-w-full">
-        <div className="space-y-1 min-w-0">
+      {/* Editorial Header — Full-Width Split Title (Zero 3-line crushing) */}
+      <header className="space-y-2 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-2">
           <p
-            className="font-mono-num text-[10.5px] uppercase tracking-[0.12em] leading-snug break-words"
+            className="font-mono-num text-[10.5px] uppercase tracking-[0.08em] min-w-0"
             style={{ color: palette.inkTertiary }}
           >
             {pluralize(cycleBreakdown.trainingDays, 'workout day')} ·{' '}
             {pluralize(cycleBreakdown.restDays, 'rest day')}
           </p>
 
-          <h1
-            className="font-display text-[26px] font-medium leading-[1.15] tracking-tight break-words"
-            style={{ color: palette.inkPrimary }}
-          >
-            {program.name}
-          </h1>
-        </div>
-
-        <div className="w-full max-w-full min-w-0 flex flex-wrap items-center justify-end gap-2">
-          {onOpenImport && (
+          <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            {onOpenImport && (
+              <TactilePress
+                hapticFeedback="tick"
+                onPress={() => onOpenImport('baseline')}
+                className="h-[34px] px-2.5 rounded-full border text-[11.5px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: palette.well,
+                  borderColor: palette.wellBorder,
+                  color: palette.inkSecondary,
+                }}
+              >
+                <FileUp className="w-3.5 h-3.5 shrink-0" />
+                <span>Import</span>
+              </TactilePress>
+            )}
             <TactilePress
               hapticFeedback="tick"
-              onPress={() => onOpenImport('baseline')}
-              className="h-[34px] px-3 rounded-full border text-[11.5px] font-medium flex items-center gap-1.5 shrink-0"
+              onPress={() => setPresetSheetOpen(true)}
+              className="h-[34px] px-3 rounded-full border text-[11.5px] font-semibold whitespace-nowrap shrink-0"
               style={{
-                backgroundColor: palette.well,
-                borderColor: palette.wellBorder,
-                color: palette.inkSecondary,
+                backgroundColor: palette.surface,
+                borderColor: palette.hairlineStrong,
+                color: palette.inkPrimary,
               }}
             >
-              <FileUp className="w-3.5 h-3.5 shrink-0" />
-              <span>Import</span>
+              Change Split
             </TactilePress>
-          )}
-          <TactilePress
-            hapticFeedback="tick"
-            onPress={() => setPresetSheetOpen(true)}
-            className="h-[34px] px-3.5 rounded-full border text-[11.5px] font-semibold shrink-0"
-            style={{
-              backgroundColor: palette.surface,
-              borderColor: palette.hairlineStrong,
-              color: palette.inkPrimary,
-            }}
-          >
-            Change Split
-          </TactilePress>
+          </div>
         </div>
+
+        <h1
+          className="font-display text-[26px] font-medium leading-[1.15] tracking-tight"
+          style={{ color: palette.inkPrimary }}
+        >
+          {program.name}
+        </h1>
       </header>
 
       {/* Concentric ScrubbableRail */}
@@ -458,10 +458,10 @@ export function ProgramsView({
                   className="rounded-[20px] border p-5"
                   contentClassName="space-y-3"
                 >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
                       <span
-                        className="font-mono-num text-[10.5px] uppercase tracking-[0.12em] min-w-0"
+                        className="font-mono-num text-[10.5px] uppercase tracking-[0.12em]"
                         style={{ color: palette.inkTertiary }}
                       >
                         {pluralize(day.lifts.length, 'exercise')}
@@ -704,7 +704,7 @@ export function ProgramsView({
                     className="rounded-[14px] p-3.5 border"
                     style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[12.5px] mb-1.5 min-w-0">
+                    <div className="flex items-center justify-between gap-2 text-[12.5px] mb-1.5">
                       <div className="flex items-center gap-2 min-w-0 flex-wrap">
                         <span className="font-semibold capitalize" style={{ color: palette.inkPrimary }}>
                           {band.muscle.replace('_', ' ')}
@@ -725,7 +725,7 @@ export function ProgramsView({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono-num text-[11px] mb-2 min-w-0">
+                    <div className="flex items-center justify-between font-mono-num text-[11px] mb-2">
                       <span className="font-semibold" style={{ color: statusColor }}>
                         {band.sets.toFixed(1)}&nbsp;sets/week
                       </span>
@@ -863,7 +863,7 @@ export function ProgramsView({
                         >
                           {ex.name}
                         </div>
-                        <div className="text-[11.5px] capitalize mt-0.5 leading-snug break-words" style={{ color: palette.inkTertiary }}>
+                        <div className="text-[11.5px] capitalize mt-0.5 truncate" style={{ color: palette.inkTertiary }}>
                           {ex.primaryMuscle.replace('_', ' ')} · {ex.equipment}
                         </div>
                       </div>

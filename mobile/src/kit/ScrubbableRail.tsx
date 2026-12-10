@@ -1,0 +1,349 @@
+/**
+ * HAKI ScrubbableRail — Recessed Concentric Segmented Rail with Velocity-Projected Snap
+ *
+ * Guarantees:
+ * - Outer `RecessedWell` track (`radius: 16`, `padding: 4`) + concentric sliding thumb
+ *   (`radius: concentricRadius(16, 4) = 12`).
+ * - `Gesture.Pan().activeOffsetX([-8, 8]).failOffsetY([-12, 12])` so horizontal scrubbing
+ *   locks cleanly while vertical ScrollView scrolling is never stolen.
+ * - Hyperbolic `rubberBand` edge walls past index `0` and `N - 1`.
+ * - Velocity-projected settle (`pos + vel * 0.085`).
+ * - Smooth `interpolateColor` on every segment label as the thumb glides across.
+ * - `haptics.tick()` + `audio.playCue('tick')` per crossed detent via `scheduleOnRN`.
+ * - Commits final value inside `React.startTransition` with zero trailing flick streaks.
+ */
+
+import React, { startTransition, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, {
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  type SharedValue,
+} from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
+import { clampNumber, projectVelocity, rubberBand } from '../motion/engine';
+import { MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
+import { audio } from '../native/audio';
+import { haptics } from '../native/haptics';
+import {
+  concentricRadius,
+  NATIVE_FONT_FAMILY,
+  RADII,
+  useTheme,
+} from '../theme';
+import { RecessedWell } from './RecessedWell';
+
+export interface ScrubbableRailOption<T extends string> {
+  readonly value: T;
+  readonly label: string;
+}
+
+export interface ScrubbableRailProps<T extends string> {
+  readonly options: readonly ScrubbableRailOption<T>[];
+  readonly value: T;
+  readonly onChange: (nextValue: T) => void;
+  readonly height?: number;
+  readonly disabled?: boolean;
+  readonly style?: StyleProp<ViewStyle>;
+  readonly accessibilityLabel?: string;
+  readonly testID?: string;
+}
+
+const TRACK_RADIUS = RADII.well; // 16
+const TRACK_PADDING = 4;
+const THUMB_RADIUS = concentricRadius(TRACK_RADIUS, TRACK_PADDING); // 12
+
+interface SegmentLabelProps {
+  readonly label: string;
+  readonly index: number;
+  readonly thumbIndexSV: SharedValue<number>;
+  readonly activeColor: string;
+  readonly inactiveColor: string;
+}
+
+function SegmentLabel({
+  label,
+  index,
+  thumbIndexSV,
+  activeColor,
+  inactiveColor,
+}: SegmentLabelProps): React.ReactElement {
+  const animatedTextStyle = useAnimatedStyle(() => {
+    const dist = Math.min(1, Math.abs(thumbIndexSV.value - index));
+    return {
+      color: interpolateColor(dist, [0, 1], [activeColor, inactiveColor]),
+    };
+  });
+
+  return (
+    <View style={styles.segmentCell} pointerEvents="none">
+      <Animated.Text numberOfLines={1} style={[styles.segmentText, animatedTextStyle]}>
+        {label}
+      </Animated.Text>
+    </View>
+  );
+}
+
+export function ScrubbableRail<T extends string>({
+  options,
+  value,
+  onChange,
+  height = 46,
+  disabled = false,
+  style,
+  accessibilityLabel,
+  testID,
+}: ScrubbableRailProps<T>): React.ReactElement {
+  const { palette } = useTheme();
+  const count = Math.max(1, options.length);
+  const selectedIndex = Math.max(
+    0,
+    options.findIndex((o) => o.value === value)
+  );
+
+  const [innerWidth, setInnerWidth] = useState(0);
+  const innerWidthSV = useSharedValue(0);
+  const thumbX = useSharedValue(0);
+  const startThumbX = useSharedValue(0);
+  const thumbIndexSV = useSharedValue(selectedIndex);
+  const lastDetentSV = useSharedValue(selectedIndex);
+
+  const segWidth = innerWidth > 0 ? innerWidth / count : 0;
+
+  useEffect(() => {
+    innerWidthSV.value = innerWidth;
+    if (innerWidth <= 0) return;
+    const sw = innerWidth / count;
+    const targetX = selectedIndex * sw;
+    thumbX.value = withSpring(targetX, SPRING_PRESETS.thumb);
+    thumbIndexSV.value = withSpring(selectedIndex, SPRING_PRESETS.thumb);
+    lastDetentSV.value = selectedIndex;
+  }, [count, innerWidth, innerWidthSV, lastDetentSV, selectedIndex, thumbIndexSV, thumbX]);
+
+  const handleInnerLayout = useCallback((event: LayoutChangeEvent) => {
+    const w = event.nativeEvent.layout.width;
+    if (w > 0) setInnerWidth(w);
+  }, []);
+
+  const fireDetentFeedback = useCallback(() => {
+    haptics.tick();
+    void audio.playCue('tick');
+  }, []);
+
+  const commitSelectionIndex = useCallback(
+    (index: number) => {
+      const clamped = Math.max(0, Math.min(options.length - 1, index));
+      const option = options[clamped];
+      if (!option || option.value === value) return;
+      startTransition(() => {
+        onChange(option.value);
+      });
+    },
+    [onChange, options, value]
+  );
+
+  const composedGesture = useMemo(() => {
+    const pan = Gesture.Pan()
+      .enabled(!disabled && count > 1)
+      .activeOffsetX([-8, 8])
+      .failOffsetY([-12, 12])
+      .onStart(() => {
+        'worklet';
+        startThumbX.value = thumbX.value;
+      })
+      .onUpdate((event) => {
+        'worklet';
+        const w = innerWidthSV.value;
+        if (w <= 0) return;
+        const sw = w / count;
+        const maxTrackX = (count - 1) * sw;
+        const rawX = startThumbX.value + event.translationX;
+
+        let boundedX = rawX;
+        if (rawX < 0) {
+          boundedX = rubberBand(rawX, Math.min(22, sw * 0.25), 0.52);
+        } else if (rawX > maxTrackX) {
+          boundedX =
+            maxTrackX + rubberBand(rawX - maxTrackX, Math.min(22, sw * 0.25), 0.52);
+        }
+
+        thumbX.value = boundedX;
+        const floatIndex = clampNumber(boundedX / sw, 0, count - 1);
+        thumbIndexSV.value = floatIndex;
+
+        const nearest = Math.round(floatIndex);
+        if (nearest !== lastDetentSV.value) {
+          lastDetentSV.value = nearest;
+          scheduleOnRN(fireDetentFeedback);
+        }
+      })
+      .onEnd((event) => {
+        'worklet';
+        const w = innerWidthSV.value;
+        if (w <= 0) return;
+        const sw = w / count;
+        const projectedX = projectVelocity(
+          thumbX.value,
+          event.velocityX,
+          MOTION_THRESHOLDS.railVelocityProjectionSec
+        );
+        const targetIndex = clampNumber(Math.round(projectedX / sw), 0, count - 1);
+        thumbX.value = withSpring(targetIndex * sw, SPRING_PRESETS.thumb);
+        thumbIndexSV.value = withSpring(targetIndex, SPRING_PRESETS.thumb);
+        if (targetIndex !== lastDetentSV.value) {
+          lastDetentSV.value = targetIndex;
+          scheduleOnRN(fireDetentFeedback);
+        }
+        scheduleOnRN(commitSelectionIndex, targetIndex);
+      });
+
+    const tap = Gesture.Tap()
+      .enabled(!disabled && count > 1)
+      .onEnd((event, success) => {
+        'worklet';
+        if (!success) return;
+        const w = innerWidthSV.value;
+        if (w <= 0) return;
+        const sw = w / count;
+        const targetIndex = clampNumber(Math.floor(event.x / sw), 0, count - 1);
+        thumbX.value = withSpring(targetIndex * sw, SPRING_PRESETS.thumb);
+        thumbIndexSV.value = withSpring(targetIndex, SPRING_PRESETS.thumb);
+        if (targetIndex !== lastDetentSV.value) {
+          lastDetentSV.value = targetIndex;
+          scheduleOnRN(fireDetentFeedback);
+        }
+        scheduleOnRN(commitSelectionIndex, targetIndex);
+      });
+
+    return Gesture.Race(pan, tap);
+  }, [
+    commitSelectionIndex,
+    count,
+    disabled,
+    fireDetentFeedback,
+    innerWidthSV,
+    lastDetentSV,
+    startThumbX,
+    thumbIndexSV,
+    thumbX,
+  ]);
+
+  const thumbAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: thumbX.value }],
+  }));
+
+  const thumbHeight = Math.max(32, height - TRACK_PADDING * 2);
+
+  return (
+    <View
+      style={style}
+      accessibilityRole="radiogroup"
+      accessibilityLabel={accessibilityLabel}
+      testID={testID}
+    >
+      <RecessedWell radius={TRACK_RADIUS} padding={TRACK_PADDING}>
+        <GestureDetector gesture={composedGesture}>
+          <View
+            onLayout={handleInnerLayout}
+            style={[styles.trackInner, { height: thumbHeight, opacity: disabled ? 0.45 : 1 }]}
+          >
+            {segWidth > 0 ? (
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  styles.thumb,
+                  {
+                    width: segWidth,
+                    height: thumbHeight,
+                    borderRadius: THUMB_RADIUS,
+                    borderColor: palette.borderStrong,
+                    backgroundColor: palette.elevated,
+                  },
+                  thumbAnimatedStyle,
+                ]}
+              >
+                <LinearGradient
+                  colors={palette.elevatedGradient}
+                  start={{ x: 0.5, y: 0 }}
+                  end={{ x: 0.5, y: 1 }}
+                  style={StyleSheet.absoluteFill}
+                />
+                <View
+                  style={[
+                    styles.thumbTopLip,
+                    { backgroundColor: palette.topSpecularLip },
+                  ]}
+                />
+              </Animated.View>
+            ) : null}
+
+            <View style={styles.labelsRow}>
+              {options.map((option, idx) => (
+                <SegmentLabel
+                  key={option.value}
+                  label={option.label}
+                  index={idx}
+                  thumbIndexSV={thumbIndexSV}
+                  activeColor={palette.textPrimary}
+                  inactiveColor={palette.textMuted}
+                />
+              ))}
+            </View>
+          </View>
+        </GestureDetector>
+      </RecessedWell>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  trackInner: {
+    width: '100%',
+    position: 'relative',
+    justifyContent: 'center',
+  },
+  thumb: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  thumbTopLip: {
+    position: 'absolute',
+    top: 0,
+    left: 8,
+    right: 8,
+    height: 1,
+  },
+  labelsRow: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  segmentCell: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  segmentText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13,
+    letterSpacing: -0.1,
+  },
+});
