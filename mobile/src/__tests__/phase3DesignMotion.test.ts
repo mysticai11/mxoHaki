@@ -56,22 +56,22 @@ function runTest(name: string, fn: () => void): void {
 console.log('\nHAKI Phase 3 — Theme, Typography & Motion Math Verification\n');
 
 runTest('1. 4-level Dark Carbon & Daylight Paper depth hierarchy + 0.00 dark wave rest alpha', () => {
-  assert.equal(DARK_CARBON_PALETTE.bg, '#0D0E10');
-  assert.equal(DARK_CARBON_PALETTE.surface, '#151619');
-  assert.equal(DARK_CARBON_PALETTE.elevated, '#1C1E22');
+  assert.equal(DARK_CARBON_PALETTE.bg, '#0B0C0F');
+  assert.equal(DARK_CARBON_PALETTE.surface, '#14161C');
+  assert.equal(DARK_CARBON_PALETTE.elevated, '#1C1E24');
   assert.equal(DARK_CARBON_PALETTE.well, '#090A0C');
   assert.equal(DARK_CARBON_PALETTE.waveRestAlpha, 0.0, 'Dark Carbon wave rest alpha must be 0.00');
   assert.equal(DARK_CARBON_PALETTE.topSpecularLip, 'rgba(255,255,255,0.085)');
   assert.equal(DARK_CARBON_PALETTE.ctaBg, '#F3F1EA');
-  assert.equal(DARK_CARBON_PALETTE.ctaText, '#0D0E10');
+  assert.equal(DARK_CARBON_PALETTE.ctaText, '#0B0C0F');
 
-  assert.equal(DAYLIGHT_PAPER_PALETTE.bg, '#F1EDE4');
-  assert.equal(DAYLIGHT_PAPER_PALETTE.surface, '#FAF8F4');
+  assert.equal(DAYLIGHT_PAPER_PALETTE.bg, '#F4F2EC');
+  assert.equal(DAYLIGHT_PAPER_PALETTE.surface, '#FAF9F5');
   assert.equal(DAYLIGHT_PAPER_PALETTE.elevated, '#FFFFFF');
-  assert.equal(DAYLIGHT_PAPER_PALETTE.well, '#E3DDD1');
+  assert.equal(DAYLIGHT_PAPER_PALETTE.well, '#E5E0D5');
   assert.equal(DAYLIGHT_PAPER_PALETTE.topSpecularLip, 'rgba(255,255,255,0.90)');
   assert.equal(DAYLIGHT_PAPER_PALETTE.ctaBg, '#141518');
-  assert.equal(DAYLIGHT_PAPER_PALETTE.ctaText, '#FAF8F4');
+  assert.equal(DAYLIGHT_PAPER_PALETTE.ctaText, '#FAF9F5');
 
   assert.equal(getPaletteForMode('dark'), DARK_CARBON_PALETTE);
   assert.equal(getPaletteForMode('light'), DAYLIGHT_PAPER_PALETTE);

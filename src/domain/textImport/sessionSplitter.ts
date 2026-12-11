@@ -414,6 +414,10 @@ function looksLikeSessionTitleHeading(cleaned: string): boolean {
   );
 }
 
+export const MAX_IMPORT_TEXT_BYTES = 512 * 1024;
+export const MAX_IMPORT_LINES = 5_000;
+export const MAX_EXERCISE_NAME_LENGTH = 80;
+
 export function parseWorkoutTextOffline(params: {
   readonly rawText: string;
   readonly defaultUnit?: WeightUnit;
@@ -424,7 +428,16 @@ export function parseWorkoutTextOffline(params: {
   const defaultUnit = params.defaultUnit ?? 'kg';
   const customExercises = params.customExercises ?? [];
   const existingWorkouts = params.existingWorkouts ?? [];
-  const text = (params.rawText ?? '').replace(/\r\n/g, '\n').trim();
+  const rawInput = params.rawText ?? '';
+  const warnings: string[] = [];
+
+  let boundedInput = rawInput;
+  if (boundedInput.length > MAX_IMPORT_TEXT_BYTES) {
+    boundedInput = boundedInput.slice(0, MAX_IMPORT_TEXT_BYTES);
+    warnings.push('Input exceeded 512 KB and was truncated for safety.');
+  }
+
+  const text = boundedInput.replace(/\r\n/g, '\n').trim();
 
   if (!text) {
     return {
@@ -435,11 +448,16 @@ export function parseWorkoutTextOffline(params: {
     };
   }
 
-  const rawLines = text.split('\n');
+  let rawLines = text.split('\n');
+  if (rawLines.length > MAX_IMPORT_LINES) {
+    rawLines = rawLines.slice(0, MAX_IMPORT_LINES);
+    warnings.push(`Input exceeded ${MAX_IMPORT_LINES} lines and was truncated for safety.`);
+  }
+
   const firstNonEmpty = rawLines.find((l) => l.trim().length > 0) ?? '';
   const csvMeta = detectCsvFormat(firstNonEmpty);
   if (csvMeta) {
-    return parseCsvImport({
+    const csvRes = parseCsvImport({
       lines: rawLines.filter((l) => l.trim().length > 0),
       format: csvMeta.format,
       delimiter: csvMeta.delimiter,
@@ -448,6 +466,9 @@ export function parseWorkoutTextOffline(params: {
       customExercises,
       existingWorkouts,
     });
+    return warnings.length > 0
+      ? { ...csvRes, warnings: [...warnings, ...csvRes.warnings] }
+      : csvRes;
   }
 
   interface DraftSession {
@@ -460,7 +481,16 @@ export function parseWorkoutTextOffline(params: {
 
   const drafts: DraftSession[] = [];
   const unparsedNotes: string[] = [];
-  const warnings: string[] = [];
+  const matchCache = new Map<string, ReturnType<typeof matchExerciseNameOffline>>();
+
+  const matchCached = (candidateName: string) => {
+    const capped = candidateName.trim().slice(0, MAX_EXERCISE_NAME_LENGTH);
+    const cached = matchCache.get(capped);
+    if (cached) return cached;
+    const res = matchExerciseNameOffline(capped, customExercises);
+    matchCache.set(capped, res);
+    return res;
+  };
 
   let currentSession: DraftSession | null = null;
   let currentExercise: {
@@ -510,6 +540,15 @@ export function parseWorkoutTextOffline(params: {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
 
+    // Guard against pathological ultra-long lines (> 1024 chars cannot be structured set/heading lines)
+    if (trimmed.length > 1024) {
+      const snippet = trimmed.slice(0, MAX_EXERCISE_NAME_LENGTH);
+      const sess = ensureSession();
+      sess.notes.push(snippet);
+      unparsedNotes.push(snippet);
+      continue;
+    }
+
     // 1. Check if line is a date heading (starts a new session block)
     const dateHead = parseDateHeading(trimmed, params.anchorDateKey);
     if (dateHead) {
@@ -540,13 +579,14 @@ export function parseWorkoutTextOffline(params: {
     if (inline) {
       flushExercise();
       const sess = ensureSession();
-      const match = matchExerciseNameOffline(inline.exercisePart, customExercises);
+      const cappedName = inline.exercisePart.trim().slice(0, MAX_EXERCISE_NAME_LENGTH);
+      const match = matchCached(cappedName);
       sess.exercises.push({
         id: `ex_${exCounter++}`,
-        rawName: inline.exercisePart,
+        rawName: cappedName,
         match,
         isCustomFallback: match.exerciseId === null,
-        customName: inline.exercisePart,
+        customName: cappedName,
         dumbbellPairHalved: false,
         sets: inline.sets,
       });
@@ -556,9 +596,17 @@ export function parseWorkoutTextOffline(params: {
     const cleaned = stripLeadingNoise(trimmed).replace(/^\d{1,2}[.)]\s+/, '').replace(/[:\-–—]+$/, '').trim();
     if (!cleaned) continue;
 
+    // Long prose lines (> 80 chars) bypass fuzzy matcher directly
+    if (cleaned.length > MAX_EXERCISE_NAME_LENGTH) {
+      const sess = ensureSession();
+      sess.notes.push(cleaned);
+      unparsedNotes.push(cleaned);
+      continue;
+    }
+
     // 4. Standalone session heading ("Push Day", "Upper A") when no exercises logged in current session yet or starting fresh
     if (looksLikeSessionTitleHeading(cleaned)) {
-      const matchCheck = matchExerciseNameOffline(cleaned, customExercises);
+      const matchCheck = matchCached(cleaned);
       if (matchCheck.confidence !== 'high') {
         flushExercise();
         if (currentSession && currentSession.exercises.length === 0 && currentSession.title === 'Imported Workout') {
@@ -579,7 +627,7 @@ export function parseWorkoutTextOffline(params: {
 
     // 5. Reject obvious pure-prose sentences (>7 words and low catalog match) -> attach to notes
     const wordCount = cleaned.split(/\s+/).length;
-    const match = matchExerciseNameOffline(cleaned, customExercises);
+    const match = matchCached(cleaned);
     const isLikelyProse =
       (wordCount >= 7 && match.confidence === 'low') ||
       /\b(?:felt|tired|sleep|slept|sore|pain|great\s+session|good\s+pump|notes?:|knee\s+felt|shoulder\s+felt)\b/i.test(

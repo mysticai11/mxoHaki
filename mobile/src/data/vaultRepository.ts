@@ -51,7 +51,6 @@ export const EXPORTED_APP_SETTING_KEYS = [
   'exercise_sticky_notes',
   'auto_advance_exercise',
   'profile_display_name',
-  'profile_avatar_uri',
   'profile_goal',
   'gym_setup',
   'onboarding_completed',
@@ -547,13 +546,45 @@ export class VaultRepository {
     tx: DatabasePort,
     profileId: string,
     customExercises: readonly ExerciseDefinition[] = [],
-    exerciseIdOrName?: string
+    affectedExerciseIds?: readonly string[]
   ): Promise<WorkoutRecord[]> {
     const existingWorkouts = await this.getWorkoutsForProfileWithDb(tx, profileId);
+    if (existingWorkouts.length === 0) return [];
+
+    // When affectedExerciseIds is explicitly provided, recompute strictly for those exercise IDs
+    if (affectedExerciseIds !== undefined) {
+      const uniqueIds = Array.from(
+        new Set(affectedExerciseIds.map((id) => id.trim()).filter(Boolean))
+      );
+      if (uniqueIds.length === 0) {
+        return existingWorkouts;
+      }
+
+      let working = existingWorkouts;
+      const allChangedIds = new Set<string>();
+      for (const exId of uniqueIds) {
+        const { workouts: nextWorkouts, changedWorkoutIds } = recomputePRsForWorkouts({
+          workouts: working,
+          customExercises,
+          exerciseIdOrName: exId,
+        });
+        working = nextWorkouts;
+        for (const wid of changedWorkoutIds) {
+          allChangedIds.add(wid);
+        }
+      }
+
+      for (const wk of working) {
+        if (allChangedIds.has(wk.id)) {
+          await this.saveWorkoutWithDb(tx, profileId, wk);
+        }
+      }
+      return working;
+    }
+
     const { workouts: recomputed, changedWorkoutIds } = recomputePRsForWorkouts({
       workouts: existingWorkouts,
       customExercises,
-      exerciseIdOrName,
     });
     const changedSet = new Set(changedWorkoutIds);
     for (const wk of recomputed) {
@@ -564,10 +595,70 @@ export class VaultRepository {
     return recomputed;
   }
 
+  private async getExerciseIdsForWorkoutIdsInTx(
+    tx: DatabasePort,
+    workoutIds: readonly string[]
+  ): Promise<string[]> {
+    if (workoutIds.length === 0) return [];
+    const seen = new Set<string>();
+    for (const wid of workoutIds) {
+      const rows = await tx.getAll<{ exercise_id: string }>(
+        'SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?',
+        [wid]
+      );
+      for (const r of rows) {
+        if (r.exercise_id) seen.add(r.exercise_id);
+      }
+    }
+    return Array.from(seen);
+  }
+
+  private async pruneUnreferencedCustomExercisesInTx(
+    tx: DatabasePort,
+    profileId: string,
+    candidateIds: readonly string[]
+  ): Promise<string[]> {
+    const uniqueCandidates = Array.from(
+      new Set(candidateIds.map((id) => id.trim()).filter(Boolean))
+    );
+    if (uniqueCandidates.length === 0) return [];
+
+    const referencedRows = await tx.getAll<{ exercise_id: string }>(
+      `SELECT DISTINCT we.exercise_id
+       FROM workout_exercises we
+       INNER JOIN workouts w ON w.id = we.workout_id
+       WHERE w.profile_id = ?`,
+      [profileId]
+    );
+    const referencedSet = new Set(referencedRows.map((r) => r.exercise_id));
+
+    const deleted: string[] = [];
+    for (const customId of uniqueCandidates) {
+      if (!referencedSet.has(customId)) {
+        await tx.run(
+          'DELETE FROM custom_exercises WHERE profile_id = ? AND id = ?',
+          [profileId, customId]
+        );
+        deleted.push(customId);
+      }
+    }
+    return deleted;
+  }
+
+  async pruneUnreferencedCustomExercises(
+    profileId: string,
+    candidateIds: readonly string[]
+  ): Promise<string[]> {
+    if (candidateIds.length === 0) return [];
+    return this.db.withTransaction((tx) =>
+      this.pruneUnreferencedCustomExercisesInTx(tx, profileId, candidateIds)
+    );
+  }
+
   /**
    * Atomic workout finish transaction (Sprint 1.2 + 1.5):
    * Saves the completed workout, clears `active_session`, resets `rest_timer_state`,
-   * and recomputes profile PR flags cleanly inside ONE SQLite transaction.
+   * and recomputes profile PR flags strictly for exercises present in the finished workout.
    */
   async finalizeWorkoutTransaction(params: {
     readonly profileId: string;
@@ -576,12 +667,20 @@ export class VaultRepository {
     readonly nowMs?: number;
   }): Promise<WorkoutRecord[]> {
     const nowMs = params.nowMs ?? Date.now();
+    const affectedExerciseIds = Array.from(
+      new Set(params.workout.exercises.map((e) => e.exerciseId || e.name).filter(Boolean))
+    );
     return this.db.withTransaction(async (tx) => {
       await this.saveWorkoutWithDb(tx, params.profileId, params.workout);
       await tx.run('DELETE FROM active_session WHERE singleton_id = 1');
       const idleRest = createIdleRestTimerState();
       await this.saveRestTimerStateWithDb(tx, idleRest, nowMs);
-      return this.recomputePRsInTx(tx, params.profileId, params.customExercises ?? []);
+      return this.recomputePRsInTx(
+        tx,
+        params.profileId,
+        params.customExercises ?? [],
+        affectedExerciseIds
+      );
     });
   }
 
@@ -591,8 +690,11 @@ export class VaultRepository {
     customExercises: readonly ExerciseDefinition[] = []
   ): Promise<WorkoutRecord[]> {
     return this.db.withTransaction(async (tx) => {
+      const priorIds = await this.getExerciseIdsForWorkoutIdsInTx(tx, [workout.id]);
+      const nextIds = workout.exercises.map((e) => e.exerciseId || e.name).filter(Boolean);
+      const affectedExerciseIds = Array.from(new Set([...priorIds, ...nextIds]));
       await this.saveWorkoutWithDb(tx, profileId, workout);
-      return this.recomputePRsInTx(tx, profileId, customExercises);
+      return this.recomputePRsInTx(tx, profileId, customExercises, affectedExerciseIds);
     });
   }
 
@@ -602,21 +704,45 @@ export class VaultRepository {
     customExercises: readonly ExerciseDefinition[] = []
   ): Promise<WorkoutRecord[]> {
     return this.db.withTransaction(async (tx) => {
+      const affectedExerciseIds = await this.getExerciseIdsForWorkoutIdsInTx(tx, [workoutId]);
       await tx.run('DELETE FROM workouts WHERE id = ?', [workoutId]);
-      return this.recomputePRsInTx(tx, profileId, customExercises);
+      return this.recomputePRsInTx(tx, profileId, customExercises, affectedExerciseIds);
     });
   }
 
   async deleteWorkoutsByIdsAndRecomputePRs(
     profileId: string,
     workoutIds: readonly string[],
-    customExercises: readonly ExerciseDefinition[] = []
-  ): Promise<WorkoutRecord[]> {
+    customExercises: readonly ExerciseDefinition[] = [],
+    options?: { readonly pruneCustomExerciseIds?: readonly string[] }
+  ): Promise<{
+    readonly workouts: WorkoutRecord[];
+    readonly prunedCustomExerciseIds: readonly string[];
+  }> {
     return this.db.withTransaction(async (tx) => {
+      const affectedExerciseIds = await this.getExerciseIdsForWorkoutIdsInTx(tx, workoutIds);
       for (const workoutId of workoutIds) {
         await tx.run('DELETE FROM workouts WHERE id = ?', [workoutId]);
       }
-      return this.recomputePRsInTx(tx, profileId, customExercises);
+      const prunedCustomExerciseIds = options?.pruneCustomExerciseIds?.length
+        ? await this.pruneUnreferencedCustomExercisesInTx(
+            tx,
+            profileId,
+            options.pruneCustomExerciseIds
+          )
+        : [];
+      const prunedSet = new Set(prunedCustomExerciseIds);
+      const remainingCustoms =
+        prunedSet.size > 0
+          ? customExercises.filter((c) => !prunedSet.has(c.id))
+          : customExercises;
+      const workouts = await this.recomputePRsInTx(
+        tx,
+        profileId,
+        remainingCustoms,
+        affectedExerciseIds
+      );
+      return { workouts, prunedCustomExerciseIds };
     });
   }
 
@@ -633,6 +759,11 @@ export class VaultRepository {
     const newCustoms = params.newCustomExercises ?? [];
     const existingCustoms = params.existingCustomExercises ?? [];
     const allCustoms = [...existingCustoms, ...newCustoms];
+    const affectedExerciseIds = Array.from(
+      new Set(
+        params.workouts.flatMap((w) => w.exercises.map((e) => e.exerciseId || e.name).filter(Boolean))
+      )
+    );
     return this.db.withTransaction(async (tx) => {
       for (const custom of newCustoms) {
         await tx.run(
@@ -645,7 +776,7 @@ export class VaultRepository {
       for (const workout of params.workouts) {
         await this.saveWorkoutWithDb(tx, params.profileId, workout);
       }
-      return this.recomputePRsInTx(tx, params.profileId, allCustoms);
+      return this.recomputePRsInTx(tx, params.profileId, allCustoms, affectedExerciseIds);
     });
   }
 

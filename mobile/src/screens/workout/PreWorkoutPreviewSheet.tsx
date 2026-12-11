@@ -57,7 +57,7 @@ import type { SessionDraftLift } from '../../domain/splitBalancer';
 import type { ExerciseDefinition, ProgramDay } from '../../domain/types';
 import { RecessedWell, TactileButton } from '../../kit';
 import { SPRING_PRESETS } from '../../motion/tokens';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -112,14 +112,14 @@ function DraftExerciseCard({
   const lastStepOffset = useSharedValue(0);
 
   const triggerDragStartHaptic = useCallback(() => {
-    haptics.tick();
+    tactile.scrubDetent(1.0, 0);
   }, []);
 
   const triggerSwapStep = useCallback(
     (delta: number) => {
       const target = Math.max(0, Math.min(total - 1, index + delta));
       if (target !== index) {
-        haptics.tick();
+        tactile.scrubDetent(1.0, delta > 0 ? -1 : 1);
         onMove(index, target);
       }
     },
@@ -196,7 +196,7 @@ function DraftExerciseCard({
           <Pressable
             disabled={index === 0}
             onPress={() => {
-              haptics.tick();
+              tactile.scrubDetent(1.0, 1);
               onMove(index, index - 1);
             }}
             hitSlop={8}
@@ -209,7 +209,7 @@ function DraftExerciseCard({
           <Pressable
             disabled={index === total - 1}
             onPress={() => {
-              haptics.tick();
+              tactile.scrubDetent(1.0, -1);
               onMove(index, index + 1);
             }}
             hitSlop={8}
@@ -233,7 +233,7 @@ function DraftExerciseCard({
         <View style={styles.cardIconActions}>
           <Pressable
             onPress={() => {
-              haptics.light();
+              tactile.glide(true);
               onOpenSwap(index);
             }}
             hitSlop={10}
@@ -252,7 +252,7 @@ function DraftExerciseCard({
 
           <Pressable
             onPress={() => {
-              haptics.light();
+              tactile.hydraulicRelease();
               onRemove(index);
             }}
             hitSlop={10}
@@ -266,7 +266,7 @@ function DraftExerciseCard({
               },
             ]}
           >
-            <Trash2 size={14} strokeWidth={2} color={palette.danger} />
+            <Trash2 size={14} strokeWidth={2} color={palette.dangerText} />
           </Pressable>
         </View>
       </View>
@@ -299,7 +299,7 @@ function DraftExerciseCard({
           <Pressable
             disabled={lift.sets <= 1}
             onPress={() => {
-              haptics.tick();
+              tactile.scrubDetent(0.9, -1);
               onStepSets(index, -1);
             }}
             hitSlop={8}
@@ -323,7 +323,7 @@ function DraftExerciseCard({
           <Pressable
             disabled={lift.sets >= 12}
             onPress={() => {
-              haptics.tick();
+              tactile.scrubDetent(0.9, 1);
               onStepSets(index, 1);
             }}
             hitSlop={8}
@@ -390,6 +390,7 @@ export function PreWorkoutPreviewSheet({
   const [swapIndex, setSwapIndex] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [starting, setStarting] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [removedUndo, setRemovedUndo] = useState<RemovedUndoState | null>(null);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -417,7 +418,7 @@ export function PreWorkoutPreviewSheet({
   );
 
   const handleBalanceToday = () => {
-    haptics.medium();
+    tactile.magneticSnap();
     const result = splitBalancer.balanceSingleSessionInWeeklyContext({
       program: profile?.program ?? null,
       todayDateKey: getLocalDateKey(Date.now()),
@@ -434,7 +435,7 @@ export function PreWorkoutPreviewSheet({
   };
 
   const handleTrimDuration = (targetMinutes: number) => {
-    haptics.light();
+    tactile.scrubDetent(1.0, 0);
     const result = splitBalancer.trimSessionDraftToDuration({
       draftLifts,
       targetMinutes,
@@ -446,7 +447,7 @@ export function PreWorkoutPreviewSheet({
   };
 
   const handleReset = () => {
-    haptics.light();
+    tactile.hydraulicRelease();
     setDraftLifts(initialDrafts);
     setIsModified(false);
     setStatusNote(null);
@@ -493,7 +494,7 @@ export function PreWorkoutPreviewSheet({
 
   const handleUndoRemove = () => {
     if (!removedUndo) return;
-    haptics.light();
+    tactile.scrubDetent(1.0, 1);
     if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
     const snap = removedUndo;
     setRemovedUndo(null);
@@ -582,7 +583,7 @@ export function PreWorkoutPreviewSheet({
 
   const handleConfirmSwap = (newExerciseId: string, convertedKg: number | null) => {
     if (swapIndex === null) return;
-    haptics.medium();
+    tactile.magneticSnap();
     Keyboard.dismiss();
     const def = getExerciseById(newExerciseId, customExercises) ?? null;
     const clampedKg = clampSwapWeightToBarMinimumKg(def, convertedKg);
@@ -606,7 +607,7 @@ export function PreWorkoutPreviewSheet({
   };
 
   const handleAddExercise = (def: ExerciseDefinition) => {
-    haptics.medium();
+    tactile.magneticSnap();
     Keyboard.dismiss();
     const repMatch = /^(\d+)\D+(\d+)/.exec(def.reps ?? '8-12');
     const repMin = repMatch ? Number(repMatch[1]) : 8;
@@ -630,23 +631,32 @@ export function PreWorkoutPreviewSheet({
 
   const handleBeginWorkout = async () => {
     if (draftLifts.length === 0 || starting) {
-      haptics.error();
+      tactile.validationReject();
       return;
     }
     setStarting(true);
-    haptics.heavy();
-    await startCustomDraftSession({
-      dayTitle: day.title,
-      programId: profile?.program?.id ?? null,
-      programDayId: day.id,
-      draftLifts,
-      dateKey: todayKey,
-      nowMs: Date.now(),
-      alsoUpdateRoutine,
-    });
-    setStarting(false);
-    onClose();
-    onStarted();
+    setErrorMsg(null);
+    try {
+      await startCustomDraftSession({
+        dayTitle: day.title,
+        programId: profile?.program?.id ?? null,
+        programDayId: day.id,
+        draftLifts,
+        dateKey: todayKey,
+        nowMs: Date.now(),
+        alsoUpdateRoutine,
+      });
+      tactile.setLatch(1.0, false);
+      onClose();
+      onStarted();
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to start workout. Please try again.'
+      );
+    } finally {
+      setStarting(false);
+    }
   };
 
   /* ── Sub-view: Swap or Add Exercise Picker ── */
@@ -659,11 +669,12 @@ export function PreWorkoutPreviewSheet({
           <Pressable
             onPress={() => {
               Keyboard.dismiss();
-              haptics.light();
+              tactile.glide(false);
               setSubMode('list');
               setSwapIndex(null);
             }}
             hitSlop={10}
+            accessibilityRole="button"
             style={styles.backRowBtn}
           >
             <ArrowLeft size={16} strokeWidth={2.2} color={palette.textPrimary} />
@@ -695,6 +706,7 @@ export function PreWorkoutPreviewSheet({
 
         <ScrollView
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.subListContent}
         >
@@ -750,52 +762,69 @@ export function PreWorkoutPreviewSheet({
             <Text style={[styles.sectionEyebrow, { color: palette.textMuted }]}>
               {searchQuery.trim().length > 0 ? 'SEARCH RESULTS' : 'EXERCISE LIBRARY'}
             </Text>
-            {filteredCatalog.map((ex) => (
-              <Pressable
-                key={ex.id}
-                onPress={() => {
-                  if (isSwap && swapTargetLift) {
-                    const est = swap.estimateSwapLoad({
-                      fromExerciseId: swapTargetLift.exerciseId,
-                      toExerciseId: ex.id,
-                      fromWorkingKg: swapTargetLift.prefillWeightKg ?? 40,
-                      fromReps: swapTargetLift.repMin,
-                      nowDateKey: todayKey,
-                      workouts,
-                      customExercises,
-                      availablePlatesKg,
-                      bodyweightKg,
-                    });
-                    handleConfirmSwap(ex.id, est.startKg);
-                  } else {
-                    handleAddExercise(ex);
-                  }
-                }}
-                style={[
-                  styles.pickRow,
-                  {
-                    backgroundColor: palette.surface,
-                    borderColor: palette.border,
-                  },
-                ]}
-              >
-                <View style={styles.pickRowMain}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.pickName, { color: palette.textPrimary }]}
-                  >
-                    {ex.name}
+            {filteredCatalog.length === 0 ? (
+              <View style={styles.emptySearchBox}>
+                <Text style={[styles.emptySearchText, { color: palette.textMuted }]}>
+                  No exercises match "{searchQuery.trim()}".
+                </Text>
+                <Pressable
+                  onPress={() => setSearchQuery('')}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                >
+                  <Text style={[styles.emptySearchClear, { color: palette.accentBright }]}>
+                    Clear search
                   </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.pickMeta, { color: palette.textMuted }]}
-                  >
-                    {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
-                  </Text>
-                </View>
-                <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
-              </Pressable>
-            ))}
+                </Pressable>
+              </View>
+            ) : (
+              filteredCatalog.map((ex) => (
+                <Pressable
+                  key={ex.id}
+                  onPress={() => {
+                    if (isSwap && swapTargetLift) {
+                      const est = swap.estimateSwapLoad({
+                        fromExerciseId: swapTargetLift.exerciseId,
+                        toExerciseId: ex.id,
+                        fromWorkingKg: swapTargetLift.prefillWeightKg ?? 40,
+                        fromReps: swapTargetLift.repMin,
+                        nowDateKey: todayKey,
+                        workouts,
+                        customExercises,
+                        availablePlatesKg,
+                        bodyweightKg,
+                      });
+                      handleConfirmSwap(ex.id, est.startKg);
+                    } else {
+                      handleAddExercise(ex);
+                    }
+                  }}
+                  style={[
+                    styles.pickRow,
+                    {
+                      backgroundColor: palette.surface,
+                      borderColor: palette.border,
+                    },
+                  ]}
+                >
+                  <View style={styles.pickRowMain}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.pickName, { color: palette.textPrimary }]}
+                    >
+                      {ex.name}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.pickMeta, { color: palette.textMuted }]}
+                    >
+                      {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
+                    </Text>
+                  </View>
+                  <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
+                </Pressable>
+              ))
+            )}
           </View>
         </ScrollView>
       </View>
@@ -844,6 +873,19 @@ export function PreWorkoutPreviewSheet({
         ) : null}
       </ScrollView>
 
+      {errorMsg ? (
+        <View style={styles.statusNoteWrap}>
+          <View
+            style={[
+              styles.errorBanner,
+              { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+            ]}
+          >
+            <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMsg}</Text>
+          </View>
+        </View>
+      ) : null}
+
       {statusNote ? (
         <View style={styles.statusNoteWrap}>
           <RecessedWell radius={12} padding={10}>
@@ -881,6 +923,7 @@ export function PreWorkoutPreviewSheet({
       {/* Exercise Cards List */}
       <ScrollView
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
       >
@@ -923,7 +966,7 @@ export function PreWorkoutPreviewSheet({
       >
         <Pressable
           onPress={() => {
-            haptics.tick();
+            tactile.scrubDetent(1.0, 0);
             setAlsoUpdateRoutine((v) => !v);
           }}
           hitSlop={6}
@@ -1208,5 +1251,29 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
     fontSize: 12,
     flexShrink: 0,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  errorText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  emptySearchBox: {
+    alignItems: 'center',
+    paddingVertical: 20,
+    gap: 6,
+  },
+  emptySearchText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 13,
+  },
+  emptySearchClear: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13,
   },
 });

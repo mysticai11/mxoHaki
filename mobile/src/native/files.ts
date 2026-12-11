@@ -9,14 +9,37 @@
  *   OS cache eviction and app restarts, and cleans up previous managed avatar files when replaced/removed.
  */
 
-import * as DocumentPicker from 'expo-document-picker';
-import { Directory, File, Paths } from 'expo-file-system';
-import * as ImagePicker from 'expo-image-picker';
-import * as Sharing from 'expo-sharing';
+import type * as DocumentPickerModule from 'expo-document-picker';
+import type * as FileSystemModule from 'expo-file-system';
+import type * as ImagePickerModule from 'expo-image-picker';
+import type * as SharingModule from 'expo-sharing';
 import { registerAvatarCleanupHandler } from '../state/preferencesStore';
 
+function getFileSystem(): typeof FileSystemModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('expo-file-system') as typeof FileSystemModule;
+}
+
+function getDocumentPicker(): typeof DocumentPickerModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('expo-document-picker') as typeof DocumentPickerModule;
+}
+
+function getImagePicker(): typeof ImagePickerModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('expo-image-picker') as typeof ImagePickerModule;
+}
+
+function getSharing(): typeof SharingModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('expo-sharing') as typeof SharingModule;
+}
+
 const PERSISTENT_MEDIA_SUBDIR = 'haki-media';
+const POSTER_CACHE_SUBDIR = 'haki-poster-cache';
 const ALLOWED_IMPORT_EXTENSIONS = ['.csv', '.txt', '.json', '.haki'] as const;
+const MANAGED_MEDIA_BASENAME_RE = /^(avatar|selfie)-[a-zA-Z0-9._-]+$/;
+export const MAX_IMPORT_BYTES = 15 * 1024 * 1024;
 
 export interface PickedMediaResult {
   readonly status: 'picked' | 'cancelled' | 'permission_denied' | 'failed';
@@ -41,8 +64,18 @@ export interface ShareFileResult {
   readonly message: string;
 }
 
-function getPersistentMediaDir(): Directory {
+function getPersistentMediaDir(): FileSystemModule.Directory {
+  const { Directory, Paths } = getFileSystem();
   const dir = new Directory(Paths.document, PERSISTENT_MEDIA_SUBDIR);
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
+}
+
+function getPosterCacheDir(): FileSystemModule.Directory {
+  const { Directory, Paths } = getFileSystem();
+  const dir = new Directory(Paths.cache, POSTER_CACHE_SUBDIR);
   if (!dir.exists) {
     dir.create({ intermediates: true, idempotent: true });
   }
@@ -66,11 +99,50 @@ function sanitizeFileName(rawName: string, fallbackName: string): string {
   return trimmed.length > 0 ? trimmed.slice(0, 120) : fallbackName;
 }
 
-function isManagedMediaUri(uri: string): boolean {
+export function isManagedMediaUri(uri: string, managedDirUriOverride?: string): boolean {
+  if (typeof uri !== 'string' || uri.length === 0) return false;
   try {
-    const mediaDir = new Directory(Paths.document, PERSISTENT_MEDIA_SUBDIR);
-    const normalizedDir = mediaDir.uri.endsWith('/') ? mediaDir.uri : `${mediaDir.uri}/`;
-    return uri.startsWith(normalizedDir);
+    const rawDir =
+      managedDirUriOverride ??
+      (() => {
+        const { Directory, Paths } = getFileSystem();
+        return new Directory(Paths.document, PERSISTENT_MEDIA_SUBDIR).uri;
+      })();
+    if (!rawDir) return false;
+    const normalizedDir = rawDir.endsWith('/') ? rawDir : `${rawDir}/`;
+
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(uri);
+    } catch {
+      return false;
+    }
+
+    if (!uri.startsWith(normalizedDir) || !decoded.startsWith(normalizedDir)) {
+      return false;
+    }
+
+    const rawTail = uri.slice(normalizedDir.length);
+    const decodedTail = decoded.slice(normalizedDir.length);
+
+    for (const tail of [rawTail, decodedTail]) {
+      if (!tail) return false;
+      if (
+        tail.includes('..') ||
+        tail.includes('/') ||
+        tail.includes('\\') ||
+        tail.includes('?') ||
+        tail.includes('#') ||
+        tail.includes('%') ||
+        tail.includes('\0')
+      ) {
+        return false;
+      }
+      if (!MANAGED_MEDIA_BASENAME_RE.test(tail)) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
@@ -84,6 +156,7 @@ export function deletePersistedMediaFile(uri: string | null | undefined): boolea
   if (!uri || uri.trim().length === 0) return false;
   if (!isManagedMediaUri(uri)) return false;
   try {
+    const { File } = getFileSystem();
     const target = new File(uri);
     if (target.exists) {
       target.delete();
@@ -95,6 +168,29 @@ export function deletePersistedMediaFile(uri: string | null | undefined): boolea
   }
 }
 
+/**
+ * Safely deletes a transient mirror selfie stored inside `Paths.cache/haki-poster-cache/`
+ * (or falls back to `deletePersistedMediaFile` for legacy URIs). Never touches external URIs.
+ */
+export function deleteCacheMediaFile(uri: string | null | undefined): boolean {
+  if (!uri || uri.trim().length === 0) return false;
+  try {
+    const { Directory, File, Paths } = getFileSystem();
+    const cacheDirUri = new Directory(Paths.cache, POSTER_CACHE_SUBDIR).uri;
+    if (isManagedMediaUri(uri, cacheDirUri)) {
+      const target = new File(uri);
+      if (target.exists) {
+        target.delete();
+        return true;
+      }
+      return false;
+    }
+  } catch {
+    // Fall through to managed document check
+  }
+  return deletePersistedMediaFile(uri);
+}
+
 registerAvatarCleanupHandler((oldUri) => {
   deletePersistedMediaFile(oldUri);
 });
@@ -103,6 +199,7 @@ async function copyImageToPersistentStorage(
   sourceUri: string,
   prefix: 'avatar' | 'selfie'
 ): Promise<string> {
+  const { File } = getFileSystem();
   const dir = getPersistentMediaDir();
   const ext = sanitizeFileExtension(sourceUri, '.jpg');
   const destName = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${ext}`;
@@ -112,7 +209,22 @@ async function copyImageToPersistentStorage(
   return destFile.uri;
 }
 
+async function copyImageToPosterCache(
+  sourceUri: string,
+  prefix: 'selfie'
+): Promise<string> {
+  const { File } = getFileSystem();
+  const dir = getPosterCacheDir();
+  const ext = sanitizeFileExtension(sourceUri, '.jpg');
+  const destName = `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${ext}`;
+  const sourceFile = new File(sourceUri);
+  const destFile = new File(dir, destName);
+  await sourceFile.copy(destFile, { overwrite: true });
+  return destFile.uri;
+}
+
 async function ensureMediaLibraryPermission(): Promise<boolean> {
+  const ImagePicker = getImagePicker();
   const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
   return perm.granted || perm.accessPrivileges === 'limited';
 }
@@ -134,6 +246,7 @@ export async function pickAvatarImage(options?: {
       };
     }
 
+    const ImagePicker = getImagePicker();
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
@@ -172,8 +285,9 @@ export async function pickAvatarImage(options?: {
 }
 
 /**
- * Picks a 3:4 portrait mirror selfie / physique progress photo and copies it into persistent
- * app document storage so it survives OS cache eviction.
+ * Picks a 3:4 portrait mirror selfie / physique progress photo and copies it into
+ * transient `Paths.cache/haki-poster-cache/` storage so unexported picks never leak
+ * into persistent document storage (ENG-007).
  */
 export async function pickMirrorSelfieImage(): Promise<PickedMediaResult> {
   try {
@@ -186,6 +300,7 @@ export async function pickMirrorSelfieImage(): Promise<PickedMediaResult> {
       };
     }
 
+    const ImagePicker = getImagePicker();
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
@@ -199,11 +314,11 @@ export async function pickMirrorSelfieImage(): Promise<PickedMediaResult> {
     }
 
     const asset = result.assets[0]!;
-    const persistentUri = await copyImageToPersistentStorage(asset.uri, 'selfie');
+    const cachedUri = await copyImageToPosterCache(asset.uri, 'selfie');
 
     return {
       status: 'picked',
-      uri: persistentUri,
+      uri: cachedUri,
       width: asset.width,
       height: asset.height,
     };
@@ -222,6 +337,7 @@ export async function pickMirrorSelfieImage(): Promise<PickedMediaResult> {
  */
 export async function pickImportDocument(): Promise<PickedImportDocumentResult> {
   try {
+    const DocumentPicker = getDocumentPicker();
     const result = await DocumentPicker.getDocumentAsync({
       type: ['*/*'],
       copyToCacheDirectory: true,
@@ -243,11 +359,11 @@ export async function pickImportDocument(): Promise<PickedImportDocumentResult> 
     const isAllowedExt = ALLOWED_IMPORT_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
     const isTextLikeMime =
       typeof asset.mimeType === 'string' &&
-      (asset.mimeType.startsWith('text/') ||
-        asset.mimeType === 'application/json' ||
-        asset.mimeType === 'application/octet-stream');
+      (asset.mimeType.startsWith('text/') || asset.mimeType === 'application/json');
+    const isAllowedOctetStream =
+      asset.mimeType === 'application/octet-stream' && isAllowedExt;
 
-    if (!isAllowedExt && !isTextLikeMime) {
+    if (!isAllowedExt && !isTextLikeMime && !isAllowedOctetStream) {
       return {
         status: 'unsupported_format',
         name: asset.name,
@@ -258,7 +374,30 @@ export async function pickImportDocument(): Promise<PickedImportDocumentResult> 
       };
     }
 
+    if (typeof asset.size === 'number' && asset.size > MAX_IMPORT_BYTES) {
+      return {
+        status: 'failed',
+        name: asset.name,
+        uri: asset.uri,
+        mimeType: asset.mimeType ?? null,
+        text: null,
+        message: 'Selected file exceeds the 15 MB safety limit.',
+      };
+    }
+
+    const { File } = getFileSystem();
     const file = new File(asset.uri);
+    if (typeof file.size === 'number' && file.size > MAX_IMPORT_BYTES) {
+      return {
+        status: 'failed',
+        name: asset.name,
+        uri: asset.uri,
+        mimeType: asset.mimeType ?? null,
+        text: null,
+        message: 'Selected file exceeds the 15 MB safety limit.',
+      };
+    }
+
     const text = await file.text();
 
     return {
@@ -292,6 +431,8 @@ export async function shareTextFile(params: {
   readonly uti?: string;
 }): Promise<ShareFileResult> {
   try {
+    const Sharing = getSharing();
+    const { File, Paths } = getFileSystem();
     const available = await Sharing.isAvailableAsync();
     if (!available) {
       return {
@@ -338,6 +479,8 @@ export async function shareImageFile(params: {
   readonly uti?: string;
 }): Promise<ShareFileResult> {
   try {
+    const Sharing = getSharing();
+    const { File } = getFileSystem();
     const available = await Sharing.isAvailableAsync();
     if (!available) {
       return {

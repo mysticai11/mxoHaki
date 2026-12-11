@@ -13,14 +13,11 @@
 
 import type { MechanicalCueKey } from '../assets/audioMap';
 import { usePreferencesStore, type SoundLevel } from '../state/preferencesStore';
+import { TACTILE_AUDIO_MODE, TACTILE_SOUND_LEVEL_GAIN, type TactileAudioModeConfig } from './tactile';
 
 export type { SoundLevel };
 
-export const SOUND_LEVEL_GAIN: Readonly<Record<SoundLevel, number>> = {
-  off: 0.0,
-  subtle: 0.62,
-  crisp: 1.0,
-};
+export const SOUND_LEVEL_GAIN: Readonly<Record<SoundLevel, number>> = TACTILE_SOUND_LEVEL_GAIN;
 
 export const MECHANICAL_CUE_KEYS: readonly MechanicalCueKey[] = [
   'tick',
@@ -37,21 +34,9 @@ export interface AudioPlayerLike {
   remove(): void;
 }
 
-export interface AudioModeConfig {
-  readonly playsInSilentMode: false;
-  readonly interruptionMode: 'mixWithOthers';
-  readonly shouldPlayInBackground: false;
-  readonly allowsRecording: false;
-  readonly shouldRouteThroughEarpiece: false;
-}
+export type AudioModeConfig = TactileAudioModeConfig;
 
-export const HAKI_NATIVE_AUDIO_MODE: AudioModeConfig = {
-  playsInSilentMode: false,
-  interruptionMode: 'mixWithOthers',
-  shouldPlayInBackground: false,
-  allowsRecording: false,
-  shouldRouteThroughEarpiece: false,
-};
+export const HAKI_NATIVE_AUDIO_MODE: AudioModeConfig = TACTILE_AUDIO_MODE;
 
 export interface AudioDriver {
   readonly configureAudioMode: (mode: AudioModeConfig) => Promise<void>;

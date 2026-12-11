@@ -1,4 +1,8 @@
 export { MachinedCard, type MachinedCardProps } from './MachinedCard';
+export { DepthCard, type DepthCardProps } from './DepthCard';
+export { IconButton, type IconButtonProps } from './IconButton';
+export { ChoiceChip, type ChoiceChipProps } from './ChoiceChip';
+export { EmptySearchState, type EmptySearchStateProps } from './EmptySearchState';
 export { RecessedWell, type RecessedWellProps } from './RecessedWell';
 export {
   TactileButton,

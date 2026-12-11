@@ -4,9 +4,16 @@ export {
   SPRING_PRESETS,
 } from './tokens';
 export {
+  MotionDepthProvider,
+  useMotionDepth,
+  type MotionDepthContextValue,
+  type MotionDepthProviderProps,
+} from './MotionDepthProvider';
+export {
   MotionFieldProvider,
   clampNumber,
   computeLoadMassFactor,
+  computeMassFactor,
   injectScrollImpulseWorklet,
   injectTouchImpulseWorklet,
   projectVelocity,
@@ -21,7 +28,7 @@ export {
   useScrollStringHandler,
   type RootTouchObserverProps,
 } from './RootTouchObserver';
-export { AmbientWaveCanvas } from './AmbientWaveCanvas';
+export { VolumetricDepthCanvas } from './VolumetricDepthCanvas';
 export {
   WavefrontThemeReveal,
   type WavefrontThemeRevealProps,

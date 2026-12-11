@@ -31,7 +31,7 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 import { MOTION_DURATIONS, MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import { RADII, useTheme } from '../theme';
 
 export interface MachinedCardProps {
@@ -163,7 +163,7 @@ export function MachinedCard({
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       if (!isInteractive || touchStartRef.current.cancelled) return;
-      haptics.light();
+      tactile.glide(true);
       onPress?.({
         x: event.nativeEvent.pageX,
         y: event.nativeEvent.pageY,
@@ -202,7 +202,7 @@ export function MachinedCard({
     shadowOffset: { width: 0, height: elevation === 'L2' ? 10 : 6 },
     shadowOpacity,
     shadowRadius: elevation === 'L2' ? 20 : 12,
-    elevation: Platform.OS === 'android' ? (elevation === 'L2' ? 8 : 3) : 0,
+    elevation: Platform.OS === 'android' ? 0 : 0,
   };
 
   const innerContent = (
@@ -222,7 +222,7 @@ export function MachinedCard({
         colors={gradientColors}
         start={{ x: 0.5, y: 0 }}
         end={{ x: 0.5, y: 1 }}
-        style={StyleSheet.absoluteFill}
+        style={styles.fullFill}
         pointerEvents="none"
       />
       {/* 1dp top inner specular lip — active in BOTH Dark Carbon & Daylight Paper */}
@@ -242,7 +242,7 @@ export function MachinedCard({
         <Animated.View
           pointerEvents="none"
           style={[
-            StyleSheet.absoluteFill,
+            styles.fullFill,
             { backgroundColor: palette.pressWash },
             washStyle,
           ]}
@@ -280,6 +280,13 @@ export function MachinedCard({
 }
 
 const styles = StyleSheet.create({
+  fullFill: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   surfaceClip: {
     borderWidth: 1,
     overflow: 'hidden',

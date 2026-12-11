@@ -34,7 +34,6 @@ import {
   Trash2,
 } from 'lucide-react-native';
 import {
-  CANONICAL_MUSCLE_ORDER,
   EXERCISE_CATALOG,
   formatMuscleLabel,
   getExerciseById,
@@ -47,8 +46,7 @@ import type {
 } from '../../domain/splitBalancer';
 import type { TrainingProgram } from '../../domain/types';
 import { RecessedWell, TactileButton } from '../../kit';
-import { audio } from '../../native/audio';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -66,10 +64,10 @@ export interface SplitBalanceDiffSheetProps {
   readonly onClose: () => void;
 }
 
-const CALIBRATION_STAGES = [
-  'Reviewing your training style and effort…',
-  'Checking weekly sets across every muscle…',
-  'Spacing recovery days and session length…',
+const CALIBRATION_TELEMETRY = [
+  { label: 'Training style & effort cadence', pct: 34 },
+  { label: 'Weekly sets across every muscle', pct: 70 },
+  { label: 'Recovery spacing & session length', pct: 100 },
 ] as const;
 
 export function SplitBalanceDiffSheet({
@@ -91,10 +89,12 @@ export function SplitBalanceDiffSheet({
   const [phase, setPhase] = useState<CalibrationPhase>({ kind: 'calibrating', step: 0 });
   const phaseRef = useRef<CalibrationPhase>(phase);
   phaseRef.current = phase;
+  const hasCompletedInitialCalibrationRef = useRef(false);
 
   const [overrideStyle, setOverrideStyle] = useState<TrainingPhilosophyId | null>(null);
   const [proposal, setProposal] = useState<SplitBalanceProposal | null>(null);
   const [dayDiffs, setDayDiffs] = useState<SplitDayDiff[]>([]);
+  const [commitError, setCommitError] = useState<string | null>(null);
 
   // Inline swap/add sub-view inside the root-portal sheet (no nested modal!)
   const [pickerMode, setPickerMode] = useState<
@@ -119,31 +119,46 @@ export function SplitBalanceDiffSheet({
       });
       setProposal(next);
       setDayDiffs(next ? [...next.dayDiffs] : []);
+      hasCompletedInitialCalibrationRef.current = true;
       setPhase((cur) => transitionCalibrationPhase(cur, { type: 'READY_DIFF' }));
     };
 
+    // Once initial calibration finishes, style override or background updates never re-flash the 540ms loader
     if (overrideStyle !== null) {
       setPhase((cur) => transitionCalibrationPhase(cur, { type: 'OVERRIDE_STYLE' }));
+      const tOverride = setTimeout(() => {
+        tactile.calibrationStep(2);
+        computeNow();
+      }, 180);
+      return () => clearTimeout(tOverride);
+    }
+
+    if (hasCompletedInitialCalibrationRef.current) {
       computeNow();
       return;
     }
 
+    // Precision 540ms Warm Copper calibration cadence (150ms -> 340ms -> 540ms)
     setPhase((cur) =>
       transitionCalibrationPhase(cur, { type: 'OPEN_CALIBRATE', skipAnimation: false })
     );
+    tactile.calibrationStep(0);
+
     const t1 = setTimeout(() => {
+      tactile.calibrationStep(1);
       setPhase((cur) =>
         transitionCalibrationPhase(cur, { type: 'ADVANCE_STEP', step: 1 })
       );
-    }, 320);
+    }, 150);
     const t2 = setTimeout(() => {
+      tactile.calibrationStep(2);
       setPhase((cur) =>
         transitionCalibrationPhase(cur, { type: 'ADVANCE_STEP', step: 2 })
       );
-    }, 640);
+    }, 340);
     const t3 = setTimeout(() => {
       computeNow();
-    }, 960);
+    }, 540);
 
     return () => {
       clearTimeout(t1);
@@ -207,14 +222,16 @@ export function SplitBalanceDiffSheet({
   }, [pickerQuery, customExercises]);
 
   const handleToggleDay = (dayId: string) => {
-    haptics.tick();
+    tactile.scrubDetent(0.45, 1);
+    setCommitError(null);
     setDayDiffs((prev) =>
       prev.map((d) => (d.dayId === dayId ? { ...d, enabled: !d.enabled } : d))
     );
   };
 
   const handleAdjustSets = (dayId: string, liftIdx: number, delta: number) => {
-    haptics.tick();
+    tactile.scrubDetent(0.4, delta >= 0 ? 1 : -1);
+    setCommitError(null);
     setDayDiffs((prev) =>
       prev.map((d) => {
         if (d.dayId !== dayId) return d;
@@ -231,7 +248,8 @@ export function SplitBalanceDiffSheet({
   };
 
   const handleRemoveLift = (dayId: string, liftIdx: number) => {
-    haptics.light();
+    tactile.hydraulicRelease();
+    setCommitError(null);
     setDayDiffs((prev) =>
       prev.map((d) => {
         if (d.dayId !== dayId) return d;
@@ -246,7 +264,8 @@ export function SplitBalanceDiffSheet({
 
   const handlePickExercise = (exerciseId: string) => {
     if (!pickerMode) return;
-    haptics.light();
+    tactile.magneticSnap();
+    setCommitError(null);
     if (pickerMode.kind === 'swap') {
       const { dayId, liftIdx } = pickerMode;
       setDayDiffs((prev) =>
@@ -279,21 +298,31 @@ export function SplitBalanceDiffSheet({
     setPickerQuery('');
   };
 
+  // R2.9: Await persistence BEFORE closing; surface inline error and stay open on failure
   const handleApprovePress = async () => {
     if (!materialized || !proposal || phaseRef.current.kind !== 'reviewing_diff') {
       return;
     }
+    setCommitError(null);
     const nextPhase = transitionCalibrationPhase(phaseRef.current, {
       type: 'BEGIN_COMMIT',
     });
     phaseRef.current = nextPhase;
     setPhase(nextPhase);
-    haptics.success();
-    void audio.playCue('success');
-    const targetProgram = materialized.proposedProgram;
-    const summaryLabel = proposal.philosophy.shortLabel;
-    onClose();
-    await onApprove(targetProgram, summaryLabel);
+
+    try {
+      const targetProgram = materialized.proposedProgram;
+      const summaryLabel = proposal.philosophy.shortLabel;
+      await onApprove(targetProgram, summaryLabel);
+      tactile.setLatch(0.7, false);
+      onClose();
+    } catch {
+      tactile.validationReject();
+      const recovered: CalibrationPhase = { kind: 'reviewing_diff' };
+      phaseRef.current = recovered;
+      setPhase(recovered);
+      setCommitError('Could not save your balanced split. Your draft is still here—please try again.');
+    }
   };
 
   // Inline exercise picker sub-view
@@ -306,10 +335,11 @@ export function SplitBalanceDiffSheet({
           </Text>
           <Pressable
             onPress={() => {
+              tactile.scrubDetent(0.4, -1);
               setPickerMode(null);
               setPickerQuery('');
             }}
-            hitSlop={8}
+            hitSlop={10}
             accessibilityRole="button"
             accessibilityLabel="Back to split diff"
             style={[
@@ -334,6 +364,7 @@ export function SplitBalanceDiffSheet({
               onChangeText={setPickerQuery}
               placeholder="Search exercises or muscles..."
               placeholderTextColor={palette.textMuted}
+              accessibilityLabel="Search exercises"
               style={[styles.searchInput, { color: palette.textPrimary }]}
             />
           </View>
@@ -345,42 +376,75 @@ export function SplitBalanceDiffSheet({
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {pickerResults.map((ex) => (
-            <Pressable
-              key={ex.id}
-              onPress={() => handlePickExercise(ex.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`Select ${ex.name}`}
+          {pickerResults.length === 0 ? (
+            <View
               style={[
-                styles.pickerRow,
-                { backgroundColor: palette.surface, borderColor: palette.border },
+                styles.emptySearchCard,
+                { backgroundColor: palette.well, borderColor: palette.border },
               ]}
             >
-              <View style={styles.flexMin}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.pickerName, { color: palette.textPrimary }]}
-                >
-                  {ex.name}
+              <Text style={[styles.emptySearchTitle, { color: palette.textPrimary }]}>
+                No exercises matched "{pickerQuery.trim()}"
+              </Text>
+              <Text style={[styles.emptySearchSub, { color: palette.textMuted }]}>
+                Try another muscle, equipment type, or clear your search.
+              </Text>
+              <Pressable
+                onPress={() => {
+                  tactile.scrubDetent(0.4, -1);
+                  setPickerQuery('');
+                }}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search"
+                style={[
+                  styles.smallBtn,
+                  { backgroundColor: palette.surface, borderColor: palette.borderStrong },
+                ]}
+              >
+                <Text style={[styles.smallBtnText, { color: palette.textPrimary }]}>
+                  Clear search
                 </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.pickerMeta, { color: palette.textMuted }]}
-                >
-                  {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
-                </Text>
-              </View>
-              <Plus size={16} strokeWidth={2} color={palette.accentBright} />
-            </Pressable>
-          ))}
+              </Pressable>
+            </View>
+          ) : (
+            pickerResults.map((ex) => (
+              <Pressable
+                key={ex.id}
+                onPress={() => handlePickExercise(ex.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`Select ${ex.name}`}
+                style={[
+                  styles.pickerRow,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                <View style={styles.flexMin}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.pickerName, { color: palette.textPrimary }]}
+                  >
+                    {ex.name}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.pickerMeta, { color: palette.textMuted }]}
+                  >
+                    {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
+                  </Text>
+                </View>
+                <Plus size={16} strokeWidth={2} color={palette.accentBright} />
+              </Pressable>
+            ))
+          )}
         </ScrollView>
       </View>
     );
   }
 
-  // Calibrating progress state
+  // Calibrating progress state — 540ms Warm Copper precision beam locking 3 telemetry rows
   if (phase.kind === 'calibrating') {
-    const pct = ((phase.step + 1) / 3) * 100;
+    const activeStage = CALIBRATION_TELEMETRY[phase.step] ?? CALIBRATION_TELEMETRY[0];
     return (
       <View style={styles.calibratingWrap}>
         <View style={styles.calibratingHeader}>
@@ -388,33 +452,75 @@ export function SplitBalanceDiffSheet({
             style={[
               styles.sparkBadge,
               {
-                backgroundColor: palette.accentSoft,
-                borderColor: palette.accentBorder,
+                backgroundColor: palette.copperSoft,
+                borderColor: palette.copper,
               },
             ]}
           >
-            <Sparkles size={18} strokeWidth={2} color={palette.accentBright} />
+            <Sparkles size={18} strokeWidth={2} color={palette.copperText} />
           </View>
           <View style={styles.flexMin}>
             <Text style={[styles.calibratingTitle, { color: palette.textPrimary }]}>
-              {CALIBRATION_STAGES[phase.step]}
+              Calibrating Split Balance
             </Text>
-            <Text style={[styles.calibratingSub, { color: palette.textMuted }]}>
-              Step {phase.step + 1} of 3
+            <Text style={[styles.calibratingSub, TABULAR_NUMS_STYLE, { color: palette.copperText }]}>
+              PASS {phase.step + 1} / 3 · {activeStage.pct}%
             </Text>
           </View>
         </View>
 
+        {/* Hairline 2dp Warm Copper progress beam */}
         <View style={[styles.progressTrack, { backgroundColor: palette.well }]}>
           <View
             style={[
               styles.progressFill,
               {
-                width: `${pct}%`,
-                backgroundColor: palette.accentBright,
+                width: `${activeStage.pct}%`,
+                backgroundColor: palette.copper,
               },
             ]}
           />
+        </View>
+
+        {/* 3 locking telemetry rows */}
+        <View style={styles.telemetryList}>
+          {CALIBRATION_TELEMETRY.map((row, idx) => {
+            const locked = idx <= phase.step;
+            return (
+              <View
+                key={row.label}
+                style={[
+                  styles.telemetryRow,
+                  {
+                    backgroundColor: locked ? palette.surface : palette.well,
+                    borderColor: locked ? palette.copper : palette.border,
+                    opacity: locked ? 1 : 0.55,
+                  },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.telemetryDot,
+                    {
+                      backgroundColor: locked ? palette.copper : palette.borderStrong,
+                    },
+                  ]}
+                />
+                <Text style={[styles.telemetryText, { color: palette.textPrimary }]}>
+                  {row.label}
+                </Text>
+                <Text
+                  style={[
+                    styles.telemetryStatus,
+                    TABULAR_NUMS_STYLE,
+                    { color: locked ? palette.copperText : palette.textMuted },
+                  ]}
+                >
+                  {locked ? 'LOCKED' : 'WAIT'}
+                </Text>
+              </View>
+            );
+          })}
         </View>
       </View>
     );
@@ -441,6 +547,20 @@ export function SplitBalanceDiffSheet({
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
+        {commitError ? (
+          <View
+            accessibilityRole="alert"
+            style={[
+              styles.errorBanner,
+              { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+            ]}
+          >
+            <Text style={[styles.errorBannerText, { color: palette.dangerText }]}>
+              {commitError}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Detected Training Style + 1-Tap Philosophy Override */}
         <RecessedWell radius={16} padding={14}>
           <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
@@ -466,11 +586,12 @@ export function SplitBalanceDiffSheet({
                 <Pressable
                   key={opt.id}
                   onPress={() => {
-                    haptics.tick();
+                    tactile.scrubDetent(0.5, 1);
+                    setCommitError(null);
                     setOverrideStyle(opt.id);
                   }}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: active, checked: active }}
                   style={[
                     styles.styleChip,
                     {
@@ -566,10 +687,10 @@ export function SplitBalanceDiffSheet({
 
               <Pressable
                 onPress={() => {
-                  haptics.tick();
+                  tactile.scrubDetent(0.45, 1);
                   setPickerMode({ kind: 'add', dayId: dayDiff.dayId });
                 }}
-                hitSlop={8}
+                hitSlop={10}
                 accessibilityRole="button"
                 accessibilityLabel={`Add exercise to ${dayDiff.dayTitle}`}
                 style={[
@@ -614,7 +735,7 @@ export function SplitBalanceDiffSheet({
                     <View style={styles.liftControls}>
                       <Pressable
                         onPress={() => handleAdjustSets(dayDiff.dayId, liftIdx, -1)}
-                        hitSlop={6}
+                        hitSlop={8}
                         accessibilityRole="button"
                         accessibilityLabel={`Decrease sets for ${exName}`}
                         style={[
@@ -631,7 +752,7 @@ export function SplitBalanceDiffSheet({
                       </Text>
                       <Pressable
                         onPress={() => handleAdjustSets(dayDiff.dayId, liftIdx, 1)}
-                        hitSlop={6}
+                        hitSlop={8}
                         accessibilityRole="button"
                         accessibilityLabel={`Increase sets for ${exName}`}
                         style={[
@@ -644,14 +765,14 @@ export function SplitBalanceDiffSheet({
 
                       <Pressable
                         onPress={() => {
-                          haptics.tick();
+                          tactile.scrubDetent(0.45, 1);
                           setPickerMode({
                             kind: 'swap',
                             dayId: dayDiff.dayId,
                             liftIdx,
                           });
                         }}
-                        hitSlop={6}
+                        hitSlop={8}
                         accessibilityRole="button"
                         accessibilityLabel={`Swap ${exName}`}
                         style={[
@@ -665,7 +786,7 @@ export function SplitBalanceDiffSheet({
                       {dayDiff.proposedLifts.length > 1 ? (
                         <Pressable
                           onPress={() => handleRemoveLift(dayDiff.dayId, liftIdx)}
-                          hitSlop={6}
+                          hitSlop={8}
                           accessibilityRole="button"
                           accessibilityLabel={`Remove ${exName}`}
                           style={[
@@ -673,7 +794,7 @@ export function SplitBalanceDiffSheet({
                             { backgroundColor: palette.surface, borderColor: palette.border },
                           ]}
                         >
-                          <Trash2 size={13} strokeWidth={2} color={palette.danger} />
+                          <Trash2 size={13} strokeWidth={2} color={palette.dangerText} />
                         </Pressable>
                       ) : null}
                     </View>
@@ -697,15 +818,17 @@ export function SplitBalanceDiffSheet({
       >
         <TactileButton
           label={
-            enabledDayCount === 0
-              ? 'Select at least 1 day'
-              : `Apply Balanced Split (${enabledDayCount} ${enabledDayCount === 1 ? 'day' : 'days'})`
+            phase.kind === 'committing'
+              ? 'Applying Split…'
+              : enabledDayCount === 0
+                ? 'Select at least 1 day'
+                : `Apply Balanced Split (${enabledDayCount} ${enabledDayCount === 1 ? 'day' : 'days'})`
           }
           variant="primary"
           size="lg"
           fullWidth
           disabled={enabledDayCount === 0 || phase.kind === 'committing'}
-          onPress={handleApprovePress}
+          onPress={() => void handleApprovePress()}
         />
       </View>
     </View>
@@ -748,13 +871,70 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   progressTrack: {
-    height: 6,
-    borderRadius: 3,
+    height: 2,
+    borderRadius: 1,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
+    borderRadius: 1,
+  },
+  telemetryList: {
+    gap: 8,
+  },
+  telemetryRow: {
+    borderRadius: 11,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  telemetryDot: {
+    width: 6,
+    height: 6,
     borderRadius: 3,
+  },
+  telemetryText: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 12.5,
+  },
+  telemetryStatus: {
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 10,
+    letterSpacing: 0.7,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  errorBannerText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  emptySearchCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 16,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptySearchTitle: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 14,
+    textAlign: 'center',
+  },
+  emptySearchSub: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12.5,
+    lineHeight: 17.5,
+    textAlign: 'center',
   },
   diffScrollContent: {
     paddingHorizontal: 18,

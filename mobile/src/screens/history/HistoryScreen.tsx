@@ -1,22 +1,17 @@
 /**
- * HAKI Native History Screen — Timeline, Calendar, Stats & Bests (Phase 6)
+ * HAKI Native History Screen — Timeline, Calendar, Stats & Bests (Phase 7 Round 3)
  *
  * Guarantees:
- * - Equal-height twin hub cards with ZERO truncation: full untruncated `Weight Trend`
- *   and full untruncated `Strength Records` (never `Strength Reco...`).
- * - 4-Tier Timeline (`Daily / Weekly / Monthly / 3 Months`) with incremental windowing,
- *   opacity-gated `SwipeableRow` (strictly hidden until `-12dp` drag — zero ghost `Delete`),
- *   6s snapshot Undo, and 4-Tier Poster Studio export triggers.
- * - Interactive Calendar with Monday-first inert blank cells; tapping any date renders
- *   that day's logged workout card(s) directly below the calendar grid.
- * - Zero overflow in `Stats`: 4 cleanly stacked 3-tier vertical KPI cards (`Workouts`,
- *   `Total Volume`, `Working Sets`, `Average Duration` — title -> value -> delta/context
- *   strictly inside card borders), inline timeframe chips (`7 Days / 30 Days / 90 Days / All`),
- *   date labels under Session Volume bars, and Week-1 active-span muscle balance averages.
- * - Bests tab with top-surfaced earned & active milestones and dual-unit rounded e1RM.
+ * - Driven by `useForegroundClock()` so `todayKey` and calendar/stats stay fresh past midnight (ENG-024).
+ * - Heavy selectors (`weeklyBlocks`, `monthlyBlocks`, `quarterBlocks`, `calendarLookup`,
+ *   `statsOverview`, `ironPassport`) lazily gated on `isActive` + active `subTab`/`periodTier` (ENG-026).
+ * - Virtualized `<Animated.FlatList>` across all 4 Timeline tiers (`Daily`, `Weekly`, `Monthly`,
+ *   `3 Months`) with empty states + `Show More` pagination on every tier & `Bests` (UX-020 / UX-036).
+ * - Warm Copper earned milestone & PR treatment, semantic `palette.warning`/`palette.danger`,
+ *   and all feedback routed exclusively through `tactile.ts`.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -43,25 +38,29 @@ import {
   formatE1RM,
   formatLoadWithUnit,
   formatMonthYear,
-  getLocalDateKey,
   getWorkingSetsCount,
   hasCompletedWorkingSets,
   passport,
   resolveCanonicalBodyweightKg,
 } from '../../domain';
+import type { WorkoutRecord } from '../../domain/types';
 import {
   selectMonthlyHistoryBlocks,
   selectQuarterHistoryBlocks,
   selectStatsOverview,
   selectWeeklyHistoryBlocks,
   type HistoryPeriodTier,
+  type MonthlyHistoryBlock,
+  type QuarterHistoryBlock,
   type StatsRangeKey,
+  type WeeklyHistoryBlock,
 } from '../../domain/selectors/historyHierarchy';
 import {
   selectCalendarDayLookup,
   selectPRLedgerEntries,
 } from '../../domain/selectors/train';
 import {
+  DepthCard,
   MachinedCard,
   RecessedWell,
   SafeScreen,
@@ -71,9 +70,10 @@ import {
   useBottomDockClearance,
 } from '../../kit';
 import { useScrollStringHandler } from '../../motion';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
+import { useForegroundClock } from '../../state/useForegroundClock';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import {
   NATIVE_FONT_FAMILY,
@@ -89,6 +89,12 @@ import {
 } from '../shared/phase6Helpers';
 
 type HistorySubTab = 'timeline' | 'calendar' | 'stats' | 'bests';
+
+type TimelineRowItem =
+  | { readonly kind: 'day'; readonly key: string; readonly workout: WorkoutRecord }
+  | { readonly kind: 'week'; readonly key: string; readonly block: WeeklyHistoryBlock }
+  | { readonly kind: 'month'; readonly key: string; readonly block: MonthlyHistoryBlock }
+  | { readonly kind: 'quarter'; readonly key: string; readonly block: QuarterHistoryBlock };
 
 const HISTORY_SUBTABS = [
   { value: 'timeline', label: 'Timeline' },
@@ -113,18 +119,22 @@ const STATS_RANGES: readonly { readonly id: StatsRangeKey; readonly label: strin
 
 const WEEKDAY_HEADERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'] as const;
 const TIMELINE_PAGE_SIZE = 15;
+const BESTS_PAGE_SIZE = 30;
 
 export interface HistoryScreenProps {
   readonly hasMiniBar?: boolean;
+  readonly isActive?: boolean;
 }
 
 export function HistoryScreen({
   hasMiniBar = false,
+  isActive = true,
 }: HistoryScreenProps): React.ReactElement {
   const { palette } = useTheme();
   const dockClearance = useBottomDockClearance(hasMiniBar);
   const scrollHandler = useScrollStringHandler();
   const { openPhase5Sheet, openFullscreenOverlay } = usePhase5Overlay();
+  const { todayKey } = useForegroundClock();
 
   const unit = usePreferencesStore((s) => s.unit);
   const profile = useActiveSessionStore((s) => s.profile);
@@ -139,105 +149,641 @@ export function HistoryScreen({
     [profile?.customExercises]
   );
 
-  const todayKey = useMemo(() => getLocalDateKey(Date.now()), []);
-  const nowDate = useMemo(() => new Date(), []);
-
   const [subTab, setSubTab] = useState<HistorySubTab>('timeline');
   const [periodTier, setPeriodTier] = useState<HistoryPeriodTier>('day');
   const [timelineLimit, setTimelineLimit] = useState<number>(TIMELINE_PAGE_SIZE);
+  const [bestsLimit, setBestsLimit] = useState<number>(BESTS_PAGE_SIZE);
   const [statsRange, setStatsRange] = useState<StatsRangeKey>('30d');
   const [selectedBarId, setSelectedBarId] = useState<string | null>(null);
 
   // Calendar month navigation
-  const [calYear, setCalYear] = useState<number>(nowDate.getFullYear());
-  const [calMonth0, setCalMonth0] = useState<number>(nowDate.getMonth());
+  const initialCalDate = useMemo(() => new Date(), []);
+  const [calYear, setCalYear] = useState<number>(initialCalDate.getFullYear());
+  const [calMonth0, setCalMonth0] = useState<number>(initialCalDate.getMonth());
   const [selectedCalDateKey, setSelectedCalDateKey] = useState<string>(todayKey);
 
-  // Hub card metrics
+  // Hub card metrics (gated on isActive)
   const latestWeightKg = useMemo(
-    () => resolveCanonicalBodyweightKg(weights),
-    [weights]
+    () => (isActive ? resolveCanonicalBodyweightKg(weights) : null),
+    [isActive, weights]
   );
   const prLedger = useMemo(
-    () => selectPRLedgerEntries(workouts, customExercises),
-    [workouts, customExercises]
+    () => (isActive ? selectPRLedgerEntries(workouts, customExercises) : []),
+    [isActive, workouts, customExercises]
   );
   const ironPassport = useMemo(
-    () => passport.computePassport({ workouts, weights, customExercises }),
-    [workouts, weights, customExercises]
+    () =>
+      isActive && subTab === 'bests'
+        ? passport.computePassport({ workouts, weights, customExercises })
+        : null,
+    [isActive, subTab, workouts, weights, customExercises]
   );
 
   // Completed workouts sorted newest first
-  const completedWorkoutsDesc = useMemo(
-    () =>
-      workouts
-        .filter(hasCompletedWorkingSets)
-        .slice()
-        .sort((a, b) => {
-          const cmp = b.dateKey.localeCompare(a.dateKey);
-          if (cmp !== 0) return cmp;
-          return (b.endTime ?? '').localeCompare(a.endTime ?? '');
-        }),
-    [workouts]
-  );
+  const completedWorkoutsDesc = useMemo(() => {
+    if (!isActive) return [];
+    return workouts
+      .filter(hasCompletedWorkingSets)
+      .slice()
+      .sort((a, b) => {
+        const cmp = b.dateKey.localeCompare(a.dateKey);
+        if (cmp !== 0) return cmp;
+        return (b.endTime ?? '').localeCompare(a.endTime ?? '');
+      });
+  }, [isActive, workouts]);
 
-  // Higher timeline tiers
+  // Higher timeline tiers (strictly gated on active tab + selected tier — ENG-026)
   const weeklyBlocks = useMemo(
-    () => selectWeeklyHistoryBlocks(workouts, customExercises),
-    [workouts, customExercises]
+    () =>
+      isActive && subTab === 'timeline' && periodTier === 'week'
+        ? selectWeeklyHistoryBlocks(workouts, customExercises)
+        : [],
+    [isActive, subTab, periodTier, workouts, customExercises]
   );
   const monthlyBlocks = useMemo(
-    () => selectMonthlyHistoryBlocks(workouts, customExercises),
-    [workouts, customExercises]
+    () =>
+      isActive && subTab === 'timeline' && periodTier === 'month'
+        ? selectMonthlyHistoryBlocks(workouts, customExercises)
+        : [],
+    [isActive, subTab, periodTier, workouts, customExercises]
   );
   const quarterBlocks = useMemo(
-    () => selectQuarterHistoryBlocks(workouts, customExercises),
-    [workouts, customExercises]
+    () =>
+      isActive && subTab === 'timeline' && periodTier === 'quarter'
+        ? selectQuarterHistoryBlocks(workouts, customExercises)
+        : [],
+    [isActive, subTab, periodTier, workouts, customExercises]
   );
 
-  // Calendar lookup & cells
+  // Unified flat list rows for active Timeline tier
+  const timelineTotalCount = useMemo(() => {
+    if (periodTier === 'day') return completedWorkoutsDesc.length;
+    if (periodTier === 'week') return weeklyBlocks.length;
+    if (periodTier === 'month') return monthlyBlocks.length;
+    return quarterBlocks.length;
+  }, [
+    periodTier,
+    completedWorkoutsDesc.length,
+    weeklyBlocks.length,
+    monthlyBlocks.length,
+    quarterBlocks.length,
+  ]);
+
+  const timelineItems: readonly TimelineRowItem[] = useMemo(() => {
+    if (subTab !== 'timeline') return [];
+    if (periodTier === 'day') {
+      return completedWorkoutsDesc.slice(0, timelineLimit).map((workout) => ({
+        kind: 'day' as const,
+        key: `day-${workout.id}`,
+        workout,
+      }));
+    }
+    if (periodTier === 'week') {
+      return weeklyBlocks.slice(0, timelineLimit).map((block) => ({
+        kind: 'week' as const,
+        key: `week-${block.id}`,
+        block,
+      }));
+    }
+    if (periodTier === 'month') {
+      return monthlyBlocks.slice(0, timelineLimit).map((block) => ({
+        kind: 'month' as const,
+        key: `month-${block.id}`,
+        block,
+      }));
+    }
+    return quarterBlocks.slice(0, timelineLimit).map((block) => ({
+      kind: 'quarter' as const,
+      key: `quarter-${block.id}`,
+      block,
+    }));
+  }, [
+    subTab,
+    periodTier,
+    completedWorkoutsDesc,
+    weeklyBlocks,
+    monthlyBlocks,
+    quarterBlocks,
+    timelineLimit,
+  ]);
+
+  // Calendar lookup & cells (strictly gated on calendar sub-tab — ENG-026)
   const calendarLookup = useMemo(
-    () => selectCalendarDayLookup(workouts, weights),
-    [workouts, weights]
+    () =>
+      isActive && subTab === 'calendar'
+        ? selectCalendarDayLookup(workouts, weights)
+        : null,
+    [isActive, subTab, workouts, weights]
   );
   const calendarCells = useMemo(
-    () => buildMonthCalendarCells(calYear, calMonth0),
-    [calYear, calMonth0]
+    () => (isActive && subTab === 'calendar' ? buildMonthCalendarCells(calYear, calMonth0) : []),
+    [isActive, subTab, calYear, calMonth0]
   );
   const selectedDayWorkouts = useMemo(
-    () => calendarLookup.workoutsByDate.get(selectedCalDateKey) ?? [],
+    () => calendarLookup?.workoutsByDate.get(selectedCalDateKey) ?? [],
     [calendarLookup, selectedCalDateKey]
   );
 
-  // Stats overview (Week-1 active-span muscle balance baked into selectStatsOverview)
+  // Stats overview (strictly gated on stats sub-tab — ENG-026)
   const statsOverview = useMemo(
     () =>
-      selectStatsOverview({
-        workouts,
-        range: statsRange,
-        todayKey,
-        customExercises,
-      }),
-    [workouts, statsRange, todayKey, customExercises]
+      isActive && subTab === 'stats'
+        ? selectStatsOverview({
+            workouts,
+            range: statsRange,
+            todayKey,
+            customExercises,
+          })
+        : null,
+    [isActive, subTab, workouts, statsRange, todayKey, customExercises]
   );
 
   const maxBarVolume = useMemo(
     () =>
-      Math.max(
-        1,
-        ...statsOverview.bars.map((b) => b.volumeKg)
-      ),
-    [statsOverview.bars]
+      statsOverview
+        ? Math.max(1, ...statsOverview.bars.map((b) => b.volumeKg))
+        : 1,
+    [statsOverview]
   );
 
   const shiftCalMonth = (delta: number) => {
-    haptics.tick();
+    tactile.scrubDetent(0.45, delta > 0 ? 1 : -1);
     const d = new Date(calYear, calMonth0 + delta, 1, 12, 0, 0);
     setCalYear(d.getFullYear());
     setCalMonth0(d.getMonth());
   };
 
   const monthPrefix = `${calYear}-${String(calMonth0 + 1).padStart(2, '0')}`;
+
+  const topHeaderBlock = (
+    <View style={styles.topStack}>
+      {/* Header */}
+      <View style={styles.headerRow}>
+        <View style={styles.flexMin}>
+          <Text style={[styles.eyebrow, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}>
+            {formatSessionCountLabel(completedWorkoutsDesc.length).toUpperCase()} LOGGED
+          </Text>
+          <Text style={[styles.screenTitle, { color: palette.textPrimary }]}>
+            History
+          </Text>
+        </View>
+
+        <Pressable
+          onPress={() => {
+            tactile.glide(true);
+            openFullscreenOverlay({ id: 'smart_import', initialMode: 'history' });
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Import past workouts"
+          style={[
+            styles.importPill,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <FileUp size={14} strokeWidth={2} color={palette.textSecondary} />
+          <Text style={[styles.importPillText, { color: palette.textPrimary }]}>
+            Import
+          </Text>
+        </Pressable>
+      </View>
+
+      {/* Equal-Height Twin Hub Cards — Zero Mid-Word Truncation */}
+      <View style={styles.hubRow}>
+        <Pressable
+          onPress={() => {
+            tactile.glide(true);
+            openPhase5Sheet({ id: 'weight_trend' });
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Open Weight Trend"
+          style={styles.hubCardSlot}
+        >
+          <MachinedCard elevation="L1" padding={13} radius={17} style={styles.hubCardInner}>
+            <View style={styles.hubIconRow}>
+              <Scale size={15} strokeWidth={2} color={palette.accentBright} />
+              <ChevronRight size={14} strokeWidth={2} color={palette.textMuted} />
+            </View>
+            <Text
+              numberOfLines={2}
+              style={[styles.hubCardTitle, { color: palette.textPrimary }]}
+            >
+              Weight Trend
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.hubCardMetric,
+                TABULAR_NUMS_STYLE,
+                { color: palette.textSecondary },
+              ]}
+            >
+              {latestWeightKg ? formatBodyweight(latestWeightKg, unit) : 'Tap to log'}
+            </Text>
+          </MachinedCard>
+        </Pressable>
+
+        <Pressable
+          onPress={() => {
+            tactile.glide(true);
+            openPhase5Sheet({ id: 'strength_records' });
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Open Strength Records"
+          style={styles.hubCardSlot}
+        >
+          <MachinedCard elevation="L1" padding={13} radius={17} style={styles.hubCardInner}>
+            <View style={styles.hubIconRow}>
+              <Award size={15} strokeWidth={2} color={palette.copperText} />
+              <ChevronRight size={14} strokeWidth={2} color={palette.textMuted} />
+            </View>
+            <Text
+              numberOfLines={2}
+              style={[styles.hubCardTitle, { color: palette.textPrimary }]}
+            >
+              Strength Records
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.hubCardMetric,
+                TABULAR_NUMS_STYLE,
+                { color: palette.textSecondary },
+              ]}
+            >
+              {prLedger.length} {prLedger.length === 1 ? 'record' : 'records'}
+            </Text>
+          </MachinedCard>
+        </Pressable>
+      </View>
+
+      {/* Deleted Workout 6s Undo Banner */}
+      {lastDeletedWorkout ? (
+        <View
+          accessibilityRole="alert"
+          style={[
+            styles.undoBanner,
+            { backgroundColor: palette.elevated, borderColor: palette.accentBorder },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            style={[styles.undoText, { color: palette.textPrimary }]}
+          >
+            Deleted "{lastDeletedWorkout.name}"
+          </Text>
+          <Pressable
+            onPress={() => {
+              tactile.scrubDetent(0.5, -1);
+              void restoreWorkout(lastDeletedWorkout);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel={`Undo deleting ${lastDeletedWorkout.name}`}
+            style={styles.undoActionBtn}
+          >
+            <RotateCcw size={13} strokeWidth={2.2} color={palette.accentBright} />
+            <Text style={[styles.undoActionText, { color: palette.accentBright }]}>
+              Undo
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* 4-Tab Rail */}
+      <ScrubbableRail
+        options={HISTORY_SUBTABS}
+        value={subTab}
+        onChange={(v) => setSubTab(v as HistorySubTab)}
+      />
+    </View>
+  );
+
+  const renderTimelineItem = useCallback(
+    ({ item }: { item: TimelineRowItem }) => {
+      if (item.kind === 'day') {
+        const w = item.workout;
+        const vol = computeWorkoutVolumeKg(w);
+        const sets = getWorkingSetsCount(w);
+        return (
+          <SwipeableRow
+            deleteLabel="Delete"
+            radius={16}
+            onDelete={() => {
+              tactile.setLatch(0.45, false);
+              void deleteWorkoutRecord(w.id);
+            }}
+          >
+            <Pressable
+              onPress={() => {
+                tactile.glide(true);
+                openFullscreenOverlay({ id: 'workout_detail', workout: w });
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={`${w.name}, ${formatDateShort(w.dateKey)}, ${sets} sets`}
+              style={[
+                styles.workoutRowCard,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              <View style={styles.flexMin}>
+                <Text style={[styles.workoutRowDate, { color: palette.textMuted }]}>
+                  {formatDateShort(w.dateKey)} · {formatDuration(w.durationMinutes)}
+                </Text>
+                <Text
+                  style={[styles.workoutRowTitle, { color: palette.textPrimary }]}
+                  numberOfLines={2}
+                >
+                  {w.name}
+                </Text>
+                <Text
+                  style={[
+                    styles.workoutRowMeta,
+                    TABULAR_NUMS_STYLE,
+                    { color: palette.textSecondary },
+                  ]}
+                >
+                  {formatExerciseCountLabel(w.exercises.length)} · {sets} sets ·{' '}
+                  {formatInlineTonnageNoBreak(vol, unit)}
+                </Text>
+              </View>
+
+              <Pressable
+                onPress={(e) => {
+                  e.stopPropagation();
+                  tactile.glide(true);
+                  openPhase5Sheet({
+                    id: 'poster_studio',
+                    target: { scope: 'day', workout: w },
+                  });
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Share ${w.name} poster`}
+                style={[
+                  styles.shareMiniBtn,
+                  { backgroundColor: palette.well, borderColor: palette.border },
+                ]}
+              >
+                <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
+              </Pressable>
+            </Pressable>
+          </SwipeableRow>
+        );
+      }
+
+      if (item.kind === 'week') {
+        const block = item.block;
+        return (
+          <MachinedCard elevation="L1" padding={14} radius={16}>
+            <View style={styles.blockHeader}>
+              <View style={styles.flexMin}>
+                <Text style={[styles.workoutRowTitle, { color: palette.textPrimary }]}>
+                  {block.rangeLabel}
+                </Text>
+                <Text
+                  style={[
+                    styles.workoutRowMeta,
+                    TABULAR_NUMS_STYLE,
+                    { color: palette.textSecondary },
+                  ]}
+                >
+                  {formatSessionCountLabel(block.sessionCount)} · {block.totalSets} sets ·{' '}
+                  {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  tactile.glide(true);
+                  openPhase5Sheet({
+                    id: 'poster_studio',
+                    target: { scope: 'week', block },
+                  });
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Share weekly poster for ${block.rangeLabel}`}
+                style={[
+                  styles.shareMiniBtn,
+                  { backgroundColor: palette.well, borderColor: palette.border },
+                ]}
+              >
+                <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+          </MachinedCard>
+        );
+      }
+
+      if (item.kind === 'month') {
+        const block = item.block;
+        return (
+          <MachinedCard elevation="L1" padding={14} radius={16}>
+            <View style={styles.blockHeader}>
+              <View style={styles.flexMin}>
+                <Text style={[styles.workoutRowTitle, { color: palette.textPrimary }]}>
+                  {block.monthLabel}
+                </Text>
+                <Text
+                  style={[
+                    styles.workoutRowMeta,
+                    TABULAR_NUMS_STYLE,
+                    { color: palette.textSecondary },
+                  ]}
+                >
+                  {formatSessionCountLabel(block.sessionCount)} · {block.totalSets} sets ·{' '}
+                  {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
+                </Text>
+              </View>
+              <Pressable
+                onPress={() => {
+                  tactile.glide(true);
+                  openPhase5Sheet({
+                    id: 'poster_studio',
+                    target: { scope: 'month', block },
+                  });
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Share monthly poster for ${block.monthLabel}`}
+                style={[
+                  styles.shareMiniBtn,
+                  { backgroundColor: palette.well, borderColor: palette.border },
+                ]}
+              >
+                <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
+              </Pressable>
+            </View>
+          </MachinedCard>
+        );
+      }
+
+      const block = item.block;
+      return (
+        <MachinedCard elevation="L1" padding={14} radius={16}>
+          <View style={styles.blockHeader}>
+            <View style={styles.flexMin}>
+              <Text style={[styles.workoutRowTitle, { color: palette.textPrimary }]}>
+                {block.title}
+              </Text>
+              <Text
+                style={[
+                  styles.workoutRowMeta,
+                  TABULAR_NUMS_STYLE,
+                  { color: palette.textSecondary },
+                ]}
+              >
+                {formatSessionCountLabel(block.sessionCount)} · {block.totalSets} sets ·{' '}
+                {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => {
+                tactile.glide(true);
+                openPhase5Sheet({
+                  id: 'poster_studio',
+                  target: { scope: 'quarter', block },
+                });
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Share 3-month poster for ${block.title}`}
+              style={[
+                styles.shareMiniBtn,
+                { backgroundColor: palette.well, borderColor: palette.border },
+              ]}
+            >
+              <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
+            </Pressable>
+          </View>
+        </MachinedCard>
+      );
+    },
+    [
+      deleteWorkoutRecord,
+      openFullscreenOverlay,
+      openPhase5Sheet,
+      palette.border,
+      palette.surface,
+      palette.textMuted,
+      palette.textPrimary,
+      palette.textSecondary,
+      palette.well,
+      unit,
+    ]
+  );
+
+  // Virtualized FlatList path for 4-Tier Timeline (Year-3 450+ workout scalability — UX-036)
+  if (subTab === 'timeline') {
+    const emptyTierTitle =
+      periodTier === 'day'
+        ? 'No sessions logged yet'
+        : periodTier === 'week'
+          ? 'No weekly blocks yet'
+          : periodTier === 'month'
+            ? 'No monthly blocks yet'
+            : 'No 3-month blocks yet';
+
+    return (
+      <SafeScreen>
+        <Animated.FlatList
+          data={timelineItems}
+          keyExtractor={(item) => item.key}
+          renderItem={renderTimelineItem}
+          onScroll={scrollHandler}
+          scrollEventThrottle={16}
+          showsVerticalScrollIndicator={false}
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          removeClippedSubviews
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: dockClearance + 24 },
+          ]}
+          ItemSeparatorComponent={() => <View style={styles.listGap10} />}
+          ListHeaderComponent={
+            <View style={styles.timelineHeaderWrap}>
+              {topHeaderBlock}
+              <View style={styles.chipRow}>
+                {TIMELINE_TIERS.map((tier) => {
+                  const active = periodTier === tier.id;
+                  return (
+                    <Pressable
+                      key={tier.id}
+                      onPress={() => {
+                        tactile.scrubDetent(0.45, 1);
+                        setPeriodTier(tier.id);
+                        setTimelineLimit(TIMELINE_PAGE_SIZE);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      style={[
+                        styles.microChip,
+                        {
+                          backgroundColor: active ? palette.elevated : palette.surface,
+                          borderColor: active ? palette.accentBorder : palette.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.microChipText,
+                          { color: active ? palette.accentBright : palette.textSecondary },
+                        ]}
+                      >
+                        {tier.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          }
+          ListEmptyComponent={
+            <DepthCard depthMultiplier={0.75} tiltEnabled padding={20} radius={20}>
+              <View style={{ gap: 10 }}>
+                <Text style={[styles.emptyTitle, { color: palette.textPrimary }]}>
+                  {emptyTierTitle}
+                </Text>
+                <Text style={[styles.emptySub, { color: palette.textMuted }]}>
+                  Finish a session on Train or import past gym notes to build your timeline.
+                </Text>
+                <TactileButton
+                  label="Import Notes or CSV"
+                  variant="primary"
+                  size="md"
+                  fullWidth
+                  onPress={() => {
+                    tactile.glide(true);
+                    openFullscreenOverlay({ id: 'smart_import', initialMode: 'history' });
+                  }}
+                />
+              </View>
+            </DepthCard>
+          }
+          ListFooterComponent={
+            timelineLimit < timelineTotalCount ? (
+              <View style={styles.showMoreWrap}>
+                <TactileButton
+                  label={`Show More (${timelineTotalCount - timelineLimit} remaining)`}
+                  variant="secondary"
+                  size="md"
+                  fullWidth
+                  onPress={() => {
+                    tactile.scrubDetent(0.5, 1);
+                    setTimelineLimit((n) => n + TIMELINE_PAGE_SIZE);
+                  }}
+                />
+              </View>
+            ) : undefined
+          }
+        />
+      </SafeScreen>
+    );
+  }
 
   return (
     <SafeScreen>
@@ -250,410 +796,10 @@ export function HistoryScreen({
           { paddingBottom: dockClearance + 24 },
         ]}
       >
-        {/* Header */}
-        <View style={styles.headerRow}>
-          <View style={styles.flexMin}>
-            <Text style={[styles.eyebrow, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}>
-              {formatSessionCountLabel(completedWorkoutsDesc.length).toUpperCase()} LOGGED
-            </Text>
-            <Text style={[styles.screenTitle, { color: palette.textPrimary }]}>
-              History
-            </Text>
-          </View>
-
-          <Pressable
-            onPress={() => {
-              haptics.tick();
-              openFullscreenOverlay({ id: 'smart_import', initialMode: 'history' });
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Import past workouts"
-            style={[
-              styles.importPill,
-              { backgroundColor: palette.surface, borderColor: palette.border },
-            ]}
-          >
-            <FileUp size={14} strokeWidth={2} color={palette.textSecondary} />
-            <Text style={[styles.importPillText, { color: palette.textPrimary }]}>
-              Import
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Equal-Height Twin Hub Cards — Zero Mid-Word Truncation */}
-        <View style={styles.hubRow}>
-          <Pressable
-            onPress={() => {
-              haptics.tick();
-              openPhase5Sheet({ id: 'weight_trend' });
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Open Weight Trend"
-            style={styles.hubCardSlot}
-          >
-            <MachinedCard elevation="L1" padding={13} radius={17} style={styles.hubCardInner}>
-              <View style={styles.hubIconRow}>
-                <Scale size={15} strokeWidth={2} color={palette.accentBright} />
-                <ChevronRight size={14} strokeWidth={2} color={palette.textMuted} />
-              </View>
-              <Text
-                numberOfLines={2}
-                style={[styles.hubCardTitle, { color: palette.textPrimary }]}
-              >
-                Weight Trend
-              </Text>
-              <Text
-                numberOfLines={1}
-                style={[
-                  styles.hubCardMetric,
-                  TABULAR_NUMS_STYLE,
-                  { color: palette.textSecondary },
-                ]}
-              >
-                {latestWeightKg ? formatBodyweight(latestWeightKg, unit) : 'Tap to log'}
-              </Text>
-            </MachinedCard>
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              haptics.tick();
-              openPhase5Sheet({ id: 'strength_records' });
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Open Strength Records"
-            style={styles.hubCardSlot}
-          >
-            <MachinedCard elevation="L1" padding={13} radius={17} style={styles.hubCardInner}>
-              <View style={styles.hubIconRow}>
-                <Award size={15} strokeWidth={2} color={palette.accentBright} />
-                <ChevronRight size={14} strokeWidth={2} color={palette.textMuted} />
-              </View>
-              <Text
-                numberOfLines={2}
-                style={[styles.hubCardTitle, { color: palette.textPrimary }]}
-              >
-                Strength Records
-              </Text>
-              <Text
-                numberOfLines={1}
-                style={[
-                  styles.hubCardMetric,
-                  TABULAR_NUMS_STYLE,
-                  { color: palette.textSecondary },
-                ]}
-              >
-                {prLedger.length} {prLedger.length === 1 ? 'record' : 'records'}
-              </Text>
-            </MachinedCard>
-          </Pressable>
-        </View>
-
-        {/* Deleted Workout 6s Undo Banner */}
-        {lastDeletedWorkout ? (
-          <View
-            style={[
-              styles.undoBanner,
-              { backgroundColor: palette.elevated, borderColor: palette.accentBorder },
-            ]}
-          >
-            <Text
-              numberOfLines={1}
-              style={[styles.undoText, { color: palette.textPrimary }]}
-            >
-              Deleted "{lastDeletedWorkout.name}"
-            </Text>
-            <Pressable
-              onPress={() => {
-                haptics.light();
-                void restoreWorkout(lastDeletedWorkout);
-              }}
-              hitSlop={8}
-              style={styles.undoActionBtn}
-            >
-              <RotateCcw size={13} strokeWidth={2.2} color={palette.accentBright} />
-              <Text style={[styles.undoActionText, { color: palette.accentBright }]}>
-                Undo
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        {/* 4-Tab Rail */}
-        <ScrubbableRail
-          options={HISTORY_SUBTABS}
-          value={subTab}
-          onChange={(v) => setSubTab(v as HistorySubTab)}
-        />
-
-        {/* SUB-TAB 1: 4-TIER TIMELINE */}
-        {subTab === 'timeline' ? (
-          <View style={styles.sectionStack}>
-            <View style={styles.chipRow}>
-              {TIMELINE_TIERS.map((tier) => {
-                const active = periodTier === tier.id;
-                return (
-                  <Pressable
-                    key={tier.id}
-                    onPress={() => {
-                      haptics.tick();
-                      setPeriodTier(tier.id);
-                      setTimelineLimit(TIMELINE_PAGE_SIZE);
-                    }}
-                    style={[
-                      styles.microChip,
-                      {
-                        backgroundColor: active ? palette.elevated : palette.surface,
-                        borderColor: active ? palette.accentBorder : palette.border,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.microChipText,
-                        { color: active ? palette.accentBright : palette.textSecondary },
-                      ]}
-                    >
-                      {tier.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {/* DAILY TIER */}
-            {periodTier === 'day' ? (
-              completedWorkoutsDesc.length === 0 ? (
-                <MachinedCard elevation="L1" padding={18} radius={18}>
-                  <Text style={[styles.emptyTitle, { color: palette.textPrimary }]}>
-                    No sessions logged yet
-                  </Text>
-                  <Text style={[styles.emptySub, { color: palette.textMuted }]}>
-                    Finish a workout on Train or import past gym notes to build your timeline.
-                  </Text>
-                </MachinedCard>
-              ) : (
-                <View style={styles.cardList}>
-                  {completedWorkoutsDesc.slice(0, timelineLimit).map((w) => {
-                    const vol = computeWorkoutVolumeKg(w);
-                    const sets = getWorkingSetsCount(w);
-                    return (
-                      <SwipeableRow
-                        key={w.id}
-                        deleteLabel="Delete"
-                        radius={16}
-                        onDelete={() => void deleteWorkoutRecord(w.id)}
-                      >
-                        <Pressable
-                          onPress={() => {
-                            haptics.tick();
-                            openFullscreenOverlay({ id: 'workout_detail', workout: w });
-                          }}
-                          style={[
-                            styles.workoutRowCard,
-                            {
-                              backgroundColor: palette.surface,
-                              borderColor: palette.border,
-                            },
-                          ]}
-                        >
-                          <View style={styles.flexMin}>
-                            <Text
-                              style={[styles.workoutRowDate, { color: palette.textMuted }]}
-                            >
-                              {formatDateShort(w.dateKey)} · {formatDuration(w.durationMinutes)}
-                            </Text>
-                            <Text
-                              style={[styles.workoutRowTitle, { color: palette.textPrimary }]}
-                              numberOfLines={2}
-                            >
-                              {w.name}
-                            </Text>
-                            <Text
-                              style={[
-                                styles.workoutRowMeta,
-                                TABULAR_NUMS_STYLE,
-                                { color: palette.textSecondary },
-                              ]}
-                            >
-                              {formatExerciseCountLabel(w.exercises.length)} · {sets} sets ·{' '}
-                              {formatInlineTonnageNoBreak(vol, unit)}
-                            </Text>
-                          </View>
-
-                          <Pressable
-                            onPress={(e) => {
-                              e.stopPropagation();
-                              haptics.tick();
-                              openPhase5Sheet({
-                                id: 'poster_studio',
-                                target: { scope: 'day', workout: w },
-                              });
-                            }}
-                            hitSlop={8}
-                            accessibilityRole="button"
-                            accessibilityLabel={`Share ${w.name} poster`}
-                            style={[
-                              styles.shareMiniBtn,
-                              { backgroundColor: palette.well, borderColor: palette.border },
-                            ]}
-                          >
-                            <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-                          </Pressable>
-                        </Pressable>
-                      </SwipeableRow>
-                    );
-                  })}
-
-                  {timelineLimit < completedWorkoutsDesc.length ? (
-                    <TactileButton
-                      label={`Show More (${completedWorkoutsDesc.length - timelineLimit} remaining)`}
-                      variant="secondary"
-                      size="md"
-                      fullWidth
-                      onPress={() => {
-                        haptics.tick();
-                        setTimelineLimit((n) => n + TIMELINE_PAGE_SIZE);
-                      }}
-                    />
-                  ) : null}
-                </View>
-              )
-            ) : null}
-
-            {/* WEEKLY TIER */}
-            {periodTier === 'week' ? (
-              <View style={styles.cardList}>
-                {weeklyBlocks.slice(0, timelineLimit).map((block) => (
-                  <MachinedCard key={block.id} elevation="L1" padding={14} radius={16}>
-                    <View style={styles.blockHeader}>
-                      <View style={styles.flexMin}>
-                        <Text style={[styles.workoutRowTitle, { color: palette.textPrimary }]}>
-                          {block.rangeLabel}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.workoutRowMeta,
-                            TABULAR_NUMS_STYLE,
-                            { color: palette.textSecondary },
-                          ]}
-                        >
-                          {formatSessionCountLabel(block.sessionCount)} · {block.totalSets} sets ·{' '}
-                          {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
-                        </Text>
-                      </View>
-                      <Pressable
-                        onPress={() => {
-                          haptics.tick();
-                          openPhase5Sheet({
-                            id: 'poster_studio',
-                            target: { scope: 'week', block },
-                          });
-                        }}
-                        hitSlop={8}
-                        style={[
-                          styles.shareMiniBtn,
-                          { backgroundColor: palette.well, borderColor: palette.border },
-                        ]}
-                      >
-                        <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-                      </Pressable>
-                    </View>
-                  </MachinedCard>
-                ))}
-              </View>
-            ) : null}
-
-            {/* MONTHLY TIER */}
-            {periodTier === 'month' ? (
-              <View style={styles.cardList}>
-                {monthlyBlocks.slice(0, timelineLimit).map((block) => (
-                  <MachinedCard key={block.id} elevation="L1" padding={14} radius={16}>
-                    <View style={styles.blockHeader}>
-                      <View style={styles.flexMin}>
-                        <Text style={[styles.workoutRowTitle, { color: palette.textPrimary }]}>
-                          {block.monthLabel}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.workoutRowMeta,
-                            TABULAR_NUMS_STYLE,
-                            { color: palette.textSecondary },
-                          ]}
-                        >
-                          {formatSessionCountLabel(block.sessionCount)} · {block.totalSets} sets ·{' '}
-                          {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
-                        </Text>
-                      </View>
-                      <Pressable
-                        onPress={() => {
-                          haptics.tick();
-                          openPhase5Sheet({
-                            id: 'poster_studio',
-                            target: { scope: 'month', block },
-                          });
-                        }}
-                        hitSlop={8}
-                        style={[
-                          styles.shareMiniBtn,
-                          { backgroundColor: palette.well, borderColor: palette.border },
-                        ]}
-                      >
-                        <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-                      </Pressable>
-                    </View>
-                  </MachinedCard>
-                ))}
-              </View>
-            ) : null}
-
-            {/* 3-MONTH QUARTER TIER */}
-            {periodTier === 'quarter' ? (
-              <View style={styles.cardList}>
-                {quarterBlocks.slice(0, timelineLimit).map((block) => (
-                  <MachinedCard key={block.id} elevation="L1" padding={14} radius={16}>
-                    <View style={styles.blockHeader}>
-                      <View style={styles.flexMin}>
-                        <Text style={[styles.workoutRowTitle, { color: palette.textPrimary }]}>
-                          {block.title}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.workoutRowMeta,
-                            TABULAR_NUMS_STYLE,
-                            { color: palette.textSecondary },
-                          ]}
-                        >
-                          {formatSessionCountLabel(block.sessionCount)} · {block.totalSets} sets ·{' '}
-                          {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
-                        </Text>
-                      </View>
-                      <Pressable
-                        onPress={() => {
-                          haptics.tick();
-                          openPhase5Sheet({
-                            id: 'poster_studio',
-                            target: { scope: 'quarter', block },
-                          });
-                        }}
-                        hitSlop={8}
-                        style={[
-                          styles.shareMiniBtn,
-                          { backgroundColor: palette.well, borderColor: palette.border },
-                        ]}
-                      >
-                        <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-                      </Pressable>
-                    </View>
-                  </MachinedCard>
-                ))}
-              </View>
-            ) : null}
-          </View>
-        ) : null}
+        {topHeaderBlock}
 
         {/* SUB-TAB 2: INTERACTIVE CALENDAR */}
-        {subTab === 'calendar' ? (
+        {subTab === 'calendar' && calendarLookup ? (
           <View style={styles.sectionStack}>
             <MachinedCard elevation="L1" padding={14} radius={18}>
               <View style={styles.calHeader}>
@@ -716,11 +862,12 @@ export function HistoryScreen({
                     <Pressable
                       key={cell.key}
                       onPress={() => {
-                        haptics.tick();
+                        tactile.scrubDetent(0.45, 0);
                         setSelectedCalDateKey(cell.dateKey!);
                       }}
                       accessibilityRole="button"
-                      accessibilityLabel={`Select ${cell.dateKey}`}
+                      accessibilityState={{ selected: isSelected }}
+                      accessibilityLabel={`Select ${cell.dateKey}${hasWorkouts ? ', workout logged' : ''}`}
                       style={[
                         styles.calCellSlot,
                         styles.calCellBtn,
@@ -781,9 +928,11 @@ export function HistoryScreen({
                   <Pressable
                     key={w.id}
                     onPress={() => {
-                      haptics.tick();
+                      tactile.glide(true);
                       openFullscreenOverlay({ id: 'workout_detail', workout: w });
                     }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${w.name}`}
                     style={[
                       styles.workoutRowCard,
                       { backgroundColor: palette.surface, borderColor: palette.border },
@@ -814,7 +963,7 @@ export function HistoryScreen({
         ) : null}
 
         {/* SUB-TAB 3: STATS (ZERO OVERFLOW 3-TIER KPI CARDS + ACTIVE-SPAN MUSCLE BALANCE) */}
-        {subTab === 'stats' ? (
+        {subTab === 'stats' && statsOverview ? (
           <View style={styles.sectionStack}>
             {/* Inline Timeframe Chips */}
             <View style={styles.chipRow}>
@@ -824,10 +973,12 @@ export function HistoryScreen({
                   <Pressable
                     key={r.id}
                     onPress={() => {
-                      haptics.tick();
+                      tactile.scrubDetent(0.45, 1);
                       setStatsRange(r.id);
                       setSelectedBarId(null);
                     }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
                     style={[
                       styles.microChip,
                       {
@@ -863,7 +1014,13 @@ export function HistoryScreen({
                 >
                   {statsOverview.sessionCount}
                 </Text>
-                <Text style={[styles.kpiFoot, { color: palette.textMuted }]} numberOfLines={1}>
+                <Text
+                  style={[
+                    styles.kpiFoot,
+                    { color: statsOverview.totalPRs > 0 ? palette.copperText : palette.textMuted },
+                  ]}
+                  numberOfLines={1}
+                >
                   {statsOverview.totalPRs} PR{statsOverview.totalPRs === 1 ? '' : 's'}
                 </Text>
               </MachinedCard>
@@ -959,9 +1116,11 @@ export function HistoryScreen({
                         <Pressable
                           key={bar.id}
                           onPress={() => {
-                            haptics.tick();
+                            tactile.scrubDetent(0.45, 0);
                             setSelectedBarId(isSel ? null : bar.id);
                           }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${bar.workoutName}, ${formatInlineTonnageNoBreak(bar.volumeKg, unit)}`}
                           style={styles.barCol}
                         >
                           <View style={[styles.barWell, { backgroundColor: palette.well }]}>
@@ -1043,8 +1202,8 @@ export function HistoryScreen({
                               row.status === 'On track'
                                 ? palette.accentBright
                                 : row.status === 'Under target'
-                                  ? '#D48754'
-                                  : '#DE505B',
+                                  ? palette.warning
+                                  : palette.danger,
                           },
                         ]}
                       />
@@ -1056,12 +1215,12 @@ export function HistoryScreen({
           </View>
         ) : null}
 
-        {/* SUB-TAB 4: BESTS (TOP-SURFACED MILESTONES + DUAL-UNIT ROUNDED E1RM) */}
-        {subTab === 'bests' ? (
+        {/* SUB-TAB 4: BESTS (WARM COPPER MILESTONES + PAGINATED DUAL-UNIT E1RM) */}
+        {subTab === 'bests' && ironPassport ? (
           <View style={styles.sectionStack}>
             <MachinedCard elevation="L1" padding={15} radius={18}>
               <View style={styles.milestoneHeaderRow}>
-                <Award size={15} strokeWidth={2} color={palette.accentBright} />
+                <Award size={15} strokeWidth={2} color={palette.copperText} />
                 <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
                   STRENGTH MILESTONES
                 </Text>
@@ -1082,19 +1241,19 @@ export function HistoryScreen({
                         style={[
                           styles.stampChip,
                           {
-                            backgroundColor: earned ? palette.accentSoft : palette.well,
-                            borderColor: earned ? palette.accentBorder : palette.border,
+                            backgroundColor: earned ? palette.copperSoft : palette.well,
+                            borderColor: earned ? palette.copper : palette.border,
                           },
                         ]}
                       >
                         {earned ? (
-                          <Check size={12} strokeWidth={2.5} color={palette.accentBright} />
+                          <Check size={12} strokeWidth={2.5} color={palette.copperText} />
                         ) : null}
                         <Text
                           style={[
                             styles.stampChipText,
                             {
-                              color: earned ? palette.accentBright : palette.textSecondary,
+                              color: earned ? palette.copperText : palette.textSecondary,
                             },
                           ]}
                         >
@@ -1112,47 +1271,65 @@ export function HistoryScreen({
               </Text>
               {prLedger.length === 0 ? (
                 <MachinedCard elevation="L1" padding={16} radius={16}>
+                  <Text style={[styles.emptyTitle, { color: palette.textPrimary }]}>
+                    No personal bests yet
+                  </Text>
                   <Text style={[styles.emptySub, { color: palette.textMuted }]}>
                     Log working sets to track Estimated 1-Rep Max records automatically.
                   </Text>
                 </MachinedCard>
               ) : (
-                prLedger.slice(0, 30).map((entry) => (
-                  <MachinedCard key={entry.exerciseId} elevation="L1" padding={13} radius={15}>
-                    <View style={styles.prRow}>
-                      <View style={styles.flexMin}>
-                        <Text
-                          style={[styles.workoutRowTitle, { color: palette.textPrimary }]}
-                          numberOfLines={2}
-                        >
-                          {entry.exerciseName}
-                        </Text>
-                        <Text style={[styles.workoutRowDate, { color: palette.textMuted }]}>
-                          {formatDateShort(entry.dateKey)}
-                          {entry.topWeightKg && entry.topWeightKg > 0
-                            ? ` · ${formatLoadWithUnit(entry.topWeightKg, unit)} × ${entry.topReps}`
-                            : ` · ${entry.topReps} reps`}
-                        </Text>
+                <>
+                  {prLedger.slice(0, bestsLimit).map((entry) => (
+                    <MachinedCard key={entry.exerciseId} elevation="L1" padding={13} radius={15}>
+                      <View style={styles.prRow}>
+                        <View style={styles.flexMin}>
+                          <Text
+                            style={[styles.workoutRowTitle, { color: palette.textPrimary }]}
+                            numberOfLines={2}
+                          >
+                            {entry.exerciseName}
+                          </Text>
+                          <Text style={[styles.workoutRowDate, { color: palette.textMuted }]}>
+                            {formatDateShort(entry.dateKey)}
+                            {entry.topWeightKg && entry.topWeightKg > 0
+                              ? ` · ${formatLoadWithUnit(entry.topWeightKg, unit)} × ${entry.topReps}`
+                              : ` · ${entry.topReps} reps`}
+                          </Text>
+                        </View>
+                        <View style={styles.prRight}>
+                          <Text
+                            style={[
+                              styles.prValue,
+                              TABULAR_NUMS_STYLE,
+                              { color: palette.copperText },
+                            ]}
+                          >
+                            {entry.e1rmKg
+                              ? formatE1RM(entry.e1rmKg, unit)
+                              : `${entry.topReps} reps`}
+                          </Text>
+                          <Text style={[styles.prTag, { color: palette.textMuted }]}>
+                            Est. 1RM
+                          </Text>
+                        </View>
                       </View>
-                      <View style={styles.prRight}>
-                        <Text
-                          style={[
-                            styles.prValue,
-                            TABULAR_NUMS_STYLE,
-                            { color: palette.accentBright },
-                          ]}
-                        >
-                          {entry.e1rmKg
-                            ? formatE1RM(entry.e1rmKg, unit)
-                            : `${entry.topReps} reps`}
-                        </Text>
-                        <Text style={[styles.prTag, { color: palette.textMuted }]}>
-                          Est. 1RM
-                        </Text>
-                      </View>
-                    </View>
-                  </MachinedCard>
-                ))
+                    </MachinedCard>
+                  ))}
+
+                  {bestsLimit < prLedger.length ? (
+                    <TactileButton
+                      label={`Show More (${prLedger.length - bestsLimit} remaining)`}
+                      variant="secondary"
+                      size="md"
+                      fullWidth
+                      onPress={() => {
+                        tactile.scrubDetent(0.5, 1);
+                        setBestsLimit((n) => n + BESTS_PAGE_SIZE);
+                      }}
+                    />
+                  ) : null}
+                </>
               )}
             </View>
           </View>
@@ -1167,6 +1344,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.screenHorizontal,
     paddingTop: 12,
     gap: 15,
+  },
+  topStack: {
+    gap: 14,
+  },
+  timelineHeaderWrap: {
+    gap: 14,
+    marginBottom: 12,
+  },
+  listGap10: {
+    height: 10,
+  },
+  showMoreWrap: {
+    marginTop: 12,
   },
   flexMin: {
     flex: 1,
@@ -1194,6 +1384,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    minHeight: 38,
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 11,
@@ -1264,10 +1455,12 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   microChip: {
+    minHeight: 36,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 10,
     borderWidth: 1,
+    justifyContent: 'center',
   },
   microChipText: {
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
@@ -1301,8 +1494,8 @@ const styles = StyleSheet.create({
     marginTop: 3,
   },
   shareMiniBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
@@ -1332,8 +1525,8 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   calNavBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',

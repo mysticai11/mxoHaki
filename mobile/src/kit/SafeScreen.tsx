@@ -4,10 +4,10 @@
  * Guarantees (Catch #2):
  * - Root viewport behind Layer 0 paints the solid L0 canvas (`#0D0E10` / `#F1EDE4`).
  * - Active `SafeScreen` body stays `backgroundColor: 'transparent'` by default so Layer 0
- *   `AmbientWaveCanvas` waves remain subtly visible behind cards while inactive tabs use
+ *   `VolumetricDepthCanvas` remains subtly visible behind cards while inactive tabs use
  *   `display: 'none'` (zero cross-tab bleed).
- * - Mandatory 100% opaque L0 top status-bar scrim (`height: insets.top`, `zIndex: 20`)
- *   prevents scrolling content from clashing with OS status-bar icons/clocks.
+ * - Mandatory 100% opaque L0 top status-bar scrim (`height: insets.top`, `zIndex: 20`, `elevation: 0`)
+ *   prevents scrolling content from clashing with OS status-bar icons/clocks without Material shadow seams.
  * - Computes exact bottom padding clearance for the floating dock + optional mini-bar.
  */
 
@@ -54,7 +54,7 @@ export function SafeScreen({
         style,
       ]}
     >
-      {/* Mandatory 100% opaque L0 top status-bar scrim */}
+      {/* Mandatory 100% opaque L0 top status-bar scrim (strictly elevation: 0) */}
       <View
         pointerEvents="none"
         style={[
@@ -81,6 +81,6 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 20,
-    elevation: 20,
+    elevation: 0,
   },
 });

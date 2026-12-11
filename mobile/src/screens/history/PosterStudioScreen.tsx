@@ -1,23 +1,36 @@
 /**
- * HAKI Phase 6 — 4-Tier Mirror Selfie Poster Studio
+ * HAKI Phase 7 Round 3 — 4-Tier EXIF Mirror Selfie Poster Studio
  *
- * Supports Day, Week, Month, and 3-Month workout posters with:
- * - Independent Dark Carbon / Daylight Paper poster card theme (auto dark legibility scrim over photos)
- * - 4:5 Post & 9:16 Story export ratios
- * - Optional persistent Mirror Selfie photo (`Full Bleed` or balanced 3:4 `Framed`, focal anchor, scrim)
- * - Optional Author Badge
- * - Crisp off-screen PNG snapshot via Skia `makeImageFromView` -> `encodeToBytes` -> `expo-file-system` -> `expo-sharing`
- * - Guaranteed `snapshot.dispose()` in `finally` to prevent GPU memory leaks
+ * Guarantees:
+ * - Supports Day, Week, Month, and 3-Month workout posters with EXIF bottom telemetry strip
+ *   (`HAKI // 54M · 14,200 KG · 2 PRS · YYYY.MM.DD`).
+ * - Independent Dark Carbon / Daylight Paper card theme; locks `CARD LOOK` with calm helper copy
+ *   whenever Full-Bleed photography is active (since Full-Bleed applies an automatic dark scrim).
+ * - Transient mirror selfies stored in `Paths.cache/haki-poster-cache/` with guaranteed cleanup
+ *   on photo replacement, removal, or sheet unmount (ENG-007).
+ * - Inline `Open Settings` CTA (`Linking.openSettings()`) when photo library permission is denied (UX-025).
+ * - Live poster canvas wrapped in `<WidgetErrorBoundary>`, capture gated on `onLayout` (`w > 0 && h > 0`)
+ *   + `mountedRef` guard (ENG-012), `maxFontSizeMultiplier={1.15}` on poster text, and `46%` framed height on `4:5`.
  */
 
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Image,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { ImageFormat, makeImageFromView } from '@shopify/react-native-skia';
 import { File, Paths } from 'expo-file-system';
 import {
   Camera,
   Check,
   Image as ImageIcon,
+  Settings,
   Share2,
   Sparkles,
   Trash2,
@@ -31,13 +44,18 @@ import {
   isWorkingSet,
 } from '../../domain';
 import { buildZeroLossWorkoutRows } from '../../domain/selectors/historyHierarchy';
-import { MachinedCard, RecessedWell, TactileButton } from '../../kit';
 import {
-  deletePersistedMediaFile,
+  MachinedCard,
+  RecessedWell,
+  TactileButton,
+  WidgetErrorBoundary,
+} from '../../kit';
+import {
+  deleteCacheMediaFile,
   pickMirrorSelfieImage,
   shareImageFile,
 } from '../../native/files';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -67,8 +85,10 @@ interface PosterPalette {
   readonly textSecondary: string;
   readonly textMuted: string;
   readonly accent: string;
-  readonly gold: string;
+  readonly copper: string;
 }
+
+const POSTER_FONT_CAP = 1.15;
 
 function getPosterPalette(cardTheme: PosterCardTheme, hasFullPhoto: boolean): PosterPalette {
   if (hasFullPhoto || cardTheme === 'dark') {
@@ -80,7 +100,7 @@ function getPosterPalette(cardTheme: PosterCardTheme, hasFullPhoto: boolean): Po
       textSecondary: '#C8C5BC',
       textMuted: '#98948A',
       accent: '#7D9E7A',
-      gold: '#D4A853',
+      copper: '#E09768',
     };
   }
   return {
@@ -89,9 +109,9 @@ function getPosterPalette(cardTheme: PosterCardTheme, hasFullPhoto: boolean): Po
     hairline: 'rgba(26, 26, 24, 0.10)',
     textPrimary: '#1A1A18',
     textSecondary: '#4E4B45',
-    textMuted: '#78736A',
+    textMuted: '#69645B',
     accent: '#4F6B4E',
-    gold: '#A37A2C',
+    copper: '#9E5629',
   };
 }
 
@@ -106,6 +126,10 @@ function getTargetSlug(target: PosterExportTarget): string {
     case 'quarter':
       return `haki-quarter-${target.block.id}.png`;
   }
+}
+
+function formatExifDate(dateKey: string): string {
+  return dateKey.replace(/-/g, '.');
 }
 
 export function PosterStudioScreen({
@@ -125,11 +149,31 @@ export function PosterStudioScreen({
   const [scrim, setScrim] = useState<PosterScrimStrength>('balanced');
   const [showAuthor, setShowAuthor] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
-  const [notice, setNotice] = useState<{ readonly tone: 'ok' | 'err'; readonly text: string } | null>(
-    null
-  );
+  const [posterLayoutReady, setPosterLayoutReady] = useState<boolean>(false);
+  const [notice, setNotice] = useState<{
+    readonly tone: 'ok' | 'err';
+    readonly text: string;
+    readonly permissionDenied?: boolean;
+  } | null>(null);
 
   const posterRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const photoUriRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    photoUriRef.current = photoUri;
+  }, [photoUri]);
+
+  // ENG-007 + ENG-012: cleanup transient cached selfie & mark unmounted
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (photoUriRef.current) {
+        deleteCacheMediaFile(photoUriRef.current);
+      }
+    };
+  }, []);
 
   const hasFullPhoto = Boolean(photoUri && framing === 'full');
   const cardColors = useMemo(
@@ -144,43 +188,65 @@ export function PosterStudioScreen({
     return profName.length > 0 ? profName : 'Athlete';
   }, [displayName, profile?.name]);
 
+  const handlePosterLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    setPosterLayoutReady(width > 0 && height > 0);
+  }, []);
+
   const handlePickPhoto = useCallback(async () => {
     setNotice(null);
     const res = await pickMirrorSelfieImage();
+    if (!mountedRef.current) {
+      if (res.status === 'picked' && res.uri) {
+        deleteCacheMediaFile(res.uri);
+      }
+      return;
+    }
     if (res.status === 'picked' && res.uri) {
       if (photoUri && photoUri !== res.uri) {
-        deletePersistedMediaFile(photoUri);
+        deleteCacheMediaFile(photoUri);
       }
       setPhotoUri(res.uri);
-      haptics.light();
-    } else if (res.status === 'permission_denied' || res.status === 'failed') {
+      tactile.setLatch(0.55, false);
+    } else if (res.status === 'permission_denied') {
+      tactile.validationReject();
+      setNotice({
+        tone: 'err',
+        text: res.message ?? 'Photo library permission is required to add a progress photo.',
+        permissionDenied: true,
+      });
+    } else if (res.status === 'failed') {
+      tactile.validationReject();
       setNotice({ tone: 'err', text: res.message ?? 'Could not open photo library.' });
     }
   }, [photoUri]);
 
   const handleRemovePhoto = useCallback(() => {
     if (photoUri) {
-      deletePersistedMediaFile(photoUri);
+      deleteCacheMediaFile(photoUri);
     }
     setPhotoUri(null);
     setNotice(null);
-    haptics.light();
+    tactile.scrubDetent(0.45, -1);
   }, [photoUri]);
 
   const handleExportPng = useCallback(async () => {
     if (exporting) return;
+    if (!posterRef.current || !posterLayoutReady) {
+      tactile.validationReject();
+      setNotice({ tone: 'err', text: 'Poster canvas is still rendering. Please try again.' });
+      return;
+    }
     setExporting(true);
     setNotice(null);
     let snapshot: Awaited<ReturnType<typeof makeImageFromView>> = null;
     try {
-      if (!posterRef.current) {
-        setNotice({ tone: 'err', text: 'Poster canvas is not ready yet.' });
-        return;
-      }
       snapshot = await makeImageFromView(
         posterRef as unknown as Parameters<typeof makeImageFromView>[0]
       );
+      if (!mountedRef.current) return;
       if (!snapshot) {
+        tactile.validationReject();
         setNotice({ tone: 'err', text: 'Could not capture poster snapshot on this device.' });
         return;
       }
@@ -197,17 +263,22 @@ export function PosterStudioScreen({
         mimeType: 'image/png',
         dialogTitle: 'Share HAKI Training Poster',
       });
+      if (!mountedRef.current) return;
       if (shareRes.status === 'shared') {
-        haptics.success();
+        tactile.setLatch(0.85, true);
         setNotice({ tone: 'ok', text: 'Poster exported and ready to share.' });
       } else {
+        tactile.validationReject();
         setNotice({ tone: 'err', text: shareRes.message });
       }
     } catch (err) {
-      setNotice({
-        tone: 'err',
-        text: err instanceof Error ? err.message : 'Unable to export poster image.',
-      });
+      if (mountedRef.current) {
+        tactile.validationReject();
+        setNotice({
+          tone: 'err',
+          text: err instanceof Error ? err.message : 'Unable to export poster image.',
+        });
+      }
     } finally {
       if (snapshot) {
         try {
@@ -216,9 +287,11 @@ export function PosterStudioScreen({
           // Ignore double-dispose
         }
       }
-      setExporting(false);
+      if (mountedRef.current) {
+        setExporting(false);
+      }
     }
-  }, [exporting, target]);
+  }, [exporting, posterLayoutReady, target]);
 
   const dayDetails = useMemo(() => {
     if (target.scope !== 'day') return null;
@@ -240,6 +313,42 @@ export function PosterStudioScreen({
     };
   }, [target, unit]);
 
+  // EXIF footer telemetry strip across all 4 poster tiers
+  const exifFooterLine = useMemo(() => {
+    if (target.scope === 'day') {
+      if (!dayDetails) {
+        return `HAKI // ${formatExifDate(target.workout.dateKey)}`;
+      }
+      const prPart =
+        dayDetails.prCount > 0
+          ? `${dayDetails.prCount} ${dayDetails.prCount === 1 ? 'PR' : 'PRS'}`
+          : `${dayDetails.workingSets} SETS`;
+      return `HAKI // ${dayDetails.durationText.toUpperCase()} · ${dayDetails.tonnageText.toUpperCase()} · ${prPart} · ${formatExifDate(
+        target.workout.dateKey
+      )}`;
+    }
+    if (target.scope === 'week') {
+      return `HAKI // ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
+        target.block.totalVolumeKg,
+        unit
+      ).toUpperCase()} · ${target.block.totalSets} SETS · ${formatExifDate(
+        target.block.weekStartKey
+      )}`;
+    }
+    if (target.scope === 'month') {
+      return `HAKI // ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
+        target.block.totalVolumeKg,
+        unit
+      ).toUpperCase()} · ${target.block.totalPRs} PRS · ${formatExifDate(
+        target.block.monthPrefix
+      )}`;
+    }
+    return `HAKI // ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
+      target.block.totalVolumeKg,
+      unit
+    ).toUpperCase()} · ${target.block.totalPRs} PRS · ${target.block.title.toUpperCase()}`;
+  }, [dayDetails, target, unit]);
+
   const scrimOverlayColor =
     scrim === 'deep' ? 'rgba(10, 11, 13, 0.72)' : 'rgba(10, 11, 13, 0.50)';
 
@@ -251,6 +360,7 @@ export function PosterStudioScreen({
         : styles.photoAlignCenter;
 
   const isStory = aspect === '9:16';
+  const framedHeightPct = isStory ? '42%' : '46%';
 
   return (
     <View style={styles.root}>
@@ -259,581 +369,732 @@ export function PosterStudioScreen({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Live Skia-Capturable Poster Stage */}
-        <View style={styles.previewFrameOuter}>
-          <View
-            ref={posterRef}
-            collapsable={false}
-            style={[
-              styles.posterCanvas,
-              {
-                aspectRatio: isStory ? 9 / 16 : 4 / 5,
-                width: isStory ? '78%' : '100%',
-                backgroundColor: cardColors.bg,
-                borderColor: cardColors.hairline,
-              },
-            ]}
-          >
-            {/* Full-Bleed Photo Layer + Automatic Dark Legibility Scrim */}
-            {photoUri && framing === 'full' ? (
-              <View pointerEvents="none" style={styles.fillLayer}>
-                <View style={[styles.fillLayer, photoAlignStyle]}>
-                  <Image source={{ uri: photoUri }} style={styles.fullBleedImage} resizeMode="cover" />
-                </View>
-                <View style={[styles.fillLayer, { backgroundColor: scrimOverlayColor }]} />
-              </View>
-            ) : null}
-
-            {/* Poster Content Stack */}
-            <View style={styles.posterInner}>
-              {/* Top Brand + Date + Optional Author Header */}
-              <View style={styles.posterTopRow}>
-                <View style={styles.posterBrandCol}>
-                  <Text style={[styles.posterBrand, { color: cardColors.textPrimary }]}>HAKI</Text>
-                  <Text style={[styles.posterDate, { color: cardColors.textMuted }]}>
-                    {target.scope === 'day'
-                      ? formatDateShort(target.workout.dateKey)
-                      : target.scope === 'week'
-                        ? target.block.rangeLabel
-                        : target.scope === 'month'
-                          ? 'Monthly Recap'
-                          : target.block.rangeLabel}
-                  </Text>
-                </View>
-
-                {showAuthor ? (
-                  <View
-                    style={[
-                      styles.authorChip,
-                      {
-                        backgroundColor: cardColors.surface,
-                        borderColor: cardColors.hairline,
-                      },
-                    ]}
-                  >
-                    {avatarUri ? (
-                      <Image source={{ uri: avatarUri }} style={styles.authorAvatar} />
-                    ) : (
-                      <User size={12} color={cardColors.textSecondary} strokeWidth={2} />
-                    )}
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.authorName, { color: cardColors.textPrimary }]}
-                    >
-                      {authorLabel}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-
-              {/* Balanced 3:4 Framed Portrait Photo */}
-              {photoUri && framing === 'framed' ? (
-                <View style={styles.framedPhotoWrap}>
-                  <View
-                    style={[
-                      styles.framedPhotoBox,
-                      {
-                        borderColor: cardColors.hairline,
-                        backgroundColor: cardColors.surface,
-                      },
-                    ]}
-                  >
+        {/* Live Skia-Capturable Poster Stage inside WidgetErrorBoundary */}
+        <WidgetErrorBoundary title="Poster Preview Paused">
+          <View style={styles.previewFrameOuter}>
+            <View
+              ref={posterRef}
+              collapsable={false}
+              onLayout={handlePosterLayout}
+              style={[
+                styles.posterCanvas,
+                {
+                  aspectRatio: isStory ? 9 / 16 : 4 / 5,
+                  width: isStory ? '78%' : '100%',
+                  backgroundColor: cardColors.bg,
+                  borderColor: cardColors.hairline,
+                },
+              ]}
+            >
+              {/* Full-Bleed Photo Layer + Automatic Dark Legibility Scrim */}
+              {photoUri && framing === 'full' ? (
+                <View pointerEvents="none" style={styles.fillLayer}>
+                  <View style={[styles.fillLayer, photoAlignStyle]}>
                     <Image
                       source={{ uri: photoUri }}
-                      style={styles.framedPhotoImg}
+                      style={styles.fullBleedImage}
                       resizeMode="cover"
                     />
                   </View>
+                  <View style={[styles.fillLayer, { backgroundColor: scrimOverlayColor }]} />
                 </View>
               ) : null}
 
-              {/* Tier Body */}
-              {target.scope === 'day' && dayDetails ? (
-                <View style={styles.posterBody}>
-                  <View style={styles.headlineBlock}>
+              {/* Poster Content Stack */}
+              <View style={styles.posterInner}>
+                {/* Top Brand + Date + Optional Author Header */}
+                <View style={styles.posterTopRow}>
+                  <View style={styles.posterBrandCol}>
                     <Text
-                      numberOfLines={2}
-                      style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                      maxFontSizeMultiplier={POSTER_FONT_CAP}
+                      style={[styles.posterBrand, { color: cardColors.textPrimary }]}
                     >
-                      {dayDetails.workout.name}
+                      HAKI
                     </Text>
-                    <Text style={[styles.posterSubline, { color: cardColors.textMuted }]}>
-                      {formatExerciseCountLabel(dayDetails.rows.length)} · {dayDetails.workingSets}{' '}
-                      {dayDetails.workingSets === 1 ? 'set' : 'sets'}
-                      {dayDetails.prCount > 0 ? ` · ${dayDetails.prCount} PR` : ''}
+                    <Text
+                      maxFontSizeMultiplier={POSTER_FONT_CAP}
+                      style={[styles.posterDate, { color: cardColors.textMuted }]}
+                    >
+                      {target.scope === 'day'
+                        ? formatDateShort(target.workout.dateKey)
+                        : target.scope === 'week'
+                          ? target.block.rangeLabel
+                          : target.scope === 'month'
+                            ? 'Monthly Recap'
+                            : target.block.rangeLabel}
                     </Text>
                   </View>
 
-                  <View
-                    style={[
-                      styles.kpiStrip,
-                      {
-                        backgroundColor: cardColors.surface,
-                        borderColor: cardColors.hairline,
-                      },
-                    ]}
-                  >
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>VOLUME</Text>
+                  {showAuthor ? (
+                    <View
+                      style={[
+                        styles.authorChip,
+                        {
+                          backgroundColor: cardColors.surface,
+                          borderColor: cardColors.hairline,
+                        },
+                      ]}
+                    >
+                      {avatarUri ? (
+                        <Image source={{ uri: avatarUri }} style={styles.authorAvatar} />
+                      ) : (
+                        <User size={12} color={cardColors.textSecondary} strokeWidth={2} />
+                      )}
                       <Text
                         numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.authorName, { color: cardColors.textPrimary }]}
                       >
-                        {dayDetails.tonnageText}
+                        {authorLabel}
                       </Text>
                     </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>TIME</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {dayDetails.durationText}
-                      </Text>
-                    </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>SETS</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {dayDetails.workingSets}
-                      </Text>
+                  ) : null}
+                </View>
+
+                {/* Balanced Framed Portrait Photo (46% height cap on 4:5 so list never crushes) */}
+                {photoUri && framing === 'framed' ? (
+                  <View style={[styles.framedPhotoWrap, { height: framedHeightPct }]}>
+                    <View
+                      style={[
+                        styles.framedPhotoBox,
+                        {
+                          borderColor: cardColors.hairline,
+                          backgroundColor: cardColors.surface,
+                        },
+                      ]}
+                    >
+                      <Image
+                        source={{ uri: photoUri }}
+                        style={styles.framedPhotoImg}
+                        resizeMode="cover"
+                      />
                     </View>
                   </View>
+                ) : null}
 
-                  <View style={styles.exerciseList}>
-                    {dayDetails.rows
-                      .slice(0, photoUri && framing === 'framed' ? 4 : isStory ? 8 : 6)
-                      .map((row) => (
-                        <View
-                          key={row.id}
+                {/* Tier Body */}
+                {target.scope === 'day' && dayDetails ? (
+                  <View style={styles.posterBody}>
+                    <View style={styles.headlineBlock}>
+                      <Text
+                        numberOfLines={2}
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                      >
+                        {dayDetails.workout.name}
+                      </Text>
+                      <Text
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterSubline, { color: cardColors.textMuted }]}
+                      >
+                        {formatExerciseCountLabel(dayDetails.rows.length)} · {dayDetails.workingSets}{' '}
+                        {dayDetails.workingSets === 1 ? 'set' : 'sets'}
+                        {dayDetails.prCount > 0 ? ` · ${dayDetails.prCount} PR` : ''}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.kpiStrip,
+                        {
+                          backgroundColor: cardColors.surface,
+                          borderColor: cardColors.hairline,
+                        },
+                      ]}
+                    >
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          VOLUME
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
                           style={[
-                            styles.exerciseRow,
-                            { borderBottomColor: cardColors.hairline },
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
                           ]}
                         >
-                          <View style={styles.exerciseNameWrap}>
-                            {row.hasPR ? (
-                              <Trophy size={11} color={cardColors.gold} strokeWidth={2.2} />
-                            ) : null}
+                          {dayDetails.tonnageText}
+                        </Text>
+                      </View>
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          TIME
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
+                          ]}
+                        >
+                          {dayDetails.durationText}
+                        </Text>
+                      </View>
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          SETS
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
+                          ]}
+                        >
+                          {dayDetails.workingSets}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.exerciseList}>
+                      {dayDetails.rows
+                        .slice(0, photoUri && framing === 'framed' ? 3 : isStory ? 7 : 5)
+                        .map((row) => (
+                          <View
+                            key={row.id}
+                            style={[
+                              styles.exerciseRow,
+                              { borderBottomColor: cardColors.hairline },
+                            ]}
+                          >
+                            <View style={styles.exerciseNameWrap}>
+                              {row.hasPR ? (
+                                <Trophy size={11} color={cardColors.copper} strokeWidth={2.2} />
+                              ) : null}
+                              <Text
+                                numberOfLines={1}
+                                maxFontSizeMultiplier={POSTER_FONT_CAP}
+                                style={[styles.exerciseName, { color: cardColors.textPrimary }]}
+                              >
+                                {row.name}
+                              </Text>
+                            </View>
                             <Text
                               numberOfLines={1}
-                              style={[styles.exerciseName, { color: cardColors.textPrimary }]}
+                              maxFontSizeMultiplier={POSTER_FONT_CAP}
+                              style={[
+                                styles.exerciseSummary,
+                                TABULAR_NUMS_STYLE,
+                                { color: cardColors.textSecondary },
+                              ]}
                             >
-                              {row.name}
+                              {row.setsRepsSummary}
                             </Text>
                           </View>
-                          <Text
-                            numberOfLines={1}
+                        ))}
+                      {dayDetails.rows.length >
+                      (photoUri && framing === 'framed' ? 3 : isStory ? 7 : 5) ? (
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.moreExercisesText, { color: cardColors.textMuted }]}
+                        >
+                          +
+                          {dayDetails.rows.length -
+                            (photoUri && framing === 'framed' ? 3 : isStory ? 7 : 5)}{' '}
+                          more exercises
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+                ) : null}
+
+                {target.scope === 'week' ? (
+                  <View style={styles.posterBody}>
+                    <View style={styles.headlineBlock}>
+                      <Text
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                      >
+                        Weekly Recap
+                      </Text>
+                      <Text
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterSubline, { color: cardColors.textMuted }]}
+                      >
+                        {formatSessionCountLabel(target.block.sessionCount)} ·{' '}
+                        {target.block.activeDays} active{' '}
+                        {target.block.activeDays === 1 ? 'day' : 'days'}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.kpiStrip,
+                        {
+                          backgroundColor: cardColors.surface,
+                          borderColor: cardColors.hairline,
+                        },
+                      ]}
+                    >
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          VOLUME
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
+                          ]}
+                        >
+                          {formatInlineTonnageNoBreak(target.block.totalVolumeKg, unit)}
+                        </Text>
+                      </View>
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          SETS
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
+                          ]}
+                        >
+                          {target.block.totalSets}
+                        </Text>
+                      </View>
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          TIME
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
+                          ]}
+                        >
+                          {formatDuration(target.block.totalDurationMinutes)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.barChartRow}>
+                      {target.block.dayCells.map((cell) => (
+                        <View key={cell.dateKey} style={styles.barCol}>
+                          <View
                             style={[
-                              styles.exerciseSummary,
-                              TABULAR_NUMS_STYLE,
-                              { color: cardColors.textSecondary },
+                              styles.barTrack,
+                              { backgroundColor: cardColors.hairline },
                             ]}
                           >
-                            {row.setsRepsSummary}
+                            <View
+                              style={[
+                                styles.barFill,
+                                {
+                                  height: `${Math.max(
+                                    cell.isActive ? 22 : 0,
+                                    Math.round(cell.ratio * 100)
+                                  )}%`,
+                                  backgroundColor: cardColors.accent,
+                                },
+                              ]}
+                            />
+                          </View>
+                          <Text
+                            maxFontSizeMultiplier={POSTER_FONT_CAP}
+                            style={[styles.barLabel, { color: cardColors.textMuted }]}
+                          >
+                            {cell.weekday.slice(0, 1)}
                           </Text>
                         </View>
                       ))}
-                    {dayDetails.rows.length >
-                    (photoUri && framing === 'framed' ? 4 : isStory ? 8 : 6) ? (
-                      <Text style={[styles.moreExercisesText, { color: cardColors.textMuted }]}>
-                        +
-                        {dayDetails.rows.length -
-                          (photoUri && framing === 'framed' ? 4 : isStory ? 8 : 6)}{' '}
-                        more exercises
-                      </Text>
+                    </View>
+
+                    {target.block.topMuscles.length > 0 ? (
+                      <View style={styles.muscleRowWrap}>
+                        {target.block.topMuscles.slice(0, 3).map((m) => (
+                          <View
+                            key={m.id}
+                            style={[
+                              styles.muscleBadge,
+                              {
+                                backgroundColor: cardColors.surface,
+                                borderColor: cardColors.hairline,
+                              },
+                            ]}
+                          >
+                            <Text
+                              maxFontSizeMultiplier={POSTER_FONT_CAP}
+                              style={[styles.muscleBadgeName, { color: cardColors.textPrimary }]}
+                            >
+                              {m.label}
+                            </Text>
+                            <Text
+                              maxFontSizeMultiplier={POSTER_FONT_CAP}
+                              style={[
+                                styles.muscleBadgeVal,
+                                TABULAR_NUMS_STYLE,
+                                { color: cardColors.accent },
+                              ]}
+                            >
+                              {m.sets} sets
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
                     ) : null}
                   </View>
-                </View>
-              ) : null}
+                ) : null}
 
-              {target.scope === 'week' ? (
-                <View style={styles.posterBody}>
-                  <View style={styles.headlineBlock}>
-                    <Text style={[styles.posterTitle, { color: cardColors.textPrimary }]}>
-                      Weekly Recap
-                    </Text>
-                    <Text style={[styles.posterSubline, { color: cardColors.textMuted }]}>
-                      {formatSessionCountLabel(target.block.sessionCount)} ·{' '}
-                      {target.block.activeDays} active{' '}
-                      {target.block.activeDays === 1 ? 'day' : 'days'}
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.kpiStrip,
-                      {
-                        backgroundColor: cardColors.surface,
-                        borderColor: cardColors.hairline,
-                      },
-                    ]}
-                  >
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>VOLUME</Text>
+                {target.scope === 'month' ? (
+                  <View style={styles.posterBody}>
+                    <View style={styles.headlineBlock}>
                       <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
                       >
-                        {formatInlineTonnageNoBreak(target.block.totalVolumeKg, unit)}
+                        {target.block.monthLabel}
+                      </Text>
+                      <Text
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterSubline, { color: cardColors.textMuted }]}
+                      >
+                        {formatSessionCountLabel(target.block.sessionCount)} ·{' '}
+                        {target.block.avgSessionsPerWeek.toFixed(1)}/wk avg
                       </Text>
                     </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>SETS</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {target.block.totalSets}
-                      </Text>
-                    </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>TIME</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {formatDuration(target.block.totalDurationMinutes)}
-                      </Text>
-                    </View>
-                  </View>
 
-                  <View style={styles.barChartRow}>
-                    {target.block.dayCells.map((cell) => (
-                      <View key={cell.dateKey} style={styles.barCol}>
-                        <View
+                    <View
+                      style={[
+                        styles.kpiStrip,
+                        {
+                          backgroundColor: cardColors.surface,
+                          borderColor: cardColors.hairline,
+                        },
+                      ]}
+                    >
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          VOLUME
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
                           style={[
-                            styles.barTrack,
-                            { backgroundColor: cardColors.hairline },
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
                           ]}
                         >
-                          <View
-                            style={[
-                              styles.barFill,
-                              {
-                                height: `${Math.max(
-                                  cell.isActive ? 22 : 0,
-                                  Math.round(cell.ratio * 100)
-                                )}%`,
-                                backgroundColor: cardColors.accent,
-                              },
-                            ]}
-                          />
-                        </View>
-                        <Text style={[styles.barLabel, { color: cardColors.textMuted }]}>
-                          {cell.weekday.slice(0, 1)}
+                          {formatInlineTonnageNoBreak(target.block.totalVolumeKg, unit)}
                         </Text>
                       </View>
-                    ))}
-                  </View>
-
-                  {target.block.topMuscles.length > 0 ? (
-                    <View style={styles.muscleRowWrap}>
-                      {target.block.topMuscles.slice(0, 3).map((m) => (
-                        <View
-                          key={m.id}
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          SETS
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
                           style={[
-                            styles.muscleBadge,
-                            {
-                              backgroundColor: cardColors.surface,
-                              borderColor: cardColors.hairline,
-                            },
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
                           ]}
                         >
-                          <Text style={[styles.muscleBadgeName, { color: cardColors.textPrimary }]}>
-                            {m.label}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.muscleBadgeVal,
-                              TABULAR_NUMS_STYLE,
-                              { color: cardColors.accent },
-                            ]}
+                          {target.block.totalSets}
+                        </Text>
+                      </View>
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          PRs
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.copper },
+                          ]}
+                        >
+                          {target.block.totalPRs}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.barChartRow}>
+                      {target.block.weeklyBreakdown.map((w) => (
+                        <View key={w.weekLabel} style={styles.barCol}>
+                          <View
+                            style={[styles.barTrack, { backgroundColor: cardColors.hairline }]}
                           >
-                            {m.sets} sets
+                            <View
+                              style={[
+                                styles.barFill,
+                                {
+                                  height: `${Math.max(
+                                    w.sessions > 0 ? 18 : 0,
+                                    Math.round(w.ratio * 100)
+                                  )}%`,
+                                  backgroundColor: cardColors.accent,
+                                },
+                              ]}
+                            />
+                          </View>
+                          <Text
+                            maxFontSizeMultiplier={POSTER_FONT_CAP}
+                            style={[styles.barLabel, { color: cardColors.textMuted }]}
+                          >
+                            {w.weekLabel}
                           </Text>
                         </View>
                       ))}
                     </View>
-                  ) : null}
-                </View>
-              ) : null}
 
-              {target.scope === 'month' ? (
-                <View style={styles.posterBody}>
-                  <View style={styles.headlineBlock}>
-                    <Text style={[styles.posterTitle, { color: cardColors.textPrimary }]}>
-                      {target.block.monthLabel}
-                    </Text>
-                    <Text style={[styles.posterSubline, { color: cardColors.textMuted }]}>
-                      {formatSessionCountLabel(target.block.sessionCount)} ·{' '}
-                      {target.block.avgSessionsPerWeek.toFixed(1)}/wk avg
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.kpiStrip,
-                      {
-                        backgroundColor: cardColors.surface,
-                        borderColor: cardColors.hairline,
-                      },
-                    ]}
-                  >
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>VOLUME</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {formatInlineTonnageNoBreak(target.block.totalVolumeKg, unit)}
-                      </Text>
-                    </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>SETS</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {target.block.totalSets}
-                      </Text>
-                    </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>PRs</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.gold },
-                        ]}
-                      >
-                        {target.block.totalPRs}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.barChartRow}>
-                    {target.block.weeklyBreakdown.map((w) => (
-                      <View key={w.weekLabel} style={styles.barCol}>
-                        <View
-                          style={[styles.barTrack, { backgroundColor: cardColors.hairline }]}
-                        >
+                    {target.block.topLifts.length > 0 ? (
+                      <View style={styles.exerciseList}>
+                        {target.block.topLifts.slice(0, 3).map((lift) => (
                           <View
-                            style={[
-                              styles.barFill,
-                              {
-                                height: `${Math.max(
-                                  w.sessions > 0 ? 18 : 0,
-                                  Math.round(w.ratio * 100)
-                                )}%`,
-                                backgroundColor: cardColors.accent,
-                              },
-                            ]}
-                          />
-                        </View>
-                        <Text style={[styles.barLabel, { color: cardColors.textMuted }]}>
-                          {w.weekLabel}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-
-                  {target.block.topLifts.length > 0 ? (
-                    <View style={styles.exerciseList}>
-                      {target.block.topLifts.slice(0, 3).map((lift) => (
-                        <View
-                          key={lift.name}
-                          style={[styles.exerciseRow, { borderBottomColor: cardColors.hairline }]}
-                        >
-                          <Text
-                            numberOfLines={1}
-                            style={[styles.exerciseName, { color: cardColors.textPrimary }]}
+                            key={lift.name}
+                            style={[styles.exerciseRow, { borderBottomColor: cardColors.hairline }]}
                           >
-                            {lift.name}
-                          </Text>
-                          <Text
-                            numberOfLines={1}
-                            style={[
-                              styles.exerciseSummary,
-                              TABULAR_NUMS_STYLE,
-                              { color: cardColors.textSecondary },
-                            ]}
-                          >
-                            {formatInlineLoadNoBreak(lift.bestWeightKg, unit)} × {lift.bestReps}
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
-                  ) : null}
-                </View>
-              ) : null}
-
-              {target.scope === 'quarter' ? (
-                <View style={styles.posterBody}>
-                  <View style={styles.headlineBlock}>
-                    <Text style={[styles.posterTitle, { color: cardColors.textPrimary }]}>
-                      {target.block.title}
-                    </Text>
-                    <Text style={[styles.posterSubline, { color: cardColors.textMuted }]}>
-                      {formatSessionCountLabel(target.block.sessionCount)} ·{' '}
-                      {target.block.totalPRs} personal{' '}
-                      {target.block.totalPRs === 1 ? 'record' : 'records'}
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.kpiStrip,
-                      {
-                        backgroundColor: cardColors.surface,
-                        borderColor: cardColors.hairline,
-                      },
-                    ]}
-                  >
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>VOLUME</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {formatInlineTonnageNoBreak(target.block.totalVolumeKg, unit)}
-                      </Text>
-                    </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>SETS</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {target.block.totalSets}
-                      </Text>
-                    </View>
-                    <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
-                    <View style={styles.kpiItem}>
-                      <Text style={[styles.kpiLabel, { color: cardColors.textMuted }]}>TIME</Text>
-                      <Text
-                        numberOfLines={1}
-                        style={[
-                          styles.kpiValue,
-                          TABULAR_NUMS_STYLE,
-                          { color: cardColors.textPrimary },
-                        ]}
-                      >
-                        {formatDuration(target.block.totalDurationMinutes)}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.barChartRow}>
-                    {target.block.monthSlices.map((m) => (
-                      <View key={m.monthPrefix} style={styles.barCol}>
-                        <View
-                          style={[styles.barTrack, { backgroundColor: cardColors.hairline }]}
-                        >
-                          <View
-                            style={[
-                              styles.barFill,
-                              {
-                                height: `${Math.max(
-                                  m.sessions > 0 ? 18 : 0,
-                                  Math.round(m.ratio * 100)
-                                )}%`,
-                                backgroundColor: cardColors.accent,
-                              },
-                            ]}
-                          />
-                        </View>
-                        <Text style={[styles.barLabel, { color: cardColors.textMuted }]}>
-                          {m.shortMonth}
-                        </Text>
+                            <Text
+                              numberOfLines={1}
+                              maxFontSizeMultiplier={POSTER_FONT_CAP}
+                              style={[styles.exerciseName, { color: cardColors.textPrimary }]}
+                            >
+                              {lift.name}
+                            </Text>
+                            <Text
+                              numberOfLines={1}
+                              maxFontSizeMultiplier={POSTER_FONT_CAP}
+                              style={[
+                                styles.exerciseSummary,
+                                TABULAR_NUMS_STYLE,
+                                { color: cardColors.textSecondary },
+                              ]}
+                            >
+                              {formatInlineLoadNoBreak(lift.bestWeightKg, unit)} × {lift.bestReps}
+                            </Text>
+                          </View>
+                        ))}
                       </View>
-                    ))}
+                    ) : null}
                   </View>
+                ) : null}
 
-                  {target.block.topMuscles.length > 0 ? (
-                    <View style={styles.muscleRowWrap}>
-                      {target.block.topMuscles.slice(0, 3).map((m) => (
-                        <View
-                          key={m.id}
+                {target.scope === 'quarter' ? (
+                  <View style={styles.posterBody}>
+                    <View style={styles.headlineBlock}>
+                      <Text
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                      >
+                        {target.block.title}
+                      </Text>
+                      <Text
+                        maxFontSizeMultiplier={POSTER_FONT_CAP}
+                        style={[styles.posterSubline, { color: cardColors.textMuted }]}
+                      >
+                        {formatSessionCountLabel(target.block.sessionCount)} ·{' '}
+                        {target.block.totalPRs} personal{' '}
+                        {target.block.totalPRs === 1 ? 'record' : 'records'}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.kpiStrip,
+                        {
+                          backgroundColor: cardColors.surface,
+                          borderColor: cardColors.hairline,
+                        },
+                      ]}
+                    >
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          VOLUME
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
                           style={[
-                            styles.muscleBadge,
-                            {
-                              backgroundColor: cardColors.surface,
-                              borderColor: cardColors.hairline,
-                            },
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
                           ]}
                         >
-                          <Text style={[styles.muscleBadgeName, { color: cardColors.textPrimary }]}>
-                            {m.label}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.muscleBadgeVal,
-                              TABULAR_NUMS_STYLE,
-                              { color: cardColors.accent },
-                            ]}
+                          {formatInlineTonnageNoBreak(target.block.totalVolumeKg, unit)}
+                        </Text>
+                      </View>
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          SETS
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
+                          ]}
+                        >
+                          {target.block.totalSets}
+                        </Text>
+                      </View>
+                      <View style={[styles.kpiDivider, { backgroundColor: cardColors.hairline }]} />
+                      <View style={styles.kpiItem}>
+                        <Text
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[styles.kpiLabel, { color: cardColors.textMuted }]}
+                        >
+                          TIME
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          maxFontSizeMultiplier={POSTER_FONT_CAP}
+                          style={[
+                            styles.kpiValue,
+                            TABULAR_NUMS_STYLE,
+                            { color: cardColors.textPrimary },
+                          ]}
+                        >
+                          {formatDuration(target.block.totalDurationMinutes)}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.barChartRow}>
+                      {target.block.monthSlices.map((m) => (
+                        <View key={m.monthPrefix} style={styles.barCol}>
+                          <View
+                            style={[styles.barTrack, { backgroundColor: cardColors.hairline }]}
                           >
-                            {m.sets} sets
+                            <View
+                              style={[
+                                styles.barFill,
+                                {
+                                  height: `${Math.max(
+                                    m.sessions > 0 ? 18 : 0,
+                                    Math.round(m.ratio * 100)
+                                  )}%`,
+                                  backgroundColor: cardColors.accent,
+                                },
+                              ]}
+                            />
+                          </View>
+                          <Text
+                            maxFontSizeMultiplier={POSTER_FONT_CAP}
+                            style={[styles.barLabel, { color: cardColors.textMuted }]}
+                          >
+                            {m.shortMonth}
                           </Text>
                         </View>
                       ))}
                     </View>
-                  ) : null}
+
+                    {target.block.topMuscles.length > 0 ? (
+                      <View style={styles.muscleRowWrap}>
+                        {target.block.topMuscles.slice(0, 3).map((m) => (
+                          <View
+                            key={m.id}
+                            style={[
+                              styles.muscleBadge,
+                              {
+                                backgroundColor: cardColors.surface,
+                                borderColor: cardColors.hairline,
+                              },
+                            ]}
+                          >
+                            <Text
+                              maxFontSizeMultiplier={POSTER_FONT_CAP}
+                              style={[styles.muscleBadgeName, { color: cardColors.textPrimary }]}
+                            >
+                              {m.label}
+                            </Text>
+                            <Text
+                              maxFontSizeMultiplier={POSTER_FONT_CAP}
+                              style={[
+                                styles.muscleBadgeVal,
+                                TABULAR_NUMS_STYLE,
+                                { color: cardColors.accent },
+                              ]}
+                            >
+                              {m.sets} sets
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {/* Precision EXIF Bottom Telemetry Strip */}
+                <View style={[styles.exifStrip, { borderTopColor: cardColors.hairline }]}>
+                  <Text
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={POSTER_FONT_CAP}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.78}
+                    style={[
+                      styles.exifText,
+                      TABULAR_NUMS_STYLE,
+                      { color: cardColors.textMuted },
+                    ]}
+                  >
+                    {exifFooterLine}
+                  </Text>
                 </View>
-              ) : null}
+              </View>
             </View>
           </View>
-        </View>
+        </WidgetErrorBoundary>
 
         {/* Controls Panel */}
         <MachinedCard radius={18} padding={14}>
@@ -853,8 +1114,10 @@ export function PosterStudioScreen({
                       key={opt.id}
                       onPress={() => {
                         setAspect(opt.id);
-                        haptics.light();
+                        tactile.scrubDetent(0.45, 1);
                       }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
                       style={[
                         styles.segmentBtn,
                         {
@@ -879,21 +1142,24 @@ export function PosterStudioScreen({
 
             <View style={styles.controlSection}>
               <Text style={[styles.controlLabel, { color: palette.textMuted }]}>CARD LOOK</Text>
-              <View style={styles.segmentRow}>
+              <View style={[styles.segmentRow, hasFullPhoto && styles.disabledRow]}>
                 {(
                   [
                     { id: 'dark' as const, label: 'Dark Carbon' },
                     { id: 'light' as const, label: 'Daylight Paper' },
                   ] as const
                 ).map((opt) => {
-                  const active = cardTheme === opt.id;
+                  const active = !hasFullPhoto && cardTheme === opt.id;
                   return (
                     <Pressable
                       key={opt.id}
+                      disabled={hasFullPhoto}
                       onPress={() => {
                         setCardTheme(opt.id);
-                        haptics.light();
+                        tactile.scrubDetent(0.45, 1);
                       }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active, disabled: hasFullPhoto }}
                       style={[
                         styles.segmentBtn,
                         {
@@ -914,6 +1180,11 @@ export function PosterStudioScreen({
                   );
                 })}
               </View>
+              {hasFullPhoto ? (
+                <Text style={[styles.helperNote, { color: palette.textMuted }]}>
+                  Full-Bleed uses edge-to-edge photography with an automatic dark legibility scrim.
+                </Text>
+              ) : null}
             </View>
 
             {/* Mirror Selfie Photo Row */}
@@ -924,6 +1195,8 @@ export function PosterStudioScreen({
               <View style={styles.photoActionRow}>
                 <Pressable
                   onPress={handlePickPhoto}
+                  accessibilityRole="button"
+                  accessibilityLabel={photoUri ? 'Replace mirror selfie photo' : 'Add mirror selfie photo'}
                   style={[
                     styles.photoBtn,
                     {
@@ -945,6 +1218,7 @@ export function PosterStudioScreen({
                 {photoUri ? (
                   <Pressable
                     onPress={handleRemovePhoto}
+                    accessibilityRole="button"
                     accessibilityLabel="Remove photo"
                     style={[
                       styles.removePhotoBtn,
@@ -954,7 +1228,7 @@ export function PosterStudioScreen({
                       },
                     ]}
                   >
-                    <Trash2 size={16} color={palette.danger} strokeWidth={2} />
+                    <Trash2 size={16} color={palette.dangerText} strokeWidth={2} />
                   </Pressable>
                 ) : null}
               </View>
@@ -980,8 +1254,10 @@ export function PosterStudioScreen({
                             key={opt.id}
                             onPress={() => {
                               setFraming(opt.id);
-                              haptics.light();
+                              tactile.scrubDetent(0.45, 1);
                             }}
+                            accessibilityRole="button"
+                            accessibilityState={{ selected: active }}
                             style={[
                               styles.segmentBtn,
                               {
@@ -1024,8 +1300,10 @@ export function PosterStudioScreen({
                                 key={opt.id}
                                 onPress={() => {
                                   setFocal(opt.id);
-                                  haptics.light();
+                                  tactile.scrubDetent(0.45, 1);
                                 }}
+                                accessibilityRole="button"
+                                accessibilityState={{ selected: active }}
                                 style={[
                                   styles.segmentBtn,
                                   {
@@ -1065,8 +1343,10 @@ export function PosterStudioScreen({
                                 key={opt.id}
                                 onPress={() => {
                                   setScrim(opt.id);
-                                  haptics.light();
+                                  tactile.scrubDetent(0.45, 1);
                                 }}
+                                accessibilityRole="button"
+                                accessibilityState={{ selected: active }}
                                 style={[
                                   styles.segmentBtn,
                                   {
@@ -1098,8 +1378,11 @@ export function PosterStudioScreen({
             <Pressable
               onPress={() => {
                 setShowAuthor((v) => !v);
-                haptics.light();
+                tactile.scrubDetent(0.45, 0);
               }}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: showAuthor }}
+              accessibilityLabel="Show Author Badge"
               style={[
                 styles.toggleRow,
                 {
@@ -1131,6 +1414,7 @@ export function PosterStudioScreen({
 
         {notice ? (
           <View
+            accessibilityRole="alert"
             style={[
               styles.noticeBanner,
               {
@@ -1143,11 +1427,33 @@ export function PosterStudioScreen({
             <Text
               style={[
                 styles.noticeText,
-                { color: notice.tone === 'ok' ? palette.accentBright : palette.danger },
+                { color: notice.tone === 'ok' ? palette.accentBright : palette.dangerText },
               ]}
             >
               {notice.text}
             </Text>
+            {notice.permissionDenied ? (
+              <Pressable
+                onPress={() => {
+                  tactile.glide(true);
+                  void Linking.openSettings();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Open device settings to allow photo access"
+                style={[
+                  styles.openSettingsBtn,
+                  {
+                    backgroundColor: palette.surface,
+                    borderColor: palette.danger,
+                  },
+                ]}
+              >
+                <Settings size={14} strokeWidth={2} color={palette.dangerText} />
+                <Text style={[styles.openSettingsText, { color: palette.dangerText }]}>
+                  Open Settings
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
       </ScrollView>
@@ -1167,7 +1473,7 @@ export function PosterStudioScreen({
           variant="primary"
           size="lg"
           fullWidth
-          disabled={exporting}
+          disabled={exporting || !posterLayoutReady}
           leftIcon={<Share2 size={17} color={palette.ctaText} strokeWidth={2.2} />}
           onPress={handleExportPng}
         />
@@ -1219,9 +1525,9 @@ const styles = StyleSheet.create({
   },
   posterInner: {
     flex: 1,
-    padding: 18,
+    padding: 16,
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 10,
   },
   posterTopRow: {
     flexDirection: 'row',
@@ -1264,9 +1570,10 @@ const styles = StyleSheet.create({
   framedPhotoWrap: {
     alignItems: 'center',
     justifyContent: 'center',
+    width: '100%',
   },
   framedPhotoBox: {
-    width: '54%',
+    height: '100%',
     aspectRatio: 3 / 4,
     borderRadius: 14,
     borderWidth: 1,
@@ -1277,15 +1584,15 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   posterBody: {
-    gap: 10,
+    gap: 9,
   },
   headlineBlock: {
     gap: 3,
   },
   posterTitle: {
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
-    fontSize: 22,
-    lineHeight: 26,
+    fontSize: 21,
+    lineHeight: 25,
   },
   posterSubline: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
@@ -1354,7 +1661,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
     justifyContent: 'space-between',
     gap: 8,
-    height: 68,
+    height: 64,
     paddingTop: 4,
   },
   barCol: {
@@ -1399,6 +1706,15 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
     fontSize: 10,
   },
+  exifStrip: {
+    paddingTop: 7,
+    borderTopWidth: 1,
+  },
+  exifText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 9.5,
+    letterSpacing: 0.7,
+  },
   controlsStack: {
     gap: 14,
   },
@@ -1414,9 +1730,17 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
   },
+  disabledRow: {
+    opacity: 0.45,
+  },
+  helperNote: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12,
+    lineHeight: 16.5,
+  },
   segmentBtn: {
     flex: 1,
-    minHeight: 38,
+    minHeight: 40,
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
@@ -1433,7 +1757,7 @@ const styles = StyleSheet.create({
   },
   photoBtn: {
     flex: 1,
-    minHeight: 42,
+    minHeight: 44,
     borderRadius: 12,
     borderWidth: 1,
     flexDirection: 'row',
@@ -1446,8 +1770,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   removePhotoBtn: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
@@ -1487,11 +1811,27 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 10,
+    gap: 10,
   },
   noticeText: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
     fontSize: 13,
     lineHeight: 18,
+  },
+  openSettingsBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 38,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  openSettingsText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 12.5,
   },
   stickyFooter: {
     paddingTop: 12,

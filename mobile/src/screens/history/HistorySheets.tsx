@@ -7,7 +7,7 @@
  *   dual-unit rounded Estimated 1-Rep Max ledger (`0.5 kg` / `1 lb`).
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -32,8 +32,7 @@ import {
 } from '../../domain';
 import { selectPRLedgerEntries } from '../../domain/selectors/train';
 import { FlywheelStepper, RecessedWell, TactileButton } from '../../kit';
-import { audio } from '../../native/audio';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -72,6 +71,12 @@ export function WeightTrendSheetBody(): React.ReactElement {
 
   const [draftDisplay, setDraftDisplay] = useState<number>(initialDisplay);
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Sync draftDisplay whenever unit or latest canonical weigh-in updates (UX-032)
+  useEffect(() => {
+    setDraftDisplay(initialDisplay);
+  }, [initialDisplay]);
 
   const trend = useMemo(
     () =>
@@ -110,14 +115,42 @@ export function WeightTrendSheetBody(): React.ReactElement {
   const handleSave = async () => {
     if (saving || draftDisplay <= 0) return;
     setSaving(true);
-    const weightKg = unitToKg(draftDisplay, unit);
-    await logWeightEntry({
-      weightKg,
-      dateKey: getLocalDateKey(Date.now()),
-    });
-    haptics.success();
-    void audio.playCue('success');
-    setSaving(false);
+    setErrorMsg(null);
+    try {
+      const weightKg = unitToKg(draftDisplay, unit);
+      await logWeightEntry({
+        weightKg,
+        dateKey: getLocalDateKey(Date.now()),
+      });
+      tactile.setLatch(0.55, false);
+    } catch {
+      tactile.validationReject();
+      setErrorMsg('Could not save weigh-in. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteEntry = async (entryId: string) => {
+    setErrorMsg(null);
+    try {
+      tactile.hydraulicRelease();
+      await deleteWeightEntry(entryId);
+    } catch {
+      tactile.validationReject();
+      setErrorMsg('Could not delete weigh-in. Please try again.');
+    }
+  };
+
+  const handleUndoDelete = async () => {
+    setErrorMsg(null);
+    try {
+      tactile.magneticSnap();
+      await undoDeleteWeight();
+    } catch {
+      tactile.validationReject();
+      setErrorMsg('Could not restore weigh-in. Please try again.');
+    }
   };
 
   return (
@@ -126,6 +159,20 @@ export function WeightTrendSheetBody(): React.ReactElement {
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={styles.sheetScroll}
     >
+      {errorMsg ? (
+        <View
+          accessibilityRole="alert"
+          style={[
+            styles.errorBanner,
+            { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+          ]}
+        >
+          <Text style={[styles.errorBannerText, { color: palette.dangerText }]}>
+            {errorMsg}
+          </Text>
+        </View>
+      ) : null}
+
       {/* Trend Sparkline Well */}
       <RecessedWell radius={16} padding={14}>
         <View style={styles.trendTopRow}>
@@ -232,11 +279,10 @@ export function WeightTrendSheetBody(): React.ReactElement {
             Removed {formatBodyweight(lastDeletedWeight.weightKg, unit)}
           </Text>
           <Pressable
-            onPress={() => {
-              haptics.light();
-              void undoDeleteWeight();
-            }}
-            hitSlop={8}
+            onPress={() => void handleUndoDelete()}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Undo deleted weigh-in"
             style={styles.undoActionBtn}
           >
             <RotateCcw size={13} strokeWidth={2.2} color={palette.accentBright} />
@@ -277,19 +323,16 @@ export function WeightTrendSheetBody(): React.ReactElement {
                 </Text>
               </View>
               <Pressable
-                onPress={() => {
-                  haptics.medium();
-                  void deleteWeightEntry(entry.id);
-                }}
+                onPress={() => void handleDeleteEntry(entry.id)}
                 hitSlop={10}
                 accessibilityRole="button"
-                accessibilityLabel="Delete weigh-in"
+                accessibilityLabel={`Delete weigh-in ${formatBodyweight(entry.weightKg, unit)}`}
                 style={[
                   styles.trashBtn,
                   { backgroundColor: palette.well, borderColor: palette.border },
                 ]}
               >
-                <Trash2 size={14} strokeWidth={2} color={palette.danger} />
+                <Trash2 size={14} strokeWidth={2} color={palette.dangerText} />
               </Pressable>
             </View>
           ))}
@@ -347,7 +390,7 @@ export function StrengthRecordsSheetBody(): React.ReactElement {
       {/* Milestones Top Section */}
       <RecessedWell radius={16} padding={14}>
         <View style={styles.milestoneHeader}>
-          <Award size={16} strokeWidth={2} color={palette.accentBright} />
+          <Award size={16} strokeWidth={2} color={palette.copper} />
           <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
             MILESTONES · {earnedStamps.length} EARNED
           </Text>
@@ -361,15 +404,15 @@ export function StrengthRecordsSheetBody(): React.ReactElement {
                 style={[
                   styles.stampPill,
                   {
-                    backgroundColor: palette.accentSoft,
-                    borderColor: palette.accentBorder,
+                    backgroundColor: palette.copperSoft,
+                    borderColor: palette.copper,
                   },
                 ]}
               >
-                <Check size={12} strokeWidth={2.5} color={palette.accentBright} />
+                <Check size={12} strokeWidth={2.5} color={palette.copperText} />
                 <Text
                   numberOfLines={1}
-                  style={[styles.stampText, { color: palette.accentBright }]}
+                  style={[styles.stampText, { color: palette.copperText }]}
                 >
                   {stamp.label}
                 </Text>
@@ -450,7 +493,7 @@ export function StrengthRecordsSheetBody(): React.ReactElement {
                     style={[
                       styles.prE1rm,
                       TABULAR_NUMS_STYLE,
-                      { color: palette.accentBright },
+                      { color: palette.copperText },
                     ]}
                   >
                     {entry.e1rmKg ? formatE1RM(entry.e1rmKg, unit) : `${entry.topReps} reps`}
@@ -632,5 +675,16 @@ const styles = StyleSheet.create({
   prUnitHint: {
     fontFamily: NATIVE_FONT_FAMILY.sansRegular,
     fontSize: 10.5,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  errorBannerText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 13,
+    lineHeight: 18,
   },
 });

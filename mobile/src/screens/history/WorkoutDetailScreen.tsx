@@ -2,18 +2,20 @@
  * HAKI Native Workout Detail & Post-Workout `Edit Session` Screen (Layer 20 Fullscreen)
  *
  * Guarantees:
- * - Complete read view of any past workout: volume, working sets, duration, PR badges,
- *   `Share Poster` (4-Tier Poster Studio), `Repeat Session`, and `Edit Session`.
- * - Full `Edit Session` editor: edit weights, reps, add/remove sets, adjust duration
- *   (`1..360 min`) & completion time (`<= now`), edit notes, empty-session guard (must
- *   retain at least 1 completed working set), atomic save via `editCompletedWorkoutRecord`
- *   recomputing PRs & muscle recovery, plus 6-second Undo banner.
- * - Strictly `keyboardShouldPersistTaps="handled"` and zero `<Modal>`.
+ * - Controlled string draft maps for weight & reps parsed synchronously on Save (never drops
+ *   unsaved keystrokes on `defaultValue`/`onEndEditing`).
+ * - Dirty-edit discard guard wired to both top Back button and centralized Android `BackHandler`.
+ * - Wrapped in `<KeyboardAvoidingView>` with `keyboardShouldPersistTaps="handled"`.
+ * - Honest bodyweight formatting (`ex.bodyweight` check rather than `weightKg === 0` fallback).
+ * - Atomic save via `editCompletedWorkoutRecord` wrapped in `try/catch/finally` with inline error
+ *   banner + `tactile.validationReject()`, plus 6-second Undo banner.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Keyboard,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -43,13 +45,10 @@ import {
   formatLoadWithUnit,
   getLocalDateKey,
   getWorkingSetsCount,
-  kgToUnit,
-  unitToKg,
 } from '../../domain';
 import type { WorkoutExercise, WorkoutRecord, WorkoutSet } from '../../domain/types';
 import { MachinedCard, RecessedWell, TactileButton } from '../../kit';
-import { audio } from '../../native/audio';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -59,6 +58,12 @@ import {
   TABULAR_NUMS_STYLE,
   useTheme,
 } from '../../theme';
+import {
+  parseRepsDraft,
+  parseWeightDraft,
+  sanitizeDecimalInput,
+  sanitizeIntegerInput,
+} from '../import/importDraftNumeric';
 import {
   formatExerciseCountLabel,
   formatInlineTonnageNoBreak,
@@ -75,6 +80,29 @@ export interface WorkoutDetailScreenProps {
   readonly onClose: () => void;
 }
 
+function buildWeightTextMap(
+  exercises: readonly WorkoutExercise[],
+  unit: 'kg' | 'lb'
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const ex of exercises) {
+    for (const s of ex.sets) {
+      map[s.id] = s.weightKg !== null ? formatLoadNumber(s.weightKg, unit) : '';
+    }
+  }
+  return map;
+}
+
+function buildRepsTextMap(exercises: readonly WorkoutExercise[]): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const ex of exercises) {
+    for (const s of ex.sets) {
+      map[s.id] = String(s.reps);
+    }
+  }
+  return map;
+}
+
 export function WorkoutDetailScreen({
   workout: initialWorkout,
   startInEditMode = false,
@@ -83,7 +111,7 @@ export function WorkoutDetailScreen({
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
   const unit = usePreferencesStore((s) => s.unit);
-  const { openPhase5Sheet, expandWorkout } = usePhase5Overlay();
+  const { openPhase5Sheet, expandWorkout, registerOverlayBackHandler } = usePhase5Overlay();
 
   const profile = useActiveSessionStore((s) => s.profile);
   const activeSession = useActiveSessionStore((s) => s.activeSession);
@@ -111,6 +139,12 @@ export function WorkoutDetailScreen({
       sets: ex.sets.map((s) => ({ ...s })),
     }))
   );
+  const [weightTextBySetId, setWeightTextBySetId] = useState<Record<string, string>>(() =>
+    buildWeightTextMap(liveWorkout.exercises, unit)
+  );
+  const [repsTextBySetId, setRepsTextBySetId] = useState<Record<string, string>>(() =>
+    buildRepsTextMap(liveWorkout.exercises)
+  );
   const [draftDurationMin, setDraftDurationMin] = useState<number>(
     clampFinishDurationMinutes(liveWorkout.durationMinutes || 35)
   );
@@ -119,66 +153,118 @@ export function WorkoutDetailScreen({
     return Number.isFinite(parsed) ? parsed : Date.now();
   });
   const [draftNotes, setDraftNotes] = useState<string>(liveWorkout.notes ?? '');
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+  const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
 
   const volumeKg = useMemo(() => computeWorkoutVolumeKg(liveWorkout), [liveWorkout]);
   const workingSets = useMemo(() => getWorkingSetsCount(liveWorkout), [liveWorkout]);
 
-  const enterEditMode = () => {
-    haptics.tick();
-    setDraftExercises(
-      liveWorkout.exercises.map((ex) => ({
-        ...ex,
-        sets: ex.sets.map((s) => ({ ...s })),
-      }))
-    );
+  const enterEditMode = useCallback(() => {
+    tactile.scrubDetent(1.0, 0);
+    const cloned = liveWorkout.exercises.map((ex) => ({
+      ...ex,
+      sets: ex.sets.map((s) => ({ ...s })),
+    }));
+    setDraftExercises(cloned);
+    setWeightTextBySetId(buildWeightTextMap(cloned, unit));
+    setRepsTextBySetId(buildRepsTextMap(cloned));
     setDraftDurationMin(clampFinishDurationMinutes(liveWorkout.durationMinutes || 35));
     const parsed = liveWorkout.endTime ? Date.parse(liveWorkout.endTime) : Number.NaN;
     setDraftEndMs(Number.isFinite(parsed) ? parsed : Date.now());
     setDraftNotes(liveWorkout.notes ?? '');
+    setIsDirty(false);
+    setConfirmDiscard(false);
     setSaveError(null);
     setIsEditing(true);
-  };
+  }, [liveWorkout, unit]);
 
-  const updateDraftSet = (
-    exIdx: number,
-    setIdx: number,
-    patch: Partial<Pick<WorkoutSet, 'weightKg' | 'reps'>>
-  ) => {
-    setDraftExercises((prev) =>
-      prev.map((ex, eI) =>
-        eI !== exIdx
-          ? ex
-          : {
-              ...ex,
-              sets: ex.sets.map((s, sI) => (sI !== setIdx ? s : { ...s, ...patch })),
-            }
-      )
-    );
-  };
+  const handleRequestExitEdit = useCallback(() => {
+    if (!isEditing) {
+      tactile.glide(false);
+      onClose();
+      return;
+    }
+    if (isDirty) {
+      tactile.validationReject();
+      setConfirmDiscard(true);
+      return;
+    }
+    tactile.glide(false);
+    setIsEditing(false);
+    setSaveError(null);
+    setConfirmDiscard(false);
+  }, [isDirty, isEditing, onClose]);
+
+  const handleConfirmDiscardEdits = useCallback(() => {
+    tactile.hydraulicRelease();
+    setConfirmDiscard(false);
+    setIsDirty(false);
+    setIsEditing(false);
+    setSaveError(null);
+  }, []);
+
+  // Wire into centralized root BackHandler (Tier 4)
+  useEffect(() => {
+    registerOverlayBackHandler(() => {
+      if (!isEditing) return false;
+      if (isDirty && !confirmDiscard) {
+        tactile.validationReject();
+        setConfirmDiscard(true);
+        return true;
+      }
+      if (confirmDiscard) {
+        setConfirmDiscard(false);
+        return true;
+      }
+      tactile.glide(false);
+      setIsEditing(false);
+      setSaveError(null);
+      return true;
+    });
+    return () => registerOverlayBackHandler(null);
+  }, [confirmDiscard, isDirty, isEditing, registerOverlayBackHandler]);
 
   const handleAddDraftSet = (exIdx: number) => {
-    haptics.tick();
+    tactile.scrubDetent(1.0, 1);
+    const newId = `edit_set_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let createdWeightKg: number | null = 20;
+    let createdReps = 8;
+
     setDraftExercises((prev) =>
       prev.map((ex, eI) => {
         if (eI !== exIdx) return ex;
         const last = ex.sets[ex.sets.length - 1];
+        createdWeightKg = last?.weightKg ?? (ex.bodyweight ? 0 : 20);
+        createdReps = last?.reps ?? 8;
         const nextSet: WorkoutSet = {
-          id: `edit_set_${Date.now()}_${ex.sets.length + 1}`,
+          id: newId,
           setNumber: ex.sets.length + 1,
           setType: 'working',
-          weightKg: last?.weightKg ?? (ex.bodyweight ? 0 : 20),
-          reps: last?.reps ?? 8,
+          weightKg: createdWeightKg,
+          reps: createdReps,
           isCompleted: true,
         };
         return { ...ex, sets: [...ex.sets, nextSet] };
       })
     );
+    setWeightTextBySetId((prev) => ({
+      ...prev,
+      [newId]:
+        createdWeightKg !== null ? formatLoadNumber(createdWeightKg, unit) : '',
+    }));
+    setRepsTextBySetId((prev) => ({
+      ...prev,
+      [newId]: String(createdReps),
+    }));
+    setIsDirty(true);
+    setConfirmDiscard(false);
   };
 
   const handleRemoveDraftSet = (exIdx: number, setIdx: number) => {
-    haptics.light();
+    tactile.hydraulicRelease();
+    const removedId = draftExercises[exIdx]?.sets[setIdx]?.id;
     setDraftExercises((prev) =>
       prev
         .map((ex, eI) => {
@@ -190,10 +276,69 @@ export function WorkoutDetailScreen({
         })
         .filter((ex) => ex.sets.length > 0)
     );
+    if (removedId) {
+      setWeightTextBySetId((prev) => {
+        const next = { ...prev };
+        delete next[removedId];
+        return next;
+      });
+      setRepsTextBySetId((prev) => {
+        const next = { ...prev };
+        delete next[removedId];
+        return next;
+      });
+    }
+    setIsDirty(true);
+    setConfirmDiscard(false);
   };
 
   const handleSaveEdits = async () => {
-    const completedCount = draftExercises.reduce(
+    if (saving) return;
+    Keyboard.dismiss();
+
+    // Synchronously parse all controlled string drafts right before saving
+    const resolvedExercises: WorkoutExercise[] = [];
+    for (const ex of draftExercises) {
+      const nextSets: WorkoutSet[] = [];
+      for (const s of ex.sets) {
+        const rawW = weightTextBySetId[s.id];
+        const rawR = repsTextBySetId[s.id];
+
+        let weightKg = s.weightKg;
+        if (rawW !== undefined) {
+          const parsedW = parseWeightDraft(rawW, unit);
+          if (!parsedW.valid) {
+            tactile.validationReject();
+            setSaveError(`Check the weight entered for ${ex.name} (Set ${s.setNumber}).`);
+            return;
+          }
+          weightKg = parsedW.weightKg ?? (ex.bodyweight ? 0 : 0);
+        }
+
+        let reps = s.reps;
+        if (rawR !== undefined) {
+          const parsedR = parseRepsDraft(rawR, null);
+          if (parsedR === null) {
+            tactile.validationReject();
+            setSaveError(`Enter at least 1 rep for ${ex.name} (Set ${s.setNumber}).`);
+            return;
+          }
+          reps = parsedR;
+        }
+
+        nextSets.push({
+          ...s,
+          weightKg,
+          reps,
+        });
+      }
+      resolvedExercises.push({
+        ...ex,
+        sets: nextSets,
+      });
+    }
+
+    const completedCount = resolvedExercises.reduce(
       (sum, ex) =>
         sum +
         ex.sets.filter((s) => s.isCompleted && s.setType !== 'warmup' && s.reps > 0)
@@ -201,40 +346,58 @@ export function WorkoutDetailScreen({
       0
     );
     if (completedCount === 0) {
-      haptics.error();
-      setSaveError('Keep at least 1 completed set before saving this session.');
+      tactile.validationReject();
+      setSaveError('Keep at least 1 completed working set before saving this session.');
       return;
     }
 
     setSaving(true);
-    Keyboard.dismiss();
-    const now = Date.now();
-    const safeEnd = clampCompletionTimestampMs(draftEndMs, now);
-    const safeDuration = clampFinishDurationMinutes(draftDurationMin);
-    const safeStart = safeEnd - safeDuration * 60_000;
-
-    await editCompletedWorkoutRecord({
-      ...liveWorkout,
-      durationMinutes: safeDuration,
-      startTime: new Date(safeStart).toISOString(),
-      endTime: new Date(safeEnd).toISOString(),
-      notes: draftNotes.trim() || undefined,
-      exercises: draftExercises,
-    });
-
-    haptics.success();
-    void audio.playCue('success');
-    setSaving(false);
-    setIsEditing(false);
     setSaveError(null);
+    try {
+      const now = Date.now();
+      const safeEnd = clampCompletionTimestampMs(draftEndMs, now);
+      const safeDuration = clampFinishDurationMinutes(draftDurationMin);
+      const safeStart = safeEnd - safeDuration * 60_000;
+
+      await editCompletedWorkoutRecord({
+        ...liveWorkout,
+        durationMinutes: safeDuration,
+        startTime: new Date(safeStart).toISOString(),
+        endTime: new Date(safeEnd).toISOString(),
+        notes: draftNotes.trim() || undefined,
+        exercises: resolvedExercises,
+      });
+
+      tactile.setLatch(1.0, false);
+      setIsEditing(false);
+      setIsDirty(false);
+      setConfirmDiscard(false);
+      setSaveError(null);
+    } catch (err) {
+      tactile.validationReject();
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to save session edits. Please try again.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleRepeat = () => {
-    haptics.light();
+    tactile.glide(true);
     const doRepeat = async () => {
-      await repeatWorkoutSession(liveWorkout, getLocalDateKey(Date.now()), Date.now());
-      onClose();
-      expandWorkout();
+      try {
+        await repeatWorkoutSession(liveWorkout, getLocalDateKey(Date.now()), Date.now());
+        onClose();
+        expandWorkout();
+      } catch (err) {
+        tactile.validationReject();
+        setSaveError(
+          err instanceof Error ? err.message : 'Unable to start repeated session.'
+        );
+      }
     };
     if (activeSession) {
       openPhase5Sheet({
@@ -265,15 +428,7 @@ export function WorkoutDetailScreen({
       {/* Top Bar */}
       <View style={[styles.topBar, { borderBottomColor: palette.hairline }]}>
         <Pressable
-          onPress={() => {
-            if (isEditing) {
-              setIsEditing(false);
-              setSaveError(null);
-            } else {
-              haptics.light();
-              onClose();
-            }
-          }}
+          onPress={handleRequestExitEdit}
           hitSlop={10}
           accessibilityRole="button"
           accessibilityLabel={isEditing ? 'Cancel editing' : 'Back to History'}
@@ -301,7 +456,7 @@ export function WorkoutDetailScreen({
           <View style={styles.topActions}>
             <Pressable
               onPress={() => {
-                haptics.tick();
+                tactile.glide(true);
                 openPhase5Sheet({
                   id: 'poster_studio',
                   target: { scope: 'day', workout: liveWorkout },
@@ -334,376 +489,286 @@ export function WorkoutDetailScreen({
         ) : null}
       </View>
 
-      <ScrollView
+      <KeyboardAvoidingView
         style={styles.flexOne}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom, 20) + 28 },
-        ]}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* 6s Undo Banner after saving an edit */}
-        {!isEditing && lastEditedWorkoutSnapshot?.prev.id === liveWorkout.id ? (
-          <View
-            style={[
-              styles.undoBanner,
-              { backgroundColor: palette.elevated, borderColor: palette.accentBorder },
-            ]}
-          >
-            <Text style={[styles.undoText, { color: palette.textPrimary }]}>
-              Session updated · PRs recalculated
-            </Text>
-            <Pressable
-              onPress={() => {
-                haptics.light();
-                void undoEditWorkoutRecord();
-              }}
-              hitSlop={8}
-              style={styles.undoAction}
+        <ScrollView
+          style={styles.flexOne}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: Math.max(insets.bottom, 20) + 28 },
+          ]}
+        >
+          {/* Inline Discard Unsaved Edits Guard */}
+          {isEditing && confirmDiscard ? (
+            <View
+              style={[
+                styles.discardBanner,
+                {
+                  backgroundColor: palette.dangerSoft,
+                  borderColor: palette.danger,
+                },
+              ]}
             >
-              <RotateCcw size={13} strokeWidth={2.2} color={palette.accentBright} />
-              <Text style={[styles.undoActionText, { color: palette.accentBright }]}>
-                Undo
+              <Text style={[styles.discardTitle, { color: palette.dangerText }]}>
+                Discard unsaved edits?
               </Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        {isEditing ? (
-          <>
-            {/* Timing Editor Card */}
-            <MachinedCard elevation="L1" padding={14} radius={18}>
-              <View style={styles.timingHeader}>
-                <Clock size={14} strokeWidth={2} color={palette.textMuted} />
-                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
-                  DURATION & COMPLETION TIME
-                </Text>
-              </View>
-
-              <View style={styles.timingRow}>
-                <Text style={[styles.timingLabel, { color: palette.textSecondary }]}>
-                  Duration
-                </Text>
-                <View style={styles.stepPill}>
-                  <Pressable
-                    onPress={() => {
-                      haptics.tick();
-                      setDraftDurationMin((m) => clampFinishDurationMinutes(m - 5));
-                    }}
-                    style={[
-                      styles.stepBtn,
-                      { backgroundColor: palette.well, borderColor: palette.border },
-                    ]}
-                  >
-                    <Minus size={14} strokeWidth={2.2} color={palette.textSecondary} />
-                  </Pressable>
-                  <Text
-                    style={[
-                      styles.stepValue,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.textPrimary },
-                    ]}
-                  >
-                    {draftDurationMin} min
-                  </Text>
-                  <Pressable
-                    onPress={() => {
-                      haptics.tick();
-                      setDraftDurationMin((m) => clampFinishDurationMinutes(m + 5));
-                    }}
-                    style={[
-                      styles.stepBtn,
-                      { backgroundColor: palette.well, borderColor: palette.border },
-                    ]}
-                  >
-                    <Plus size={14} strokeWidth={2.2} color={palette.textSecondary} />
-                  </Pressable>
-                </View>
-              </View>
-
-              <View style={[styles.hairSep, { backgroundColor: palette.hairline }]} />
-
-              <View style={styles.timingRow}>
-                <Text style={[styles.timingLabel, { color: palette.textSecondary }]}>
-                  Finished At
-                </Text>
-                <View style={styles.stepPill}>
-                  <Pressable
-                    onPress={() => {
-                      haptics.tick();
-                      setDraftEndMs((ms) =>
-                        clampCompletionTimestampMs(ms - 15 * 60_000, Date.now())
-                      );
-                    }}
-                    style={[
-                      styles.stepBtn,
-                      { backgroundColor: palette.well, borderColor: palette.border },
-                    ]}
-                  >
-                    <Minus size={14} strokeWidth={2.2} color={palette.textSecondary} />
-                  </Pressable>
-                  <Text
-                    style={[
-                      styles.stepValue,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.textPrimary },
-                    ]}
-                  >
-                    {formatClockTime(draftEndMs)}
-                  </Text>
-                  <Pressable
-                    onPress={() => {
-                      haptics.tick();
-                      setDraftEndMs((ms) =>
-                        clampCompletionTimestampMs(ms + 15 * 60_000, Date.now())
-                      );
-                    }}
-                    style={[
-                      styles.stepBtn,
-                      { backgroundColor: palette.well, borderColor: palette.border },
-                    ]}
-                  >
-                    <Plus size={14} strokeWidth={2.2} color={palette.textSecondary} />
-                  </Pressable>
-                </View>
-              </View>
-            </MachinedCard>
-
-            {/* Session Notes */}
-            <MachinedCard elevation="L1" padding={14} radius={18}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
-                SESSION NOTES
+              <Text style={[styles.discardSub, { color: palette.textSecondary }]}>
+                Your changes to weights, reps, or notes have not been saved yet.
               </Text>
-              <TextInput
-                value={draftNotes}
-                onChangeText={setDraftNotes}
-                placeholder="How did this session feel?"
-                placeholderTextColor={palette.textMuted}
-                multiline
-                style={[
-                  styles.notesBox,
-                  {
-                    backgroundColor: palette.well,
-                    borderColor: palette.border,
-                    color: palette.textPrimary,
-                  },
-                ]}
-              />
-            </MachinedCard>
-
-            {/* Editable Exercises & Sets */}
-            {draftExercises.map((ex, exIdx) => (
-              <MachinedCard key={`${ex.exerciseId}-${exIdx}`} elevation="L1" padding={14} radius={18}>
-                <View style={styles.exEditHeader}>
-                  <Text
-                    style={[styles.exTitle, { color: palette.textPrimary }]}
-                    numberOfLines={2}
-                  >
-                    {ex.name}
-                  </Text>
-                  <Pressable
-                    onPress={() => handleAddDraftSet(exIdx)}
-                    hitSlop={6}
-                    style={[
-                      styles.addSetPill,
-                      { backgroundColor: palette.well, borderColor: palette.border },
-                    ]}
-                  >
-                    <Plus size={13} strokeWidth={2.2} color={palette.textSecondary} />
-                    <Text style={[styles.addSetText, { color: palette.textSecondary }]}>
-                      Set
-                    </Text>
-                  </Pressable>
+              <View style={styles.discardActions}>
+                <View style={styles.flexOne}>
+                  <TactileButton
+                    label="Keep Editing"
+                    variant="secondary"
+                    size="sm"
+                    fullWidth
+                    onPress={() => setConfirmDiscard(false)}
+                  />
                 </View>
-
-                <View style={styles.setEditList}>
-                  {ex.sets.map((s, sIdx) => {
-                    const dispW =
-                      s.weightKg !== null ? formatLoadNumber(s.weightKg, unit) : '0';
-                    return (
-                      <View
-                        key={s.id}
-                        style={[
-                          styles.setEditRow,
-                          { backgroundColor: palette.well, borderColor: palette.border },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.setIndexBadge,
-                            TABULAR_NUMS_STYLE,
-                            { color: palette.textMuted },
-                          ]}
-                        >
-                          S{sIdx + 1}
-                        </Text>
-
-                        <TextInput
-                          defaultValue={dispW}
-                          keyboardType="decimal-pad"
-                          onEndEditing={(e) => {
-                            const parsed = Number.parseFloat(
-                              e.nativeEvent.text.replace(',', '.')
-                            );
-                            if (Number.isFinite(parsed) && parsed >= 0) {
-                              updateDraftSet(exIdx, sIdx, {
-                                weightKg: unitToKg(parsed, unit),
-                              });
-                            }
-                          }}
-                          style={[
-                            styles.numInput,
-                            TABULAR_NUMS_STYLE,
-                            {
-                              backgroundColor: palette.surface,
-                              borderColor: palette.border,
-                              color: palette.textPrimary,
-                            },
-                          ]}
-                        />
-                        <Text style={[styles.unitSmall, { color: palette.textMuted }]}>
-                          {unit}
-                        </Text>
-
-                        <Text style={[styles.timesSign, { color: palette.textMuted }]}>×</Text>
-
-                        <TextInput
-                          defaultValue={String(s.reps)}
-                          keyboardType="number-pad"
-                          onEndEditing={(e) => {
-                            const parsed = Number.parseInt(e.nativeEvent.text, 10);
-                            if (Number.isFinite(parsed) && parsed >= 1) {
-                              updateDraftSet(exIdx, sIdx, {
-                                reps: Math.min(200, parsed),
-                              });
-                            }
-                          }}
-                          style={[
-                            styles.numInputSmall,
-                            TABULAR_NUMS_STYLE,
-                            {
-                              backgroundColor: palette.surface,
-                              borderColor: palette.border,
-                              color: palette.textPrimary,
-                            },
-                          ]}
-                        />
-                        <Text style={[styles.unitSmall, { color: palette.textMuted }]}>
-                          reps
-                        </Text>
-
-                        <Pressable
-                          onPress={() => handleRemoveDraftSet(exIdx, sIdx)}
-                          hitSlop={8}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Delete set ${sIdx + 1}`}
-                          style={styles.trashMini}
-                        >
-                          <Trash2 size={14} strokeWidth={2} color={palette.danger} />
-                        </Pressable>
-                      </View>
-                    );
-                  })}
+                <View style={styles.flexOne}>
+                  <TactileButton
+                    label="Discard"
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    onPress={handleConfirmDiscardEdits}
+                  />
                 </View>
-              </MachinedCard>
-            ))}
+              </View>
+            </View>
+          ) : null}
 
-            {saveError ? (
-              <Text style={[styles.errorText, { color: palette.danger }]}>
+          {/* 6s Undo Banner after saving an edit */}
+          {!isEditing && lastEditedWorkoutSnapshot?.prev.id === liveWorkout.id ? (
+            <View
+              style={[
+                styles.undoBanner,
+                { backgroundColor: palette.elevated, borderColor: palette.accentBorder },
+              ]}
+            >
+              <Text style={[styles.undoText, { color: palette.textPrimary }]}>
+                Session updated · PRs recalculated
+              </Text>
+              <Pressable
+                onPress={() => {
+                  tactile.hydraulicRelease();
+                  void undoEditWorkoutRecord();
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Undo session edit"
+                style={styles.undoAction}
+              >
+                <RotateCcw size={13} strokeWidth={2.2} color={palette.accentBright} />
+                <Text style={[styles.undoActionText, { color: palette.accentBright }]}>
+                  Undo
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {saveError && !isEditing ? (
+            <View
+              style={[
+                styles.errorBanner,
+                { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+              ]}
+            >
+              <Text style={[styles.errorText, { color: palette.dangerText }]}>
                 {saveError}
               </Text>
-            ) : null}
+            </View>
+          ) : null}
 
-            <TactileButton
-              label={saving ? 'Saving Changes…' : 'Save Session Edits'}
-              variant="primary"
-              size="lg"
-              fullWidth
-              disabled={saving}
-              leftIcon={<Check size={16} strokeWidth={2.4} color={palette.ctaText} />}
-              onPress={() => void handleSaveEdits()}
-            />
-          </>
-        ) : (
-          <>
-            {/* Summary Metrics */}
-            <RecessedWell radius={18} padding={14}>
-              <View style={styles.summaryGrid}>
-                <View style={styles.summaryStat}>
-                  <Text style={[styles.summaryLabel, { color: palette.textMuted }]}>
-                    Volume
-                  </Text>
-                  <Text
-                    style={[
-                      styles.summaryValue,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.textPrimary },
-                    ]}
-                  >
-                    {formatInlineTonnageNoBreak(volumeKg, unit)}
+          {isEditing ? (
+            <>
+              {/* Timing Editor Card */}
+              <MachinedCard elevation="L1" padding={14} radius={18}>
+                <View style={styles.timingHeader}>
+                  <Clock size={14} strokeWidth={2} color={palette.textMuted} />
+                  <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
+                    DURATION & COMPLETION TIME
                   </Text>
                 </View>
-                <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
-                <View style={styles.summaryStat}>
-                  <Text style={[styles.summaryLabel, { color: palette.textMuted }]}>
-                    Working Sets
-                  </Text>
-                  <Text
-                    style={[
-                      styles.summaryValue,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.textPrimary },
-                    ]}
-                  >
-                    {workingSets}
-                  </Text>
-                </View>
-                <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
-                <View style={styles.summaryStat}>
-                  <Text style={[styles.summaryLabel, { color: palette.textMuted }]}>
-                    Exercises
-                  </Text>
-                  <Text
-                    style={[
-                      styles.summaryValue,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.textPrimary },
-                    ]}
-                  >
-                    {liveWorkout.exercises.length}
-                  </Text>
-                </View>
-              </View>
-            </RecessedWell>
 
-            {liveWorkout.notes ? (
-              <MachinedCard elevation="L1" padding={14} radius={16}>
-                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>NOTES</Text>
-                <Text style={[styles.notesRead, { color: palette.textSecondary }]}>
-                  {liveWorkout.notes}
-                </Text>
+                <View style={styles.timingRow}>
+                  <Text style={[styles.timingLabel, { color: palette.textSecondary }]}>
+                    Duration
+                  </Text>
+                  <View style={styles.stepPill}>
+                    <Pressable
+                      onPress={() => {
+                        tactile.scrubDetent(0.9, -1);
+                        setDraftDurationMin((m) => clampFinishDurationMinutes(m - 5));
+                        setIsDirty(true);
+                      }}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel="Decrease duration by 5 minutes"
+                      style={[
+                        styles.stepBtn,
+                        { backgroundColor: palette.well, borderColor: palette.border },
+                      ]}
+                    >
+                      <Minus size={14} strokeWidth={2.2} color={palette.textSecondary} />
+                    </Pressable>
+                    <Text
+                      style={[
+                        styles.stepValue,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textPrimary },
+                      ]}
+                    >
+                      {draftDurationMin} min
+                    </Text>
+                    <Pressable
+                      onPress={() => {
+                        tactile.scrubDetent(0.9, 1);
+                        setDraftDurationMin((m) => clampFinishDurationMinutes(m + 5));
+                        setIsDirty(true);
+                      }}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel="Increase duration by 5 minutes"
+                      style={[
+                        styles.stepBtn,
+                        { backgroundColor: palette.well, borderColor: palette.border },
+                      ]}
+                    >
+                      <Plus size={14} strokeWidth={2.2} color={palette.textSecondary} />
+                    </Pressable>
+                  </View>
+                </View>
+
+                <View style={[styles.hairSep, { backgroundColor: palette.hairline }]} />
+
+                <View style={styles.timingRow}>
+                  <Text style={[styles.timingLabel, { color: palette.textSecondary }]}>
+                    Finished At
+                  </Text>
+                  <View style={styles.stepPill}>
+                    <Pressable
+                      onPress={() => {
+                        tactile.scrubDetent(0.9, -1);
+                        setDraftEndMs((ms) =>
+                          clampCompletionTimestampMs(ms - 15 * 60_000, Date.now())
+                        );
+                        setIsDirty(true);
+                      }}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel="Move completion time 15 minutes earlier"
+                      style={[
+                        styles.stepBtn,
+                        { backgroundColor: palette.well, borderColor: palette.border },
+                      ]}
+                    >
+                      <Minus size={14} strokeWidth={2.2} color={palette.textSecondary} />
+                    </Pressable>
+                    <Text
+                      style={[
+                        styles.stepValue,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textPrimary },
+                      ]}
+                    >
+                      {formatClockTime(draftEndMs)}
+                    </Text>
+                    <Pressable
+                      onPress={() => {
+                        tactile.scrubDetent(0.9, 1);
+                        setDraftEndMs((ms) =>
+                          clampCompletionTimestampMs(ms + 15 * 60_000, Date.now())
+                        );
+                        setIsDirty(true);
+                      }}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel="Move completion time 15 minutes later"
+                      style={[
+                        styles.stepBtn,
+                        { backgroundColor: palette.well, borderColor: palette.border },
+                      ]}
+                    >
+                      <Plus size={14} strokeWidth={2.2} color={palette.textSecondary} />
+                    </Pressable>
+                  </View>
+                </View>
               </MachinedCard>
-            ) : null}
 
-            {/* Exercise Breakdown */}
-            <View style={styles.readList}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
-                {formatExerciseCountLabel(liveWorkout.exercises.length).toUpperCase()}
-              </Text>
-              {liveWorkout.exercises.map((ex, idx) => (
-                <MachinedCard key={`${ex.exerciseId}-${idx}`} elevation="L1" padding={14} radius={16}>
-                  <Text style={[styles.exTitle, { color: palette.textPrimary }]}>
-                    {ex.name}
-                  </Text>
-                  <View style={styles.readSetList}>
-                    {ex.sets
-                      .filter((s) => s.isCompleted)
-                      .map((s, sIdx) => (
+              {/* Session Notes */}
+              <MachinedCard elevation="L1" padding={14} radius={18}>
+                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
+                  SESSION NOTES
+                </Text>
+                <TextInput
+                  value={draftNotes}
+                  onChangeText={(txt) => {
+                    setDraftNotes(txt);
+                    setIsDirty(true);
+                  }}
+                  placeholder="How did this session feel?"
+                  placeholderTextColor={palette.textMuted}
+                  multiline
+                  style={[
+                    styles.notesBox,
+                    {
+                      backgroundColor: palette.well,
+                      borderColor: palette.border,
+                      color: palette.textPrimary,
+                    },
+                  ]}
+                />
+              </MachinedCard>
+
+              {/* Editable Exercises & Sets */}
+              {draftExercises.map((ex, exIdx) => (
+                <MachinedCard
+                  key={`${ex.exerciseId}-${exIdx}`}
+                  elevation="L1"
+                  padding={14}
+                  radius={18}
+                >
+                  <View style={styles.exEditHeader}>
+                    <Text
+                      style={[styles.exTitle, styles.flexMin, { color: palette.textPrimary }]}
+                      numberOfLines={2}
+                    >
+                      {ex.name}
+                    </Text>
+                    <Pressable
+                      onPress={() => handleAddDraftSet(exIdx)}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Add set to ${ex.name}`}
+                      style={[
+                        styles.addSetPill,
+                        { backgroundColor: palette.well, borderColor: palette.border },
+                      ]}
+                    >
+                      <Plus size={13} strokeWidth={2.2} color={palette.textSecondary} />
+                      <Text style={[styles.addSetText, { color: palette.textSecondary }]}>
+                        Set
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  <View style={styles.setEditList}>
+                    {ex.sets.map((s, sIdx) => {
+                      const weightText =
+                        weightTextBySetId[s.id] ??
+                        (s.weightKg !== null ? formatLoadNumber(s.weightKg, unit) : '');
+                      const repsText = repsTextBySetId[s.id] ?? String(s.reps);
+                      return (
                         <View
                           key={s.id}
                           style={[
-                            styles.readSetRow,
+                            styles.setEditRow,
                             { backgroundColor: palette.well, borderColor: palette.border },
                           ]}
                         >
@@ -714,56 +779,271 @@ export function WorkoutDetailScreen({
                               { color: palette.textMuted },
                             ]}
                           >
-                            {s.setType === 'warmup' ? 'W' : `S${sIdx + 1}`}
+                            S{sIdx + 1}
                           </Text>
-                          <Text
+
+                          <TextInput
+                            value={weightText}
+                            keyboardType="decimal-pad"
+                            returnKeyType="done"
+                            onSubmitEditing={() => Keyboard.dismiss()}
+                            placeholder={ex.bodyweight ? 'BW' : '0'}
+                            placeholderTextColor={palette.textDisabled}
+                            accessibilityLabel={`${ex.name} set ${sIdx + 1} weight in ${unit}`}
+                            onChangeText={(txt) => {
+                              const cleaned = sanitizeDecimalInput(txt);
+                              setWeightTextBySetId((prev) => ({ ...prev, [s.id]: cleaned }));
+                              setIsDirty(true);
+                              setConfirmDiscard(false);
+                              if (saveError) setSaveError(null);
+                            }}
                             style={[
-                              styles.readSetLoad,
+                              styles.numInput,
                               TABULAR_NUMS_STYLE,
-                              { color: palette.textPrimary },
+                              {
+                                backgroundColor: palette.surface,
+                                borderColor: palette.border,
+                                color: palette.textPrimary,
+                              },
                             ]}
-                          >
-                            {s.weightKg && s.weightKg > 0
-                              ? `${formatLoadWithUnit(s.weightKg, unit)} × ${s.reps}`
-                              : `Bodyweight × ${s.reps}`}
+                          />
+                          <Text style={[styles.unitSmall, { color: palette.textMuted }]}>
+                            {unit}
                           </Text>
-                          {s.isPR ? (
-                            <View
-                              style={[
-                                styles.prBadge,
-                                {
-                                  backgroundColor: palette.accentSoft,
-                                  borderColor: palette.accentBorder,
-                                },
-                              ]}
-                            >
-                              <Award size={11} strokeWidth={2.4} color={palette.accentBright} />
-                              <Text
-                                style={[styles.prBadgeText, { color: palette.accentBright }]}
-                              >
-                                PR
-                              </Text>
-                            </View>
-                          ) : null}
+
+                          <Text style={[styles.timesSign, { color: palette.textMuted }]}>
+                            ×
+                          </Text>
+
+                          <TextInput
+                            value={repsText}
+                            keyboardType="number-pad"
+                            returnKeyType="done"
+                            onSubmitEditing={() => Keyboard.dismiss()}
+                            placeholder="0"
+                            placeholderTextColor={palette.textDisabled}
+                            accessibilityLabel={`${ex.name} set ${sIdx + 1} reps`}
+                            onChangeText={(txt) => {
+                              const cleaned = sanitizeIntegerInput(txt);
+                              setRepsTextBySetId((prev) => ({ ...prev, [s.id]: cleaned }));
+                              setIsDirty(true);
+                              setConfirmDiscard(false);
+                              if (saveError) setSaveError(null);
+                            }}
+                            style={[
+                              styles.numInputSmall,
+                              TABULAR_NUMS_STYLE,
+                              {
+                                backgroundColor: palette.surface,
+                                borderColor: palette.border,
+                                color: palette.textPrimary,
+                              },
+                            ]}
+                          />
+                          <Text style={[styles.unitSmall, { color: palette.textMuted }]}>
+                            reps
+                          </Text>
+
+                          <Pressable
+                            onPress={() => handleRemoveDraftSet(exIdx, sIdx)}
+                            hitSlop={8}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Delete set ${sIdx + 1}`}
+                            style={styles.trashMini}
+                          >
+                            <Trash2 size={14} strokeWidth={2} color={palette.dangerText} />
+                          </Pressable>
                         </View>
-                      ))}
+                      );
+                    })}
                   </View>
                 </MachinedCard>
               ))}
-            </View>
 
-            {/* Single Tier-1 Primary CTA: Repeat Session */}
-            <TactileButton
-              label="Repeat This Session"
-              variant="primary"
-              size="lg"
-              fullWidth
-              leftIcon={<Repeat size={15} strokeWidth={2.2} color={palette.ctaText} />}
-              onPress={handleRepeat}
-            />
-          </>
-        )}
-      </ScrollView>
+              {saveError ? (
+                <View
+                  style={[
+                    styles.errorBanner,
+                    { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+                  ]}
+                >
+                  <Text style={[styles.errorText, { color: palette.dangerText }]}>
+                    {saveError}
+                  </Text>
+                </View>
+              ) : null}
+
+              <TactileButton
+                label={saving ? 'Saving Changes…' : 'Save Session Edits'}
+                variant="primary"
+                size="lg"
+                fullWidth
+                disabled={saving}
+                leftIcon={<Check size={16} strokeWidth={2.4} color={palette.ctaText} />}
+                onPress={() => void handleSaveEdits()}
+              />
+            </>
+          ) : (
+            <>
+              {/* Summary Metrics */}
+              <RecessedWell radius={18} padding={14}>
+                <View style={styles.summaryGrid}>
+                  <View style={styles.summaryStat}>
+                    <Text style={[styles.summaryLabel, { color: palette.textMuted }]}>
+                      Volume
+                    </Text>
+                    <Text
+                      style={[
+                        styles.summaryValue,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textPrimary },
+                      ]}
+                    >
+                      {formatInlineTonnageNoBreak(volumeKg, unit)}
+                    </Text>
+                  </View>
+                  <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
+                  <View style={styles.summaryStat}>
+                    <Text style={[styles.summaryLabel, { color: palette.textMuted }]}>
+                      Working Sets
+                    </Text>
+                    <Text
+                      style={[
+                        styles.summaryValue,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textPrimary },
+                      ]}
+                    >
+                      {workingSets}
+                    </Text>
+                  </View>
+                  <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
+                  <View style={styles.summaryStat}>
+                    <Text style={[styles.summaryLabel, { color: palette.textMuted }]}>
+                      Exercises
+                    </Text>
+                    <Text
+                      style={[
+                        styles.summaryValue,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textPrimary },
+                      ]}
+                    >
+                      {liveWorkout.exercises.length}
+                    </Text>
+                  </View>
+                </View>
+              </RecessedWell>
+
+              {liveWorkout.notes ? (
+                <MachinedCard elevation="L1" padding={14} radius={16}>
+                  <Text style={[styles.eyebrow, { color: palette.textMuted }]}>NOTES</Text>
+                  <Text style={[styles.notesRead, { color: palette.textSecondary }]}>
+                    {liveWorkout.notes}
+                  </Text>
+                </MachinedCard>
+              ) : null}
+
+              {/* Exercise Breakdown */}
+              <View style={styles.readList}>
+                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
+                  {formatExerciseCountLabel(liveWorkout.exercises.length).toUpperCase()}
+                </Text>
+                {liveWorkout.exercises.map((ex, idx) => (
+                  <MachinedCard
+                    key={`${ex.exerciseId}-${idx}`}
+                    elevation="L1"
+                    padding={14}
+                    radius={16}
+                  >
+                    <Text style={[styles.exTitle, { color: palette.textPrimary }]}>
+                      {ex.name}
+                    </Text>
+                    <View style={styles.readSetList}>
+                      {ex.sets
+                        .filter((s) => s.isCompleted)
+                        .map((s, sIdx) => {
+                          const loadText =
+                            s.weightKg && s.weightKg > 0
+                              ? `${formatLoadWithUnit(s.weightKg, unit)} × ${s.reps}`
+                              : ex.bodyweight
+                                ? `Bodyweight × ${s.reps}`
+                                : `0 ${unit} × ${s.reps}`;
+                          return (
+                            <View
+                              key={s.id}
+                              style={[
+                                styles.readSetRow,
+                                {
+                                  backgroundColor: palette.well,
+                                  borderColor: palette.border,
+                                },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.setIndexBadge,
+                                  TABULAR_NUMS_STYLE,
+                                  { color: palette.textMuted },
+                                ]}
+                              >
+                                {s.setType === 'warmup' ? 'W' : `S${sIdx + 1}`}
+                              </Text>
+                              <Text
+                                style={[
+                                  styles.readSetLoad,
+                                  TABULAR_NUMS_STYLE,
+                                  { color: palette.textPrimary },
+                                ]}
+                              >
+                                {loadText}
+                              </Text>
+                              {s.isPR ? (
+                                <View
+                                  style={[
+                                    styles.prBadge,
+                                    {
+                                      backgroundColor: palette.copperSoft,
+                                      borderColor: palette.copper,
+                                    },
+                                  ]}
+                                >
+                                  <Award
+                                    size={11}
+                                    strokeWidth={2.4}
+                                    color={palette.copperText}
+                                  />
+                                  <Text
+                                    style={[
+                                      styles.prBadgeText,
+                                      { color: palette.copperText },
+                                    ]}
+                                  >
+                                    PR
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                          );
+                        })}
+                    </View>
+                  </MachinedCard>
+                ))}
+              </View>
+
+              {/* Single Tier-1 Primary CTA: Repeat Session */}
+              <TactileButton
+                label="Repeat This Session"
+                variant="primary"
+                size="lg"
+                fullWidth
+                leftIcon={<Repeat size={15} strokeWidth={2.2} color={palette.ctaText} />}
+                onPress={handleRepeat}
+              />
+            </>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -817,6 +1097,26 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
     fontSize: 10.5,
     letterSpacing: 0.9,
+  },
+  discardBanner: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 13,
+    gap: 8,
+  },
+  discardTitle: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13.5,
+  },
+  discardSub: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  discardActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 2,
   },
   undoBanner: {
     borderRadius: 14,
@@ -933,8 +1233,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   stepBtn: {
-    width: 30,
-    height: 30,
+    width: 32,
+    height: 32,
     borderRadius: 9,
     borderWidth: 1,
     alignItems: 'center',
@@ -973,7 +1273,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 4,
     paddingHorizontal: 9,
-    paddingVertical: 5,
+    paddingVertical: 6,
     borderRadius: 8,
     borderWidth: 1,
   },
@@ -1023,11 +1323,18 @@ const styles = StyleSheet.create({
   },
   trashMini: {
     marginLeft: 'auto',
-    padding: 4,
+    padding: 6,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
   },
   errorText: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
     fontSize: 13,
+    lineHeight: 18,
     textAlign: 'center',
   },
 });

@@ -1,18 +1,22 @@
 /**
- * HAKI Navigation-Scoped Root-Portal Overlay Coordinator (Layer 9998 + Layer 20)
+ * HAKI Navigation-Scoped Unified 3-Layer Depth Portal & Centralized Root BackHandler
  *
- * Keeps `./mobile/src/state/sheetStore.ts` 100% untouched while mounting every
- * Phase 5 & Phase 6 bottom sheet directly inside `<GestureHandlerRootView>`
- * at Layer 9998 AND every full-screen context overlay (Settings & Vault,
- * Smart Text Import, Workout Detail / Edit Session, Onboarding Setup Studio)
- * cleanly above the 3-tab dock with ZERO React Native `<Modal>`.
- *
- * Enforces strict LIFO Android BackHandler hierarchy:
- * 1. If a root-portal bottom sheet (`activeSheet`) is open -> close top sheet first.
- * 2. Else if `useSheetStore` has an open sheet -> let `PhysicsSheetPortal` close it.
- * 3. Else if a fullscreen context overlay (`activeOverlay`) is open -> close it
- *    (except forced first-boot Onboarding, which stays guarded).
- * 4. Else if `ActiveWorkoutScreen` is expanded -> minimize cleanly to Mini-Bar.
+ * Guarantees:
+ * - Single centralized Android `BackHandler` across the entire app (zero competing sheet handlers)
+ *   enforcing exact 8-tier priority:
+ *   1. Keyboard visible -> Keyboard.dismiss()
+ *   2. PocketGuardOverlay locked -> CONSUME + tactile feedback (NEVER unlocks on Back!)
+ *   3. Active root-portal sheet (Phase5OverlayHost or sheetStore) -> pop horizontal sub-view -> dismiss
+ *   4. Active Layer-20 sub-step handler (Onboarding step N->N-1 / WorkoutDetail dirty guard / SmartImport preview->input)
+ *   5. Active Layer-20 overlay -> close cleanly (first-boot Onboarding stays guarded)
+ *   6. Expanded ActiveWorkoutScreen -> minimizeWorkout()
+ *   7. Non-Train tab (Programs / History) -> return to Train tab
+ *   8. Train root -> return false (OS exits cleanly)
+ * - Strict mutual exclusion with `useSheetStore` so two scrims NEVER stack and `sheetProgress`
+ *   only returns to 0 when BOTH portals are closed.
+ * - Layer 2 horizontal in-sheet sub-flows (`pushPhase5Sheet` / `popPhase5Sheet`) slide cleanly
+ *   inside the SAME sheet frame with a top-left back chevron and zero nested scrims.
+ * - Explicit `fullFill` positioning (ZERO `StyleSheet.absoluteFill*`).
  */
 
 import React, {
@@ -21,6 +25,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -35,7 +40,7 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import { X } from 'lucide-react-native';
+import { ChevronLeft, X } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
@@ -49,14 +54,24 @@ import { scheduleOnRN } from 'react-native-worklets';
 import type { ImportMode } from '../domain/textImport';
 import type { ProgramDay, TrainingProgram, WorkoutRecord } from '../domain/types';
 import type { AnatomyRegionId } from '../graphics/anatomy/anatomyVectors';
-import { projectVelocity, rubberBand, useMotionField } from '../motion/engine';
+import { projectVelocity, rubberBand } from '../motion/math';
+import { useMotionDepth } from '../motion/MotionDepthProvider';
 import { MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import type { PosterExportTarget } from '../screens/shared/phase6Helpers';
-import { useActiveSessionStore } from '../state/activeSessionStore';
-import { useSheetStore } from '../state/sheetStore';
-import { NATIVE_FONT_FAMILY, RADII, useTheme } from '../theme';
+import {
+  registerOverlayResetHandler,
+  useActiveSessionStore,
+} from '../state/activeSessionStore';
+import { usePreferencesStore } from '../state/preferencesStore';
+import { registerExternalSheetCloser, useSheetStore } from '../state/sheetStore';
+import { NATIVE_FONT_FAMILY, RADII, SPACING, useTheme } from '../theme';
+
+// Shared synchronous flag so PhysicsSheetPortal never races sheetProgress during handoff
+let phase5SheetOpenFlag = false;
+export function isPhase5SheetCurrentlyOpen(): boolean {
+  return phase5SheetOpenFlag;
+}
 
 export type Phase5SheetEntry =
   | { readonly id: 'pre_workout_preview'; readonly day: ProgramDay }
@@ -90,7 +105,10 @@ export type Phase5SheetEntry =
   | { readonly id: 'poster_studio'; readonly target: PosterExportTarget }
   | { readonly id: 'weight_trend' }
   | { readonly id: 'strength_records' }
-  | { readonly id: 'change_split' }
+  | {
+      readonly id: 'change_split';
+      readonly onApplied?: (prevProgram: TrainingProgram, nextLabel: string) => void;
+    }
   | { readonly id: 'add_program_exercise'; readonly dayId: string }
   | { readonly id: 'lift_dossier'; readonly exerciseId: string };
 
@@ -106,14 +124,21 @@ export type Phase6FullscreenOverlay =
 
 export interface Phase5OverlayContextValue {
   readonly activeSheet: Phase5SheetEntry | null;
+  readonly sheetStackDepth: number;
   readonly activeOverlay: Phase6FullscreenOverlay | null;
   readonly isWorkoutExpanded: boolean;
+  readonly isPocketGuardLocked: boolean;
   readonly openPhase5Sheet: (entry: Phase5SheetEntry) => void;
+  readonly pushPhase5Sheet: (entry: Phase5SheetEntry) => void;
+  readonly popPhase5Sheet: () => void;
   readonly closePhase5Sheet: () => void;
   readonly openFullscreenOverlay: (overlay: Phase6FullscreenOverlay) => void;
   readonly closeFullscreenOverlay: () => void;
   readonly expandWorkout: () => void;
   readonly minimizeWorkout: () => void;
+  readonly setPocketGuardLocked: (locked: boolean) => void;
+  readonly registerOverlayBackHandler: (handler: (() => boolean) | null) => void;
+  readonly registerTabBackHandler: (handler: (() => boolean) | null) => void;
 }
 
 const Phase5OverlayContext = createContext<Phase5OverlayContextValue | null>(null);
@@ -134,14 +159,88 @@ export function Phase5OverlayProvider({
   children,
 }: Phase5OverlayProviderProps): React.ReactElement {
   const [activeSheet, setActiveSheet] = useState<Phase5SheetEntry | null>(null);
+  const [sheetStack, setSheetStack] = useState<readonly Phase5SheetEntry[]>([]);
   const [activeOverlay, setActiveOverlay] = useState<Phase6FullscreenOverlay | null>(null);
   const [isWorkoutExpanded, setIsWorkoutExpanded] = useState<boolean>(false);
+  const [isPocketGuardLocked, setIsPocketGuardLocked] = useState<boolean>(false);
+
+  const keyboardVisibleRef = useRef<boolean>(false);
+  const overlayBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const tabBackHandlerRef = useRef<(() => boolean) | null>(null);
+
+  const activeSheetRef = useRef<Phase5SheetEntry | null>(null);
+  const sheetStackRef = useRef<readonly Phase5SheetEntry[]>([]);
+  const activeOverlayRef = useRef<Phase6FullscreenOverlay | null>(null);
+  const isWorkoutExpandedRef = useRef<boolean>(false);
+  const isPocketGuardLockedRef = useRef<boolean>(false);
+
+  activeSheetRef.current = activeSheet;
+  sheetStackRef.current = sheetStack;
+  activeOverlayRef.current = activeOverlay;
+  isWorkoutExpandedRef.current = isWorkoutExpanded;
+  isPocketGuardLockedRef.current = isPocketGuardLocked;
+  phase5SheetOpenFlag = activeSheet !== null;
+
+  useEffect(() => {
+    const showSub = Keyboard.addListener('keyboardDidShow', () => {
+      keyboardVisibleRef.current = true;
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      keyboardVisibleRef.current = false;
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  const clearPhase5SheetsSilently = useCallback(() => {
+    phase5SheetOpenFlag = false;
+    setSheetStack([]);
+    setActiveSheet(null);
+  }, []);
+
+  // Mutual exclusion: if sheetStore opens a sheet, close Phase5OverlayHost synchronously
+  useEffect(() => {
+    return registerExternalSheetCloser(clearPhase5SheetsSilently);
+  }, [clearPhase5SheetsSilently]);
 
   const openPhase5Sheet = useCallback((entry: Phase5SheetEntry) => {
+    useSheetStore.getState().closeAllSheets();
+    phase5SheetOpenFlag = true;
+    setSheetStack([]);
     setActiveSheet(entry);
+    tactile.glide(true);
+  }, []);
+
+  const pushPhase5Sheet = useCallback((entry: Phase5SheetEntry) => {
+    useSheetStore.getState().closeAllSheets();
+    phase5SheetOpenFlag = true;
+    const prev = activeSheetRef.current;
+    if (prev) {
+      setSheetStack((curr) => [...curr, prev]);
+    }
+    setActiveSheet(entry);
+    tactile.glide(true);
+  }, []);
+
+  const popPhase5Sheet = useCallback(() => {
+    const stack = sheetStackRef.current;
+    if (stack.length === 0) {
+      phase5SheetOpenFlag = false;
+      setActiveSheet(null);
+      tactile.glide(false);
+      return;
+    }
+    const previous = stack[stack.length - 1]!;
+    setSheetStack(stack.slice(0, -1));
+    setActiveSheet(previous);
+    tactile.glide(false);
   }, []);
 
   const closePhase5Sheet = useCallback(() => {
+    phase5SheetOpenFlag = false;
+    setSheetStack([]);
     setActiveSheet(null);
   }, []);
 
@@ -159,7 +258,16 @@ export function Phase5OverlayProvider({
   }, []);
 
   const minimizeWorkout = useCallback(() => {
+    setIsPocketGuardLocked(false);
     setIsWorkoutExpanded(false);
+  }, []);
+
+  const registerOverlayBackHandler = useCallback((handler: (() => boolean) | null) => {
+    overlayBackHandlerRef.current = handler;
+  }, []);
+
+  const registerTabBackHandler = useCallback((handler: (() => boolean) | null) => {
+    tabBackHandlerRef.current = handler;
   }, []);
 
   // Automatically collapse workout view when neither active session nor completed summary exists
@@ -168,69 +276,139 @@ export function Phase5OverlayProvider({
   );
   useEffect(() => {
     if (!hasSessionOrSummary && isWorkoutExpanded) {
+      setIsPocketGuardLocked(false);
       setIsWorkoutExpanded(false);
     }
   }, [hasSessionOrSummary, isWorkoutExpanded]);
 
-  // Strict LIFO Android BackHandler Hierarchy:
-  // 1) Close Phase 5/6 root-portal bottom sheet if open
-  // 2) Let PhysicsSheetPortal handle `useSheetStore` sheets if open
-  // 3) Close fullscreen context overlay (Settings / Import / Workout Detail) if open
-  // 4) Minimize expanded ActiveWorkoutScreen cleanly instead of exiting app
+  useEffect(() => {
+    return registerOverlayResetHandler(() => {
+      phase5SheetOpenFlag = false;
+      useSheetStore.getState().closeAllSheets();
+      setSheetStack([]);
+      setActiveSheet(null);
+      setActiveOverlay(null);
+      setIsPocketGuardLocked(false);
+      setIsWorkoutExpanded(false);
+    });
+  }, []);
+
+  // SINGLE Centralized Root Android BackHandler (Exact 8-Tier Priority)
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (activeSheet !== null) {
-        haptics.light();
-        setActiveSheet(null);
+      // 1. Keyboard visible -> dismiss keyboard first
+      if (keyboardVisibleRef.current) {
+        Keyboard.dismiss();
         return true;
       }
-      if (useSheetStore.getState().activeSheet !== null) {
-        return false;
+
+      // 2. PocketGuardOverlay locked -> CONSUME & haptic (NEVER unlock Pocket Guard on Back!)
+      if (isPocketGuardLockedRef.current && isWorkoutExpandedRef.current) {
+        tactile.scrubDetent(0.9, 0);
+        return true;
       }
-      if (activeOverlay !== null) {
-        if (activeOverlay.id === 'onboarding' && !activeOverlay.allowDismiss) {
+
+      // 3. Active root-portal sheet (Phase5OverlayHost OR sheetStore) -> pop sub-view -> dismiss
+      if (activeSheetRef.current !== null) {
+        if (sheetStackRef.current.length > 0) {
+          popPhase5Sheet();
+        } else {
+          tactile.glide(false);
+          closePhase5Sheet();
+        }
+        return true;
+      }
+      const sheetState = useSheetStore.getState();
+      if (sheetState.activeSheet !== null) {
+        tactile.glide(false);
+        if (sheetState.stack.length > 0) {
+          sheetState.goBackSheet();
+        } else {
+          sheetState.closeSheet();
+        }
+        return true;
+      }
+
+      // 4. Active Layer-20 sub-step handler (Onboarding step N->N-1, WorkoutDetail dirty guard, SmartImport preview->input, Settings name flush)
+      if (overlayBackHandlerRef.current && overlayBackHandlerRef.current()) {
+        return true;
+      }
+
+      // 5. Active Layer-20 overlay (or forced first-boot Onboarding)
+      const currentOverlay = activeOverlayRef.current;
+      if (currentOverlay !== null) {
+        if (currentOverlay.id === 'onboarding' && !currentOverlay.allowDismiss) {
           return true;
         }
-        haptics.light();
+        tactile.glide(false);
         setActiveOverlay(null);
         return true;
       }
-      if (isWorkoutExpanded) {
+
+      // Guard first-boot Onboarding even when activeOverlay is null
+      const sessionStatus = useActiveSessionStore.getState().status;
+      const onboarded = usePreferencesStore.getState().onboardingCompleted;
+      if (sessionStatus === 'ready' && !onboarded) {
+        return true;
+      }
+
+      // 6. Expanded ActiveWorkoutScreen -> minimize cleanly
+      if (isWorkoutExpandedRef.current) {
         const store = useActiveSessionStore.getState();
         if (store.lastCompletedSummary && !store.activeSession) {
           store.clearCompletedSummary();
         }
-        haptics.light();
+        tactile.glide(false);
         setIsWorkoutExpanded(false);
         return true;
       }
+
+      // 7. Non-Train tab (Programs / History) -> return to Train tab
+      if (tabBackHandlerRef.current && tabBackHandlerRef.current()) {
+        return true;
+      }
+
+      // 8. Train root -> allow OS exit cleanly
       return false;
     });
     return () => sub.remove();
-  }, [activeSheet, activeOverlay, isWorkoutExpanded]);
+  }, [closePhase5Sheet, popPhase5Sheet]);
 
   const value = useMemo<Phase5OverlayContextValue>(
     () => ({
       activeSheet,
+      sheetStackDepth: sheetStack.length,
       activeOverlay,
       isWorkoutExpanded,
+      isPocketGuardLocked,
       openPhase5Sheet,
+      pushPhase5Sheet,
+      popPhase5Sheet,
       closePhase5Sheet,
       openFullscreenOverlay,
       closeFullscreenOverlay,
       expandWorkout,
       minimizeWorkout,
+      setPocketGuardLocked: setIsPocketGuardLocked,
+      registerOverlayBackHandler,
+      registerTabBackHandler,
     }),
     [
       activeSheet,
+      sheetStack.length,
       activeOverlay,
-      closeFullscreenOverlay,
-      closePhase5Sheet,
-      expandWorkout,
       isWorkoutExpanded,
-      minimizeWorkout,
-      openFullscreenOverlay,
+      isPocketGuardLocked,
       openPhase5Sheet,
+      pushPhase5Sheet,
+      popPhase5Sheet,
+      closePhase5Sheet,
+      openFullscreenOverlay,
+      closeFullscreenOverlay,
+      expandWorkout,
+      minimizeWorkout,
+      registerOverlayBackHandler,
+      registerTabBackHandler,
     ]
   );
 
@@ -258,8 +436,9 @@ export function Phase5OverlayHost({
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { palette } = useTheme();
-  const motionField = useMotionField();
-  const { activeSheet, closePhase5Sheet } = usePhase5Overlay();
+  const motionDepth = useMotionDepth();
+  const { activeSheet, sheetStackDepth, popPhase5Sheet, closePhase5Sheet } =
+    usePhase5Overlay();
 
   const [renderedSheet, setRenderedSheet] = useState<Phase5SheetEntry | null>(activeSheet);
   const [isVisible, setIsVisible] = useState<boolean>(activeSheet !== null);
@@ -267,22 +446,42 @@ export function Phase5OverlayHost({
 
   const sheetHeightSV = useSharedValue(Math.round(windowHeight * 0.72));
   const translateYSV = useSharedValue(windowHeight);
+  const keyboardLiftSV = useSharedValue(0);
   const backdropSV = useSharedValue(0);
+  const subSlideXSV = useSharedValue(0);
+  const prevSheetIdRef = useRef<string | null>(null);
+  const prevDepthRef = useRef<number>(0);
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
     const showSub = Keyboard.addListener(showEvent, (e) => {
-      setKeyboardHeight(e.endCoordinates?.height ?? 0);
+      const h = e.endCoordinates?.height ?? 0;
+      setKeyboardHeight(h);
+      const lift = h > 0 ? Math.max(0, h - insets.bottom) : 0;
+      keyboardLiftSV.value = withTiming(lift, { duration: 220 });
     });
     const hideSub = Keyboard.addListener(hideEvent, () => {
       setKeyboardHeight(0);
+      keyboardLiftSV.value = withTiming(0, { duration: 220 });
     });
     return () => {
       showSub.remove();
       hideSub.remove();
     };
-  }, []);
+  }, [insets.bottom, keyboardLiftSV]);
+
+  // Subtle horizontal slide when pushing/popping Layer 2 sub-sheets inside the same container
+  useEffect(() => {
+    const nextId = activeSheet?.id ?? null;
+    if (nextId && prevSheetIdRef.current && nextId !== prevSheetIdRef.current) {
+      const direction = sheetStackDepth >= prevDepthRef.current ? 1 : -1;
+      subSlideXSV.value = direction * 28;
+      subSlideXSV.value = withSpring(0, SPRING_PRESETS.settle);
+    }
+    prevSheetIdRef.current = nextId;
+    prevDepthRef.current = sheetStackDepth;
+  }, [activeSheet?.id, sheetStackDepth, subSlideXSV]);
 
   const handleCloseComplete = useCallback(() => {
     setIsVisible(false);
@@ -290,11 +489,15 @@ export function Phase5OverlayHost({
   }, []);
 
   const dismissNow = useCallback(() => {
+    if (!activeSheet) return;
     Keyboard.dismiss();
-    haptics.light();
-    void audio.playCue('tick');
+    tactile.glide(false);
     closePhase5Sheet();
-  }, [closePhase5Sheet]);
+  }, [activeSheet, closePhase5Sheet]);
+
+  const dismissKeyboardFromWorklet = useCallback(() => {
+    Keyboard.dismiss();
+  }, []);
 
   useEffect(() => {
     if (activeSheet) {
@@ -302,7 +505,7 @@ export function Phase5OverlayHost({
       setIsVisible(true);
       translateYSV.value = withSpring(0, SPRING_PRESETS.settle);
       backdropSV.value = withTiming(1, { duration: 210 });
-      motionField.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
+      motionDepth.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
     } else if (isVisible) {
       Keyboard.dismiss();
       translateYSV.value = withSpring(
@@ -316,14 +519,17 @@ export function Phase5OverlayHost({
         }
       );
       backdropSV.value = withTiming(0, { duration: 170 });
-      motionField.sheetProgress.value = withSpring(0, SPRING_PRESETS.settle);
+      // Only reset shared Layer 0 recession when BOTH portals are closed
+      if (!useSheetStore.getState().activeSheet) {
+        motionDepth.sheetProgress.value = withSpring(0, SPRING_PRESETS.settle);
+      }
     }
   }, [
     activeSheet,
     backdropSV,
     handleCloseComplete,
     isVisible,
-    motionField,
+    motionDepth.sheetProgress,
     sheetHeightSV,
     translateYSV,
     windowHeight,
@@ -342,6 +548,10 @@ export function Phase5OverlayHost({
       Gesture.Pan()
         .activeOffsetY([8, 999])
         .failOffsetX([-20, 20])
+        .onStart(() => {
+          'worklet';
+          scheduleOnRN(dismissKeyboardFromWorklet);
+        })
         .onUpdate((event) => {
           'worklet';
           const dy = event.translationY;
@@ -352,7 +562,7 @@ export function Phase5OverlayHost({
             const h = Math.max(220, sheetHeightSV.value);
             const prog = Math.max(0, Math.min(1, 1 - dy / h));
             backdropSV.value = prog;
-            motionField.sheetProgress.value = prog;
+            motionDepth.sheetProgress.value = prog;
           }
         })
         .onEnd((event) => {
@@ -375,10 +585,17 @@ export function Phase5OverlayHost({
           } else {
             translateYSV.value = withSpring(0, SPRING_PRESETS.settle);
             backdropSV.value = withTiming(1, { duration: 160 });
-            motionField.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
+            motionDepth.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
           }
         }),
-    [backdropSV, dismissNow, motionField, sheetHeightSV, translateYSV]
+    [
+      backdropSV,
+      dismissKeyboardFromWorklet,
+      dismissNow,
+      motionDepth.sheetProgress,
+      sheetHeightSV,
+      translateYSV,
+    ]
   );
 
   const backdropStyle = useAnimatedStyle(() => ({
@@ -386,7 +603,11 @@ export function Phase5OverlayHost({
   }));
 
   const sheetAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateYSV.value }],
+    transform: [{ translateY: translateYSV.value - keyboardLiftSV.value }],
+  }));
+
+  const subSlideStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: subSlideXSV.value }],
   }));
 
   const specularStyle = useAnimatedStyle(() => ({
@@ -407,30 +628,31 @@ export function Phase5OverlayHost({
     : undefined;
 
   return (
-    <View style={styles.portalOverlay} pointerEvents="box-none">
-      {/* Backdrop Scrim */}
+    <View
+      style={styles.portalOverlay}
+      pointerEvents={activeSheet ? 'auto' : 'none'}
+      accessibilityViewIsModal={Boolean(activeSheet)}
+    >
+      {/* Single Clean Backdrop Scrim */}
       <Animated.View
         style={[
-          styles.backdrop,
+          styles.fullFill,
           { backgroundColor: palette.scrim },
           backdropStyle,
         ]}
       >
         <Pressable
           style={styles.flexOne}
+          disabled={!activeSheet}
           onPress={dismissNow}
           accessibilityRole="button"
           accessibilityLabel="Close sheet"
         />
       </Animated.View>
 
-      {/* Bottom Sheet Panel — Split-Node: Outer Animated translateY, Inner L2 Surface */}
+      {/* Layer 1 Machined Sheet Panel — Split-Node: Outer Animated translateY, Inner L2 Surface */}
       <Animated.View
-        style={[
-          styles.sheetPositioner,
-          { bottom: keyboardHeight > 0 ? Math.max(0, keyboardHeight - insets.bottom) : 0 },
-          sheetAnimatedStyle,
-        ]}
+        style={[styles.sheetPositioner, sheetAnimatedStyle]}
         pointerEvents="box-none"
       >
         <View
@@ -456,11 +678,11 @@ export function Phase5OverlayHost({
             colors={palette.elevatedGradient}
             start={{ x: 0.5, y: 0 }}
             end={{ x: 0.5, y: 1 }}
-            style={StyleSheet.absoluteFill}
+            style={styles.fullFill}
             pointerEvents="none"
           />
 
-          {/* 1dp Top Inner Specular Lip */}
+          {/* 1px Top Specular Hairline */}
           <Animated.View
             pointerEvents="none"
             style={[
@@ -482,30 +704,52 @@ export function Phase5OverlayHost({
               <View
                 style={[styles.headerRow, { borderBottomColor: palette.hairline }]}
               >
-                <View style={styles.titleBlock}>
-                  <Text
-                    style={[styles.title, { color: palette.textPrimary }]}
-                    numberOfLines={1}
-                  >
-                    {descriptor.title}
-                  </Text>
-                  {descriptor.subtitle ? (
-                    <Text
-                      style={[styles.subtitle, { color: palette.textMuted }]}
-                      numberOfLines={1}
+                <View style={styles.titleLeft}>
+                  {sheetStackDepth > 0 ? (
+                    <Pressable
+                      onPress={popPhase5Sheet}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel="Back"
+                      style={[
+                        styles.circleBtn,
+                        {
+                          backgroundColor: palette.well,
+                          borderColor: palette.border,
+                        },
+                      ]}
                     >
-                      {descriptor.subtitle}
-                    </Text>
+                      <ChevronLeft size={18} strokeWidth={2.1} color={palette.textPrimary} />
+                    </Pressable>
                   ) : null}
+
+                  <View style={styles.titleBlock}>
+                    <Text
+                      style={[styles.title, { color: palette.textPrimary }]}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={1.35}
+                    >
+                      {descriptor.title}
+                    </Text>
+                    {descriptor.subtitle ? (
+                      <Text
+                        style={[styles.subtitle, { color: palette.textMuted }]}
+                        numberOfLines={1}
+                        maxFontSizeMultiplier={1.35}
+                      >
+                        {descriptor.subtitle}
+                      </Text>
+                    ) : null}
+                  </View>
                 </View>
 
                 <Pressable
                   onPress={dismissNow}
-                  hitSlop={10}
+                  hitSlop={6}
                   accessibilityRole="button"
                   accessibilityLabel="Close"
                   style={[
-                    styles.headerIconBtn,
+                    styles.circleBtn,
                     {
                       backgroundColor: palette.well,
                       borderColor: palette.border,
@@ -518,10 +762,15 @@ export function Phase5OverlayHost({
             </View>
           </GestureDetector>
 
-          {/* Sheet Body */}
-          <View style={descriptor.fillHeight ? styles.bodyFill : styles.bodyAuto}>
+          {/* Sheet Body (Layer 2 horizontal transition for stacked sub-flows) */}
+          <Animated.View
+            style={[
+              descriptor.fillHeight ? styles.bodyFill : styles.bodyAuto,
+              subSlideStyle,
+            ]}
+          >
             {descriptor.content}
-          </View>
+          </Animated.View>
         </View>
       </Animated.View>
     </View>
@@ -532,6 +781,13 @@ const styles = StyleSheet.create({
   flexOne: {
     flex: 1,
   },
+  fullFill: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
   portalOverlay: {
     position: 'absolute',
     top: 0,
@@ -540,13 +796,6 @@ const styles = StyleSheet.create({
     bottom: 0,
     zIndex: 9998,
     elevation: 9998,
-  },
-  backdrop: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
   },
   sheetPositioner: {
     position: 'absolute',
@@ -562,7 +811,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     shadowOffset: { width: 0, height: -8 },
     shadowRadius: 20,
-    elevation: 20,
+    elevation: 0,
   },
   topLip: {
     position: 'absolute',
@@ -581,7 +830,7 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
   },
   grabHandle: {
-    width: 38,
+    width: 36,
     height: 4,
     borderRadius: 2,
   },
@@ -589,9 +838,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingBottom: 12,
     borderBottomWidth: 1,
+    gap: 10,
+  },
+  titleLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
   },
   titleBlock: {
@@ -608,16 +864,16 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.sansRegular,
     fontSize: 12.5,
   },
-  headerIconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 11,
+  circleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   bodyAuto: {
-    paddingHorizontal: 18,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingTop: 14,
   },
   bodyFill: {

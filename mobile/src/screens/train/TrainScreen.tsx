@@ -1,18 +1,18 @@
 /**
- * HAKI Train Screen — Serene Home (Native Phase 5)
+ * HAKI Train Screen — Serene Home (Phase 7 Round 3)
  *
- * Strict Serene Home Laws:
+ * Architectural Blueprint:
  * - Clean Top Bar (`paddingHorizontal: 20`): Left `HAKI` wordmark + quiet `Week N`;
  *   Right canonical single-source bodyweight pill (`72.0 kg` -> opens `weight_log`) +
- *   `36×36` circular machined Avatar badge (photo or 2-letter monogram -> opens Quick Profile).
- * - ZERO theme toggle icon, ZERO `Quick Fresh`, ZERO `Today's Energy`, ZERO import banners.
- * - Hero Today's Session Card (`MachinedCard` interactive, `allowTilt`): `Fraunces` title,
- *   honest readiness badge (`Rested` / `Ready` / `Recovering`), `·`-delimited exercise preview,
- *   single Tier-1 CTA (`Preview & Start` OR single-line `▶ Resume Workout` + `00:00 · 0/10`),
- *   plus one quiet `+ Empty Workout` row below.
- * - Body Recovery Card: upgraded luminance-preserving `SculptedAnatomyStage` in `WidgetErrorBoundary`
- *   with tap-to-inspect `MuscleDetailSheet`.
- * - Weekly Progress Card: recessed `M T W T F S S` weekday dot tray + honest active-week wording.
+ *   `36×36` circular machined Avatar badge (44dp+ touch target via hitSlop -> Settings & Backup).
+ * - Two Volumetric `<DepthCard>` surfaces ONLY:
+ *   1. Hero Today's Session `<DepthCard depthMultiplier={1.0} tiltEnabled>` (with quiet `+ Empty Workout` row).
+ *   2. Weekly Cadence `<DepthCard depthMultiplier={0.65} tiltEnabled>` (7-day weekday tray + active-week copy).
+ * - `20dp` below the two cards: Signature 3-State Skia `SculptedAnatomyStage` floated cleanly
+ *   with `hideInspectorBar={true}` (ZERO floating popover/callout overlays — tapping any muscle
+ *   opens `MuscleDetailSheet` directly; invisible per-muscle VoiceOver/TalkBack buttons included).
+ * - Driven by `useForegroundClock()` so today's date, schedule, and recovery decay refresh
+ *   automatically on app resume and local midnight rollover (UX-033).
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
@@ -39,7 +39,7 @@ import {
 import type { AnatomyRegionId } from '../../graphics/anatomy/anatomyVectors';
 import { SculptedAnatomyStage } from '../../instruments';
 import {
-  MachinedCard,
+  DepthCard,
   RecessedWell,
   SafeScreen,
   TactileButton,
@@ -47,9 +47,10 @@ import {
   WidgetErrorBoundary,
 } from '../../kit';
 import { useScrollStringHandler } from '../../motion';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
+import { useForegroundClock } from '../../state/useForegroundClock';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useSheetStore } from '../../state/sheetStore';
 import { NATIVE_FONT_FAMILY, SPACING, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -118,10 +119,11 @@ function LiveResumeTelemetry(): React.ReactElement | null {
  * ─────────────────────────────────────────────────────────────────────────── */
 
 export function TrainScreen(): React.ReactElement {
-  const { palette, isDark } = useTheme();
+  const { palette } = useTheme();
   const scrollHandler = useScrollStringHandler();
   // Train NEVER renders a floating Active-Session Mini-Bar (resume lives inside Hero card)
   const bottomPad = useBottomDockClearance(false);
+  const { nowMs, todayKey } = useForegroundClock();
 
   const profile = useActiveSessionStore((s) => s.profile);
   const activeSession = useActiveSessionStore((s) => s.activeSession);
@@ -138,8 +140,6 @@ export function TrainScreen(): React.ReactElement {
 
   const [selectedMuscle, setSelectedMuscle] = useState<AnatomyRegionId | null>(null);
 
-  const nowMs = Date.now();
-  const todayKey = getLocalDateKey(nowMs);
   const program = profile?.program ?? null;
   const workouts = useMemo(() => profile?.workouts ?? [], [profile?.workouts]);
   const customExercises = useMemo(
@@ -172,10 +172,10 @@ export function TrainScreen(): React.ReactElement {
   );
   const isScheduledRestDay = Boolean(program && !scheduledToday);
 
-  // 14-region recovery + Systemic Readiness
+  // 14-region recovery + Systemic Readiness (re-evaluated on resume / midnight)
   const recoveryMap = useMemo(
     () => computeAnatomy14Recovery({ workouts, nowMs, customExercises }),
-    [workouts, customExercises, todayKey]
+    [workouts, customExercises, nowMs]
   );
   const systemicReadiness = useMemo(
     () =>
@@ -185,7 +185,7 @@ export function TrainScreen(): React.ReactElement {
         volumeLandmarkPreset,
         customExercises
       ),
-    [workouts, volumeLandmarkPreset, customExercises, todayKey]
+    [workouts, volumeLandmarkPreset, customExercises, nowMs]
   );
   const readinessBadge = useMemo(
     () => resolveReadinessBadge(systemicReadiness.percentage),
@@ -196,12 +196,8 @@ export function TrainScreen(): React.ReactElement {
     readinessBadge.tier === 'rested'
       ? palette.accentBright
       : readinessBadge.tier === 'ready'
-        ? isDark
-          ? '#D48754'
-          : '#B86A35'
-        : isDark
-          ? '#DE505B'
-          : '#C43E49';
+        ? palette.warning
+        : palette.danger;
 
   // Exercise preview line for Hero Card
   const heroExerciseNames = useMemo(() => {
@@ -247,6 +243,7 @@ export function TrainScreen(): React.ReactElement {
     }
     return keys;
   }, [todayKey]);
+
   const completedDateKeySet = useMemo(() => {
     const set = new Set<string>();
     for (const w of workouts) {
@@ -295,6 +292,7 @@ export function TrainScreen(): React.ReactElement {
 
   // Handlers
   const handleHeroPrimaryPress = () => {
+    tactile.glide(true);
     if (activeSession) {
       expandWorkout();
       return;
@@ -312,7 +310,7 @@ export function TrainScreen(): React.ReactElement {
   };
 
   const handleEmptyWorkoutPress = () => {
-    haptics.light();
+    tactile.scrubDetent(0.5, 1);
     if (activeSession) {
       openPhase5Sheet({
         id: 'overwrite_active_confirm',
@@ -332,9 +330,13 @@ export function TrainScreen(): React.ReactElement {
 
   const handleSelectMuscle = (regionId: AnatomyRegionId | null) => {
     setSelectedMuscle(regionId);
+    if (regionId) {
+      openPhase5Sheet({ id: 'muscle_detail', regionId });
+    }
   };
 
   const handleInspectMuscle = (regionId: AnatomyRegionId) => {
+    setSelectedMuscle(regionId);
     openPhase5Sheet({ id: 'muscle_detail', regionId });
   };
 
@@ -362,7 +364,7 @@ export function TrainScreen(): React.ReactElement {
             {/* Canonical Single-Source Bodyweight Pill */}
             <Pressable
               onPress={() => {
-                haptics.light();
+                tactile.glide(true);
                 openSheet('weight_log', {});
               }}
               hitSlop={6}
@@ -389,10 +391,10 @@ export function TrainScreen(): React.ReactElement {
               </Text>
             </Pressable>
 
-            {/* 36×36 Circular Machined Avatar Badge */}
+            {/* 36×36 Circular Machined Avatar Badge (>= 44×44 with hitSlop) */}
             <Pressable
               onPress={() => {
-                haptics.light();
+                tactile.glide(true);
                 openFullscreenOverlay({ id: 'settings_vault' });
               }}
               hitSlop={6}
@@ -417,20 +419,23 @@ export function TrainScreen(): React.ReactElement {
           </View>
         </View>
 
-        {/* Hero Today's Session Card */}
+        {/* Card 1 — Hero Today's Session DepthCard */}
         <View style={styles.heroBlock}>
-          <MachinedCard
-            variant="interactive"
-            elevation="L1"
-            allowTilt
-            padding={20}
+          <Pressable
             onPress={handleHeroPrimaryPress}
+            accessibilityRole="button"
             accessibilityLabel={
               activeSession
                 ? `Resume active workout ${heroTitle}`
                 : `Preview and start ${heroTitle}`
             }
           >
+            <DepthCard
+              depthMultiplier={1.0}
+              tiltEnabled
+              radius={22}
+              padding={20}
+            >
             <View style={styles.heroInner}>
               {/* Eyebrow + Honest Readiness / Live Telemetry */}
               <View style={styles.heroMetaRow}>
@@ -500,7 +505,8 @@ export function TrainScreen(): React.ReactElement {
                 />
               </View>
             </View>
-          </MachinedCard>
+          </DepthCard>
+          </Pressable>
 
           {/* Quiet + Empty Workout Row */}
           <Pressable
@@ -520,35 +526,12 @@ export function TrainScreen(): React.ReactElement {
           </Pressable>
         </View>
 
-        {/* Body Recovery Card (Upgraded Luminance-Preserving Studio Anatomy) */}
-        <MachinedCard variant="static" elevation="L1" padding={18}>
+        {/* Card 2 — Weekly Cadence DepthCard */}
+        <DepthCard depthMultiplier={0.65} tiltEnabled radius={20} padding={16}>
           <View style={styles.cardSection}>
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
-                Body Recovery
-              </Text>
-              <Text style={[styles.sectionMeta, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}>
-                {readinessBadge.pct}% · {readinessBadge.label}
-              </Text>
-            </View>
-
-            <WidgetErrorBoundary title="Recovery Figure Paused">
-              <SculptedAnatomyStage
-                recoveryMap={recoveryMap}
-                selectedMuscle={selectedMuscle}
-                onSelectMuscle={handleSelectMuscle}
-                onInspectMuscle={handleInspectMuscle}
-              />
-            </WidgetErrorBoundary>
-          </View>
-        </MachinedCard>
-
-        {/* Weekly Progress Card */}
-        <MachinedCard variant="static" elevation="L1" padding={18}>
-          <View style={styles.cardSection}>
-            <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
-                Weekly Progress
+                Weekly Cadence
               </Text>
               <Text style={[styles.sectionMeta, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}>
                 {completedThisWeek}/{targetDaysPerWeek}
@@ -565,7 +548,20 @@ export function TrainScreen(): React.ReactElement {
                   const slot = program?.weekSchedule?.[String(wd.day)];
                   const isScheduled = Boolean(slot && !slot.rest && slot.dayId);
                   return (
-                    <View key={wd.day} style={styles.dayCell}>
+                    <View
+                      key={wd.day}
+                      style={styles.dayCell}
+                      accessible
+                      accessibilityLabel={`${wd.label}: ${
+                        isDone
+                          ? 'completed'
+                          : isToday
+                            ? 'today'
+                            : isScheduled
+                              ? 'scheduled'
+                              : 'rest'
+                      }`}
+                    >
                       <Text
                         style={[
                           styles.dayLetter,
@@ -617,7 +613,29 @@ export function TrainScreen(): React.ReactElement {
               </Text>
             </View>
           </View>
-        </MachinedCard>
+        </DepthCard>
+
+        {/* 20dp Below the Two Cards: Signature 3-State Skia SculptedAnatomyStage (Zero Callout Overlays) */}
+        <View style={styles.anatomySection}>
+          <View style={styles.sectionHeader}>
+            <Text style={[styles.sectionTitle, { color: palette.textPrimary }]}>
+              Body Recovery
+            </Text>
+            <Text style={[styles.sectionMeta, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}>
+              {readinessBadge.pct}% · {readinessBadge.label}
+            </Text>
+          </View>
+
+          <WidgetErrorBoundary title="Recovery Figure Paused">
+            <SculptedAnatomyStage
+              recoveryMap={recoveryMap}
+              selectedMuscle={selectedMuscle}
+              hideInspectorBar
+              onSelectMuscle={handleSelectMuscle}
+              onInspectMuscle={handleInspectMuscle}
+            />
+          </WidgetErrorBoundary>
+        </View>
       </Animated.ScrollView>
     </SafeScreen>
   );
@@ -778,6 +796,10 @@ const styles = StyleSheet.create({
   },
   cardSection: {
     gap: 12,
+  },
+  anatomySection: {
+    marginTop: 4,
+    gap: 10,
   },
   sectionHeader: {
     flexDirection: 'row',

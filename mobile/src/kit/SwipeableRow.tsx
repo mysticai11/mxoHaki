@@ -15,6 +15,7 @@ import {
   StyleSheet,
   Text,
   View,
+  type AccessibilityActionEvent,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -29,8 +30,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { rubberBand } from '../motion/engine';
 import { MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, RADII, useTheme } from '../theme';
 
 export interface SwipeableRowProps {
@@ -72,14 +72,23 @@ export function SwipeableRow({
   }, [translateXSV, trayInteractiveSV]);
 
   const handleDeletePress = useCallback(() => {
-    haptics.heavy();
-    void audio.playCue('heavy');
+    tactile.hydraulicRelease();
     closeRow();
     onDelete();
   }, [closeRow, onDelete]);
 
+  const handleAccessibilityAction = useCallback(
+    (event: AccessibilityActionEvent) => {
+      if (disabled) return;
+      if (event.nativeEvent.actionName === 'delete') {
+        handleDeletePress();
+      }
+    },
+    [disabled, handleDeletePress]
+  );
+
   const fireSnapHaptic = useCallback(() => {
-    haptics.tick();
+    tactile.scrubDetent(0.5, -1);
   }, []);
 
   const panGesture = useMemo(
@@ -150,10 +159,17 @@ export function SwipeableRow({
   });
 
   return (
-    <View style={[styles.outer, { borderRadius: radius }, style]} testID={testID}>
+    <View
+      style={[styles.outer, { borderRadius: radius }, style]}
+      testID={testID}
+      accessibilityActions={disabled ? undefined : [{ name: 'delete', label: deleteLabel }]}
+      onAccessibilityAction={disabled ? undefined : handleAccessibilityAction}
+    >
       {/* Crimson Delete Tray — hidden & pointerEvents="none" until dragged past -12dp */}
       <Animated.View
         pointerEvents={isTrayInteractive ? 'auto' : 'none'}
+        accessibilityElementsHidden={!isTrayInteractive}
+        importantForAccessibility={isTrayInteractive ? 'yes' : 'no-hide-descendants'}
         style={[
           styles.trayContainer,
           {

@@ -6,11 +6,11 @@
  *    └─ GestureHandlerRootView (flex: 1)
  *        └─ SafeAreaProvider
  *            └─ ThemeProvider (preferencesStore + RN Appearance)
- *                └─ MotionFieldProvider (flat numeric UI-thread SharedValues)
- *                    └─ Phase5OverlayProvider (Core Gym Loop sheet & workout expansion state)
+ *                └─ MotionDepthProvider (single gravity sensor + volumetric depth engine)
+ *                    └─ Phase5OverlayProvider (unified 3-layer depth portal + root BackHandler)
  *                        └─ RootTouchObserver (passive Gesture.Manual observer)
  *                            ├─ CaptureView (ref={captureRef}, collapsable={false}, bg=L0)
- *                            │   ├─ Layer 0    : AmbientWaveCanvas (Skia + Thermal Sleep)
+ *                            │   ├─ Layer 0    : VolumetricDepthCanvas (Pure Declarative Skia 2.14)
  *                            │   ├─ Layer 10   : AppNavigator (3-Tab Shell + Full-Screen Workout)
  *                            │   ├─ Layer 9998 : PhysicsSheetPortal (sheetStore sheets)
  *                            │   └─ Layer 9998 : Phase5OverlayHost (workout-loop sheets)
@@ -22,26 +22,29 @@
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import * as Font from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { AlertTriangle, Download, RotateCcw } from 'lucide-react-native';
 import { HAKI_FONTS } from './src/assets/fontMap';
-import { openNativeSqliteDatabase } from './src/data/sqliteDatabase';
+import {
+  exportEmergencyRawBackup,
+  openNativeSqliteDatabase,
+} from './src/data/sqliteDatabase';
 import { VaultRepository } from './src/data/vaultRepository';
 import { ANATOMY_REGIONS } from './src/graphics/anatomy/anatomyVectors';
 import {
   PhysicsSheetPortal,
-  RecessedWell,
   RootErrorBoundary,
   TactileButton,
   type SheetDescriptor,
 } from './src/kit';
 import {
-  AmbientWaveCanvas,
-  MotionFieldProvider,
+  MotionDepthProvider,
   RootTouchObserver,
+  VolumetricDepthCanvas,
   WavefrontThemeReveal,
 } from './src/motion';
 import { AppNavigator } from './src/navigation';
@@ -52,8 +55,8 @@ import {
   type Phase5SheetDescriptor,
   type Phase5SheetEntry,
 } from './src/navigation/Phase5OverlayHost';
-import { audio } from './src/native/audio';
 import { deletePersistedMediaFile } from './src/native/files';
+import { tactile } from './src/native/tactile';
 import {
   StrengthRecordsSheetBody,
   WeightTrendSheetBody,
@@ -82,9 +85,11 @@ import {
 import { useActiveSessionStore } from './src/state/activeSessionStore';
 import { registerAvatarCleanupHandler } from './src/state/preferencesStore';
 import { useSheetStore, type ActiveSheetEntry } from './src/state/sheetStore';
+import { reconcileRestTimerOnForeground } from './src/state/useRestTimer';
 import {
+  DARK_CARBON_PALETTE,
   NATIVE_FONT_FAMILY,
-  TABULAR_NUMS_STYLE,
+  RADII,
   ThemeProvider,
   useTheme,
 } from './src/theme';
@@ -100,69 +105,10 @@ function SheetContentResolver({
   readonly entry: ActiveSheetEntry;
 }): React.ReactElement {
   const { palette } = useTheme();
-  const openSheet = useSheetStore((s) => s.openSheet);
   const closeSheet = useSheetStore((s) => s.closeSheet);
 
   if (entry.id === 'weight_log') {
     return <LogWeightSheetBody />;
-  }
-
-  if (entry.id === 'plate_calculator') {
-    const loadKg = entry.payload.initialWeightKg ?? 100;
-    const perSide = Math.max(0, (loadKg - 20) / 2);
-    return (
-      <View style={styles.sheetStack}>
-        <RecessedWell radius={14} padding={14}>
-          <View style={styles.sheetStatRow}>
-            <Text style={[styles.sheetLabel, { color: palette.textMuted }]}>
-              Target Bar Load
-            </Text>
-            <Text
-              style={[
-                styles.sheetMonoValue,
-                TABULAR_NUMS_STYLE,
-                { color: palette.textPrimary },
-              ]}
-            >
-              {loadKg.toFixed(1)} kg
-            </Text>
-          </View>
-          <View style={[styles.sheetSep, { backgroundColor: palette.hairline }]} />
-          <View style={styles.sheetStatRow}>
-            <Text style={[styles.sheetLabel, { color: palette.textMuted }]}>
-              Load Per Side (20 kg Bar)
-            </Text>
-            <Text
-              style={[
-                styles.sheetMonoValue,
-                TABULAR_NUMS_STYLE,
-                { color: palette.accentBright },
-              ]}
-            >
-              {perSide.toFixed(2)} kg
-            </Text>
-          </View>
-        </RecessedWell>
-
-        <View style={styles.sheetActions}>
-          <TactileButton
-            label="Push Stacked Confirm Sheet"
-            variant="secondary"
-            fullWidth
-            onPress={() =>
-              openSheet('confirm_dialog', {
-                title: 'Stacked Root-Portal Sheet',
-                message:
-                  'Tap the top-left chevron or press Android Back to return directly to Plate Calculator.',
-                confirmLabel: 'Done',
-                onConfirmKey: 'custom',
-              })
-            }
-          />
-          <TactileButton label="Close Sheet" variant="primary" fullWidth onPress={closeSheet} />
-        </View>
-      </View>
-    );
   }
 
   if (entry.id === 'confirm_dialog') {
@@ -191,9 +137,6 @@ function SheetContentResolver({
 
   return (
     <View style={styles.sheetStack}>
-      <Text style={[styles.sheetBody, { color: palette.textSecondary }]}>
-        Root-portal sheet ready for Phase 6 feature binding ({entry.id}).
-      </Text>
       <TactileButton label="Close" variant="secondary" fullWidth onPress={closeSheet} />
     </View>
   );
@@ -202,21 +145,19 @@ function SheetContentResolver({
 function HakiLayerCake(): React.ReactElement {
   const { palette } = useTheme();
   const captureRef = useRef<React.ComponentRef<typeof View> | null>(null);
-  const { openPhase5Sheet, closePhase5Sheet, expandWorkout, minimizeWorkout } =
-    usePhase5Overlay();
+  const {
+    pushPhase5Sheet,
+    popPhase5Sheet,
+    closePhase5Sheet,
+    expandWorkout,
+    minimizeWorkout,
+  } = usePhase5Overlay();
 
   const resolveSheet = useCallback((entry: ActiveSheetEntry): SheetDescriptor => {
     if (entry.id === 'weight_log') {
       return {
         title: 'Log Bodyweight',
         subtitle: 'Latest weigh-in & recent entries',
-        content: <SheetContentResolver entry={entry} />,
-      };
-    }
-    if (entry.id === 'plate_calculator') {
-      return {
-        title: 'Plate Calculator',
-        subtitle: entry.payload.exerciseName ?? 'Barbell Load Breakdown',
         content: <SheetContentResolver entry={entry} />,
       };
     }
@@ -227,7 +168,7 @@ function HakiLayerCake(): React.ReactElement {
       };
     }
     return {
-      title: 'HAKI Sheet',
+      title: 'HAKI',
       content: <SheetContentResolver entry={entry} />,
     };
   }, []);
@@ -291,7 +232,7 @@ function HakiLayerCake(): React.ReactElement {
             content: (
               <WorkoutQueueSheetBody
                 onClose={closePhase5Sheet}
-                onOpenAddExercise={() => openPhase5Sheet({ id: 'workout_add_exercise' })}
+                onOpenAddExercise={() => pushPhase5Sheet({ id: 'workout_add_exercise' })}
               />
             ),
           };
@@ -304,7 +245,7 @@ function HakiLayerCake(): React.ReactElement {
             content: (
               <WorkoutSwapSheetBody
                 exerciseIndex={entry.exerciseIndex}
-                onClose={closePhase5Sheet}
+                onClose={popPhase5Sheet}
               />
             ),
           };
@@ -314,7 +255,7 @@ function HakiLayerCake(): React.ReactElement {
             title: 'Add Exercise',
             subtitle: 'Append to current session',
             fillHeight: true,
-            content: <WorkoutAddExerciseSheetBody onClose={closePhase5Sheet} />,
+            content: <WorkoutAddExerciseSheetBody onClose={popPhase5Sheet} />,
           };
 
         case 'workout_lift_options':
@@ -386,7 +327,12 @@ function HakiLayerCake(): React.ReactElement {
             title: 'Change Split',
             subtitle: 'Switch your weekly training structure',
             fillHeight: true,
-            content: <ChangeSplitSheetBody onClose={closePhase5Sheet} />,
+            content: (
+              <ChangeSplitSheetBody
+                onClose={closePhase5Sheet}
+                onApplied={entry.onApplied}
+              />
+            ),
           };
 
         case 'add_program_exercise':
@@ -407,7 +353,7 @@ function HakiLayerCake(): React.ReactElement {
           };
       }
     },
-    [closePhase5Sheet, expandWorkout, minimizeWorkout, openPhase5Sheet]
+    [closePhase5Sheet, expandWorkout, minimizeWorkout, popPhase5Sheet, pushPhase5Sheet]
   );
 
   return (
@@ -419,8 +365,8 @@ function HakiLayerCake(): React.ReactElement {
           collapsable={false}
           style={[styles.captureRoot, { backgroundColor: palette.bg }]}
         >
-          {/* Layer 0: Thermal-Sleeping Skia Ambient Wave Canvas */}
-          <AmbientWaveCanvas />
+          {/* Layer 0: Pure Declarative Skia Volumetric Depth Canvas */}
+          <VolumetricDepthCanvas />
 
           {/* Layer 10: Zero-Flash 3-Tab Shell + Full-Screen Active Workout */}
           <AppNavigator />
@@ -440,6 +386,8 @@ function HakiLayerCake(): React.ReactElement {
 export default function App(): React.ReactElement | null {
   const [bootReady, setBootReady] = useState<boolean>(false);
   const [fatalBootError, setFatalBootError] = useState<Error | null>(null);
+  const storeStatus = useActiveSessionStore((s) => s.status);
+  const storeError = useActiveSessionStore((s) => s.errorMessage);
 
   useEffect(() => {
     let mounted = true;
@@ -459,8 +407,8 @@ export default function App(): React.ReactElement | null {
         store.bindRepository(repo);
         await store.hydrate();
 
-        // Warm acoustic cues without blocking splash release
-        void audio.preload();
+        // Warm unified audio-haptics engine without blocking splash release
+        void tactile.preload();
       } catch (err) {
         if (mounted) {
           setFatalBootError(
@@ -480,8 +428,23 @@ export default function App(): React.ReactElement | null {
 
     void bootstrap();
 
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState !== 'active') {
+        void useActiveSessionStore.getState().flushPendingSessionWrites();
+      } else {
+        const rest = useActiveSessionStore.getState().restTimer;
+        if (rest.endsAtMs !== null && !rest.acknowledged) {
+          reconcileRestTimerOnForeground(rest.endsAtMs, () => {
+            tactile.setLatch(0.9, true);
+          });
+        }
+      }
+    });
+
     return () => {
       mounted = false;
+      appStateSub.remove();
+      void tactile.dispose();
     };
   }, []);
 
@@ -493,20 +456,167 @@ export default function App(): React.ReactElement | null {
     <RootErrorBoundary>
       {fatalBootError ? (
         <BootErrorThrower error={fatalBootError} />
+      ) : storeStatus === 'error' ? (
+        <HydrationRecoveryView message={storeError} />
       ) : (
         <GestureHandlerRootView style={styles.flexOne}>
           <SafeAreaProvider>
             <ThemeProvider>
-              <MotionFieldProvider>
+              <MotionDepthProvider>
                 <Phase5OverlayProvider>
                   <HakiLayerCake />
                 </Phase5OverlayProvider>
-              </MotionFieldProvider>
+              </MotionDepthProvider>
             </ThemeProvider>
           </SafeAreaProvider>
         </GestureHandlerRootView>
       )}
     </RootErrorBoundary>
+  );
+}
+
+function HydrationRecoveryView({
+  message,
+}: {
+  readonly message: string | null;
+}): React.ReactElement {
+  const [retrying, setRetrying] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const p = DARK_CARBON_PALETTE;
+  const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 24) : 0;
+
+  const handleRetry = useCallback(async () => {
+    if (retrying) return;
+    setRetrying(true);
+    setStatusNote(null);
+    try {
+      const store = useActiveSessionStore.getState();
+      if (!store.getRepository()) {
+        const sqliteHandle = await openNativeSqliteDatabase();
+        store.bindRepository(new VaultRepository(sqliteHandle.db));
+      }
+      await store.hydrate({ forcePreferences: true });
+    } catch (err) {
+      setStatusNote(
+        err instanceof Error ? err.message : 'Unable to reload local training vault.'
+      );
+    } finally {
+      setRetrying(false);
+    }
+  }, [retrying]);
+
+  const handleExport = useCallback(async () => {
+    if (exporting) return;
+    setExporting(true);
+    setStatusNote(null);
+    try {
+      const result = await exportEmergencyRawBackup();
+      const formatLabel = result.format ? ` (${result.format})` : '';
+      setStatusNote(
+        result.status === 'shared'
+          ? `Emergency backup exported${formatLabel}: ${result.message}`
+          : result.message
+      );
+    } catch (err) {
+      setStatusNote(
+        err instanceof Error ? `Backup failed: ${err.message}` : 'Emergency backup failed.'
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting]);
+
+  return (
+    <View
+      style={[
+        styles.recoveryRoot,
+        { backgroundColor: p.bg, paddingTop: androidTopInset + 20 },
+      ]}
+    >
+      <View
+        style={[
+          styles.recoveryCard,
+          { backgroundColor: p.surface, borderColor: p.borderStrong },
+        ]}
+      >
+        <View
+          style={[
+            styles.recoveryBadge,
+            { backgroundColor: p.dangerSoft, borderColor: p.dangerBorder },
+          ]}
+        >
+          <AlertTriangle size={22} strokeWidth={2} color={p.danger} />
+        </View>
+
+        <Text style={[styles.recoveryTitle, { color: p.textPrimary }]}>
+          Could not load your training data
+        </Text>
+        <Text style={[styles.recoveryBody, { color: p.textSecondary }]}>
+          Your SQLite database file is still intact on this device. Retry loading or save an
+          emergency backup copy first.
+        </Text>
+
+        {message ? (
+          <View
+            style={[
+              styles.recoveryErrorBox,
+              { backgroundColor: p.well, borderColor: p.hairline },
+            ]}
+          >
+            <Text style={[styles.recoveryErrorText, { color: p.textMuted }]} numberOfLines={4}>
+              {message}
+            </Text>
+          </View>
+        ) : null}
+
+        {statusNote ? (
+          <Text style={[styles.recoveryStatus, { color: p.accentBright }]}>{statusNote}</Text>
+        ) : null}
+
+        <View style={styles.sheetActions}>
+          <Pressable
+            disabled={retrying}
+            onPress={() => {
+              void handleRetry();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Retry Loading"
+            style={[
+              styles.recoveryPrimaryBtn,
+              { backgroundColor: p.ctaBg, opacity: retrying ? 0.6 : 1 },
+            ]}
+          >
+            <RotateCcw size={16} strokeWidth={2} color={p.ctaText} />
+            <Text style={[styles.recoveryPrimaryLabel, { color: p.ctaText }]}>
+              {retrying ? 'Retrying...' : 'Retry Loading'}
+            </Text>
+          </Pressable>
+
+          <Pressable
+            disabled={exporting}
+            onPress={() => {
+              void handleExport();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Export Emergency Backup"
+            style={[
+              styles.recoverySecondaryBtn,
+              {
+                backgroundColor: p.elevated,
+                borderColor: p.borderStrong,
+                opacity: exporting ? 0.6 : 1,
+              },
+            ]}
+          >
+            <Download size={16} strokeWidth={2} color={p.textPrimary} />
+            <Text style={[styles.recoverySecondaryLabel, { color: p.textPrimary }]}>
+              {exporting ? 'Exporting Backup...' : 'Export Emergency Backup'}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </View>
   );
 }
 
@@ -554,5 +664,77 @@ const styles = StyleSheet.create({
   },
   sheetActions: {
     gap: 10,
+  },
+  recoveryRoot: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 24,
+  },
+  recoveryCard: {
+    borderRadius: RADII.card,
+    borderWidth: 1,
+    padding: 22,
+    gap: 14,
+  },
+  recoveryBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recoveryTitle: {
+    fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
+    fontSize: 22,
+    lineHeight: 28,
+  },
+  recoveryBody: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  recoveryErrorBox: {
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 12,
+  },
+  recoveryErrorText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoRegular,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  recoveryStatus: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  recoveryPrimaryBtn: {
+    height: 50,
+    borderRadius: RADII.button,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 18,
+  },
+  recoveryPrimaryLabel: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 14,
+  },
+  recoverySecondaryBtn: {
+    height: 48,
+    borderRadius: RADII.button,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 18,
+  },
+  recoverySecondaryLabel: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 14,
   },
 });

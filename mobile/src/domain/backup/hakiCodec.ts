@@ -17,6 +17,8 @@ export const HAKI_ENCRYPTED_FORMAT_VERSION = 1;
 export const HAKI_KDF_ALGORITHM = 'PBKDF2-HMAC-SHA-256';
 export const HAKI_CIPHER_NAME = 'AES-GCM';
 export const HAKI_KDF_ITERATIONS = 100_000;
+export const HAKI_MIN_KDF_ITERATIONS = 10_000;
+export const HAKI_MAX_KDF_ITERATIONS = 1_000_000;
 export const HAKI_SALT_BYTES = 16;
 export const HAKI_IV_BYTES = 12;
 export const HAKI_KEY_LENGTH_BITS = 256;
@@ -239,10 +241,49 @@ export async function decryptHakiVault(
     throw new Error('Unsupported or corrupted .haki backup envelope.');
   }
 
-  const salt = cryptoPort.decodeBase64(parsed.crypto.kdf.salt);
-  const iv = cryptoPort.decodeBase64(parsed.crypto.iv);
-  const ciphertextWithTag = cryptoPort.decodeBase64(parsed.ciphertext);
-  const iterations = Number(parsed.crypto.kdf.iterations) || HAKI_KDF_ITERATIONS;
+  const cryptoHeader = parsed.crypto;
+  if (cryptoHeader.cipher !== HAKI_CIPHER_NAME) {
+    throw new Error(`Unsupported .haki cipher: ${String(cryptoHeader.cipher ?? 'unknown')}.`);
+  }
+
+  const kdf = cryptoHeader.kdf as unknown as Record<string, unknown> | undefined;
+  if (!kdf || typeof kdf !== 'object' || kdf.algorithm !== HAKI_KDF_ALGORITHM) {
+    throw new Error(`Unsupported .haki KDF algorithm: ${String(kdf?.algorithm ?? 'unknown')}.`);
+  }
+
+  const iterations = kdf.iterations;
+  if (
+    typeof iterations !== 'number' ||
+    !Number.isInteger(iterations) ||
+    iterations < HAKI_MIN_KDF_ITERATIONS ||
+    iterations > HAKI_MAX_KDF_ITERATIONS
+  ) {
+    throw new Error(
+      `Invalid .haki KDF iteration count (must be an integer between ${HAKI_MIN_KDF_ITERATIONS} and ${HAKI_MAX_KDF_ITERATIONS}).`
+    );
+  }
+
+  if (typeof kdf.salt !== 'string' || typeof cryptoHeader.iv !== 'string') {
+    throw new Error('Corrupted .haki cryptographic parameters.');
+  }
+
+  let salt: Uint8Array;
+  let iv: Uint8Array;
+  let ciphertextWithTag: Uint8Array;
+  try {
+    salt = cryptoPort.decodeBase64(kdf.salt);
+    iv = cryptoPort.decodeBase64(cryptoHeader.iv);
+    ciphertextWithTag = cryptoPort.decodeBase64(parsed.ciphertext);
+  } catch {
+    throw new Error('Corrupted .haki base64 payload.');
+  }
+
+  if (iv.length !== HAKI_IV_BYTES) {
+    throw new Error(`Invalid .haki IV length (expected ${HAKI_IV_BYTES} bytes).`);
+  }
+  if (salt.length < HAKI_SALT_BYTES) {
+    throw new Error(`Invalid .haki salt length (expected at least ${HAKI_SALT_BYTES} bytes).`);
+  }
 
   const key = await cryptoPort.deriveKeyPbkdf2Sha256(
     textEncoder.encode(cleanPassphrase),

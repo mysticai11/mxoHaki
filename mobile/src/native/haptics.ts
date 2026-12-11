@@ -9,9 +9,14 @@
  */
 
 import { usePreferencesStore } from '../state/preferencesStore';
+import {
+  shouldGateHaptic,
+  TACTILE_HAPTIC_GLOBAL_COOLDOWN_MS,
+  TACTILE_HAPTIC_SPIN_COOLDOWN_MS,
+} from './tactile';
 
-export const HAPTIC_GLOBAL_COOLDOWN_MS = 70;
-export const HAPTIC_SPIN_TICK_COOLDOWN_MS = 24;
+export const HAPTIC_GLOBAL_COOLDOWN_MS = TACTILE_HAPTIC_GLOBAL_COOLDOWN_MS;
+export const HAPTIC_SPIN_TICK_COOLDOWN_MS = TACTILE_HAPTIC_SPIN_COOLDOWN_MS;
 
 export type HapticCue =
   | 'tick'
@@ -77,7 +82,7 @@ function fireSafe(fn: () => Promise<void>): void {
 }
 
 function canFireStandard(now: number): boolean {
-  if (now - lastGlobalPulseMs < HAPTIC_GLOBAL_COOLDOWN_MS) {
+  if (shouldGateHaptic(lastGlobalPulseMs, now, HAPTIC_GLOBAL_COOLDOWN_MS)) {
     return false;
   }
   lastGlobalPulseMs = now;
@@ -85,7 +90,7 @@ function canFireStandard(now: number): boolean {
 }
 
 function canFireSpinTick(now: number): boolean {
-  if (now - lastSpinTickMs < HAPTIC_SPIN_TICK_COOLDOWN_MS) {
+  if (shouldGateHaptic(lastSpinTickMs, now, HAPTIC_SPIN_TICK_COOLDOWN_MS)) {
     return false;
   }
   lastSpinTickMs = now;

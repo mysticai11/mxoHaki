@@ -40,6 +40,17 @@ export function computeLoadMassFactor(value: number, maxReference = 220): number
 }
 
 /**
+ * Pure Node-safe and UI-worklet-safe mass factor mapping exercise load (kg) to physical
+ * spring inertia (`[0.85 .. 1.95]`). Lighter loads feel crisp; heavy iron feels denser.
+ */
+export function computeMassFactor(kg: number): number {
+  'worklet';
+  if (!Number.isFinite(kg) || kg <= 0) return 0.85;
+  const normalized = Math.min(1, Math.max(0, kg / 220));
+  return Math.round((0.85 + normalized * 1.1) * 1000) / 1000;
+}
+
+/**
  * Projects a coordinate forward using gesture velocity (dp/sec) and a lookahead horizon.
  */
 export function projectVelocity(

@@ -386,6 +386,13 @@ export function createWebMemoryDatabase(storageKey?: string): DatabasePort {
       return ok;
     }
 
+    if (q.startsWith('DELETE FROM custom_exercises WHERE profile_id = ? AND id = ?')) {
+      const profileId = String(params[0]);
+      const customId = String(params[1]);
+      store.custom_exercises.delete(`${profileId}::${customId}`);
+      return ok;
+    }
+
     if (q.startsWith('DELETE FROM custom_exercises WHERE profile_id = ?')) {
       const profileId = String(params[0]);
       for (const [key, row] of store.custom_exercises.entries()) {
@@ -524,6 +531,33 @@ export function createWebMemoryDatabase(storageKey?: string): DatabasePort {
       return Array.from(store.custom_exercises.values()).filter(
         (c) => c.profile_id === pid
       ) as T[];
+    }
+
+    if (q.startsWith('SELECT DISTINCT exercise_id FROM workout_exercises WHERE workout_id = ?')) {
+      const wid = String(params[0]);
+      const seen = new Set<string>();
+      for (const ex of store.workout_exercises.values()) {
+        if (String(ex.workout_id) === wid && ex.exercise_id) {
+          seen.add(String(ex.exercise_id));
+        }
+      }
+      return Array.from(seen).map((exercise_id) => ({ exercise_id })) as unknown as T[];
+    }
+
+    if (q.startsWith('SELECT DISTINCT we.exercise_id FROM workout_exercises we')) {
+      const pid = String(params[0]);
+      const validWorkouts = new Set(
+        Array.from(store.workouts.values())
+          .filter((w) => w.profile_id === pid)
+          .map((w) => String(w.id))
+      );
+      const seen = new Set<string>();
+      for (const ex of store.workout_exercises.values()) {
+        if (validWorkouts.has(String(ex.workout_id)) && ex.exercise_id) {
+          seen.add(String(ex.exercise_id));
+        }
+      }
+      return Array.from(seen).map((exercise_id) => ({ exercise_id })) as unknown as T[];
     }
 
     return [];

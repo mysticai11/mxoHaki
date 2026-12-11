@@ -125,12 +125,28 @@ export interface SheetStoreState {
   closeAllSheets: () => void;
 }
 
+let externalSheetCloser: (() => void) | null = null;
+
+/**
+ * Registers the Phase5OverlayHost closer so opening a sheetStore sheet synchronously
+ * dismisses any open Phase5OverlayHost sheet (zero stacked scrims at Layer 9998).
+ */
+export function registerExternalSheetCloser(fn: (() => void) | null): () => void {
+  externalSheetCloser = fn;
+  return () => {
+    if (externalSheetCloser === fn) {
+      externalSheetCloser = null;
+    }
+  };
+}
+
 export const useSheetStore = create<SheetStoreState>((set, get) => ({
   activeSheet: null,
   stack: [],
   isOpen: false,
 
   openSheet: (id, payload) => {
+    externalSheetCloser?.();
     const prev = get().activeSheet;
     const nextEntry = {
       id,
@@ -145,6 +161,7 @@ export const useSheetStore = create<SheetStoreState>((set, get) => ({
   },
 
   replaceSheet: (id, payload) => {
+    externalSheetCloser?.();
     const nextEntry = {
       id,
       payload,

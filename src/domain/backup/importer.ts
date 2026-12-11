@@ -12,8 +12,10 @@ import { createFullBody3DayProgram, deriveProgramTargets, programToSplitShape } 
 import { verifyVaultPayloadChecksum } from './sha256';
 import type {
   BackupDryRunSummary,
+  EquipmentType,
   ExerciseDefinition,
   MeasurementEntry,
+  MuscleId,
   RestoreMode,
   UserProfile,
   VaultBundle,
@@ -22,6 +24,54 @@ import type {
   WorkoutRecord,
   WorkoutSet,
 } from '../types';
+
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SANITIZE_DEPTH = 64;
+
+const VALID_MUSCLE_IDS: ReadonlySet<string> = new Set([
+  'chest',
+  'back',
+  'shoulders',
+  'quads',
+  'hamstrings',
+  'glutes',
+  'biceps',
+  'triceps',
+  'calves',
+  'core',
+  'other',
+]);
+
+const VALID_EQUIPMENT_TYPES: ReadonlySet<string> = new Set([
+  'barbell',
+  'dumbbell',
+  'cable',
+  'machine',
+  'bodyweight',
+]);
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+function stripDangerousKeys(value: unknown, depth = 0): unknown {
+  if (depth > MAX_SANITIZE_DEPTH) {
+    throw new Error(`Backup payload nesting depth exceeded maximum limit (${MAX_SANITIZE_DEPTH}).`);
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripDangerousKeys(item, depth + 1));
+  }
+  const src = value as Record<string, unknown>;
+  const clean: Record<string, unknown> = {};
+  for (const key of Object.keys(src)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    clean[key] = stripDangerousKeys(src[key], depth + 1);
+  }
+  return clean;
+}
 
 function asString(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback;
@@ -32,29 +82,90 @@ function asNumber(v: unknown, fallback = 0): number {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}
+
+function asStringArray(v: unknown): readonly string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const filtered = v.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+  return filtered.length > 0 ? filtered : undefined;
+}
+
+function normalizeCustomExercise(raw: Record<string, unknown>, idx: number): ExerciseDefinition | null {
+  const id = asString(raw.id).trim();
+  const name = asString(raw.name).trim();
+  if (!id || !name) return null;
+
+  const rawPrimary = asString(raw.primaryMuscle);
+  const primaryMuscle: MuscleId = VALID_MUSCLE_IDS.has(rawPrimary) ? (rawPrimary as MuscleId) : 'other';
+
+  const rawSecondary = asString(raw.secondaryMuscle);
+  const secondaryMuscle: MuscleId | null =
+    rawSecondary && VALID_MUSCLE_IDS.has(rawSecondary) ? (rawSecondary as MuscleId) : null;
+
+  const rawEq = asString(raw.equipment);
+  const equipment: EquipmentType = VALID_EQUIPMENT_TYPES.has(rawEq) ? (rawEq as EquipmentType) : 'machine';
+
+  const rawLoadMode = asString(raw.loadMode);
+  const loadMode =
+    rawLoadMode && (LOAD_MODES as readonly string[]).includes(rawLoadMode)
+      ? (rawLoadMode as LoadMode)
+      : undefined;
+
+  const rawBwFactor = raw.bodyweightFactor;
+  const bodyweightFactor =
+    typeof rawBwFactor === 'number' && Number.isFinite(rawBwFactor)
+      ? clamp(rawBwFactor, 0.1, 2)
+      : undefined;
+
+  return {
+    id: id.slice(0, 120),
+    name: name.slice(0, 120),
+    primaryMuscle,
+    secondaryMuscle,
+    movementPattern: asString(raw.movementPattern).trim().slice(0, 60) || 'isolation',
+    equipment,
+    swapGroup: asString(raw.swapGroup).trim().slice(0, 60) || `custom_${idx}`,
+    sets: Math.round(clamp(asNumber(raw.sets, 3), 1, 20)),
+    reps: asString(raw.reps).trim().slice(0, 24) || '8-12',
+    rest: Math.round(clamp(asNumber(raw.rest, 90), 15, 600)),
+    cue: asString(raw.cue).slice(0, 240),
+    bodyweight: Boolean(raw.bodyweight),
+    bilateralDumbbell: Boolean(raw.bilateralDumbbell),
+    isCustom: true,
+    ...(asStringArray(raw.legacyIds) ? { legacyIds: asStringArray(raw.legacyIds) } : {}),
+    ...(asStringArray(raw.legacyNames) ? { legacyNames: asStringArray(raw.legacyNames) } : {}),
+    ...(asStringArray(raw.aliases) ? { aliases: asStringArray(raw.aliases) } : {}),
+    ...(raw.unilateral !== undefined ? { unilateral: Boolean(raw.unilateral) } : {}),
+    ...(bodyweightFactor !== undefined ? { bodyweightFactor } : {}),
+    ...(loadMode ? { loadMode } : {}),
+  };
+}
+
 function normalizeSet(raw: Record<string, unknown>, index: number, workoutId: string, exIdx: number): WorkoutSet {
   const rawWeight = raw.weightKg;
   const weightKg =
     rawWeight === null || rawWeight === undefined || rawWeight === ''
       ? null
       : Number.isFinite(Number(rawWeight))
-        ? Number(rawWeight)
+        ? clamp(Number(rawWeight), 0, 2000)
         : null;
 
   return {
     id: asString(raw.id) || `${workoutId}_e${exIdx}_s${index + 1}`,
     setNumber: Math.max(1, Math.floor(asNumber(raw.setNumber, index + 1))),
     weightKg,
-    reps: Math.max(0, Math.floor(asNumber(raw.reps, 0))),
+    reps: clamp(Math.floor(asNumber(raw.reps, 0)), 0, 1000),
     setType:
       raw.setType === 'warmup' || raw.setType === 'drop' || raw.setType === 'failure'
         ? raw.setType
         : 'working',
     isCompleted: raw.isCompleted !== false,
-    rir: raw.rir === null || raw.rir === undefined ? null : asNumber(raw.rir, 0),
+    rir: raw.rir === null || raw.rir === undefined ? null : clamp(asNumber(raw.rir, 0), 0, 10),
     effortSelected: Boolean(raw.effortSelected),
     isPR: Boolean(raw.isPR),
-    completedAtMs: typeof raw.completedAtMs === 'number' ? raw.completedAtMs : null,
+    completedAtMs: typeof raw.completedAtMs === 'number' && Number.isFinite(raw.completedAtMs) ? raw.completedAtMs : null,
     // v3 optional fields: absent in older backups, preserved & deduplicated when present.
     loadMode:
       typeof raw.loadMode === 'string' && (LOAD_MODES as readonly string[]).includes(raw.loadMode)
@@ -64,7 +175,7 @@ function normalizeSet(raw: Record<string, unknown>, index: number, workoutId: st
       typeof raw.bodyweightKgSnapshot === 'number' &&
       Number.isFinite(raw.bodyweightKgSnapshot) &&
       raw.bodyweightKgSnapshot > 0
-        ? raw.bodyweightKgSnapshot
+        ? clamp(raw.bodyweightKgSnapshot, 0, 2000)
         : null,
     contextTags: Array.isArray(raw.contextTags)
       ? Array.from(
@@ -80,7 +191,7 @@ function normalizeSet(raw: Record<string, unknown>, index: number, workoutId: st
 }
 
 function normalizeWorkoutExercise(raw: Record<string, unknown>, exIdx: number, workoutId: string): WorkoutExercise {
-  const rawSets = Array.isArray(raw.sets) ? (raw.sets as Record<string, unknown>[]) : [];
+  const rawSets = Array.isArray(raw.sets) ? raw.sets.filter(isPlainObject) : [];
   return {
     id: asString(raw.id) || `${workoutId}_e${exIdx}`,
     exerciseId: asString(raw.exerciseId) || asString(raw.id) || `ex_${exIdx}`,
@@ -89,10 +200,10 @@ function normalizeWorkoutExercise(raw: Record<string, unknown>, exIdx: number, w
     secondaryMuscle: (asString(raw.secondaryMuscle) || null) as WorkoutExercise['secondaryMuscle'],
     equipment: (asString(raw.equipment) || undefined) as WorkoutExercise['equipment'],
     bodyweight: Boolean(raw.bodyweight),
-    targetSets: raw.targetSets !== undefined ? asNumber(raw.targetSets, 3) : undefined,
+    targetSets: raw.targetSets !== undefined ? clamp(asNumber(raw.targetSets, 3), 1, 20) : undefined,
     targetReps: typeof raw.targetReps === 'string' ? raw.targetReps : undefined,
-    restSeconds: raw.restSeconds !== undefined ? asNumber(raw.restSeconds, 90) : undefined,
-    incrementKg: raw.incrementKg !== undefined ? asNumber(raw.incrementKg, 2.5) : undefined,
+    restSeconds: raw.restSeconds !== undefined ? clamp(asNumber(raw.restSeconds, 90), 15, 600) : undefined,
+    incrementKg: raw.incrementKg !== undefined ? clamp(asNumber(raw.incrementKg, 2.5), 0.25, 25) : undefined,
     cue: typeof raw.cue === 'string' ? raw.cue : undefined,
     notes: typeof raw.notes === 'string' ? raw.notes : undefined,
     sets: rawSets.map((s, idx) => normalizeSet(s, idx, workoutId, exIdx)),
@@ -100,27 +211,29 @@ function normalizeWorkoutExercise(raw: Record<string, unknown>, exIdx: number, w
 }
 
 export function normalizeWorkoutRecord(raw: Record<string, unknown>, fallbackIdx = 0): WorkoutRecord {
-  const id = asString(raw.id) || `wk_imported_${fallbackIdx}`;
-  const rawExercises = Array.isArray(raw.exercises) ? (raw.exercises as Record<string, unknown>[]) : [];
+  const safeRaw = isPlainObject(raw) ? (stripDangerousKeys(raw) as Record<string, unknown>) : {};
+  const id = asString(safeRaw.id) || `wk_imported_${fallbackIdx}`;
+  const rawExercises = Array.isArray(safeRaw.exercises) ? safeRaw.exercises.filter(isPlainObject) : [];
   return {
     id,
-    profileId: asString(raw.profileId) || undefined,
-    dateKey: asString(raw.dateKey) || asString(raw.startTime).slice(0, 10) || '1970-01-01',
-    name: asString(raw.name) || 'Workout',
-    programId: typeof raw.programId === 'string' ? raw.programId : null,
-    programDayId: typeof raw.programDayId === 'string' ? raw.programDayId : null,
-    startTime: typeof raw.startTime === 'string' ? raw.startTime : null,
-    endTime: typeof raw.endTime === 'string' ? raw.endTime : null,
-    durationMinutes: Math.max(0, Math.round(asNumber(raw.durationMinutes, 0))),
-    notes: typeof raw.notes === 'string' ? raw.notes : undefined,
+    profileId: asString(safeRaw.profileId) || undefined,
+    dateKey: asString(safeRaw.dateKey) || asString(safeRaw.startTime).slice(0, 10) || '1970-01-01',
+    name: asString(safeRaw.name) || 'Workout',
+    programId: typeof safeRaw.programId === 'string' ? safeRaw.programId : null,
+    programDayId: typeof safeRaw.programDayId === 'string' ? safeRaw.programDayId : null,
+    startTime: typeof safeRaw.startTime === 'string' ? safeRaw.startTime : null,
+    endTime: typeof safeRaw.endTime === 'string' ? safeRaw.endTime : null,
+    durationMinutes: Math.max(0, Math.round(asNumber(safeRaw.durationMinutes, 0))),
+    notes: typeof safeRaw.notes === 'string' ? safeRaw.notes : undefined,
     exercises: rawExercises.map((ex, idx) => normalizeWorkoutExercise(ex, idx, id)),
   };
 }
 
 function normalizeWeightEntry(raw: Record<string, unknown>, idx: number): WeightEntry | null {
-  const weightKg = asNumber(raw.weightKg, 0);
+  const rawWeightKg = asNumber(raw.weightKg, 0);
   const dateKey = asString(raw.dateKey);
-  if (weightKg <= 0 || !dateKey) return null;
+  if (rawWeightKg <= 0 || !dateKey) return null;
+  const weightKg = clamp(rawWeightKg, 0, 2000);
   return {
     id: asString(raw.id) || `wt_${dateKey}_${idx}`,
     dateKey,
@@ -151,52 +264,56 @@ function normalizeMeasurementEntry(raw: Record<string, unknown>, idx: number): M
 }
 
 function normalizeProfile(raw: Record<string, unknown>, fallbackId = 'default'): UserProfile {
-  const customExercises = Array.isArray(raw.customExercises)
-    ? (raw.customExercises as ExerciseDefinition[])
+  const customExercises: ExerciseDefinition[] = Array.isArray(raw.customExercises)
+    ? raw.customExercises
+        .filter(isPlainObject)
+        .map((c, idx) => normalizeCustomExercise(c, idx))
+        .filter((c): c is ExerciseDefinition => c !== null)
     : [];
 
-  const rawProgram = raw.program && typeof raw.program === 'object' ? (raw.program as Record<string, unknown>) : null;
+  const rawProgram = isPlainObject(raw.program) ? raw.program : null;
+  const rawProgramDays =
+    rawProgram && Array.isArray(rawProgram.days)
+      ? (rawProgram.days.filter(isPlainObject) as unknown as NonNullable<UserProfile['program']>['days'])
+      : [];
+  const rawProgramBlock = rawProgram && isPlainObject(rawProgram.block) ? rawProgram.block : null;
+
   const program = rawProgram
     ? {
         id: asString(rawProgram.id) || 'fullbody-3day-v1',
         name: asString(rawProgram.name) || 'Full Body 3-Day',
         version: asNumber(rawProgram.version, 1),
-        weekSchedule: (rawProgram.weekSchedule as UserProfile['program'] extends infer P
-          ? P extends { weekSchedule: infer W }
-            ? W
-            : never
-          : never) ?? {},
-        days: Array.isArray(rawProgram.days) ? (rawProgram.days as NonNullable<UserProfile['program']>['days']) : [],
+        weekSchedule: (isPlainObject(rawProgram.weekSchedule)
+          ? rawProgram.weekSchedule
+          : {}) as NonNullable<UserProfile['program']>['weekSchedule'],
+        days: rawProgramDays,
         block: {
           startDate:
-            rawProgram.block && typeof rawProgram.block === 'object' && typeof (rawProgram.block as Record<string, unknown>).startDate === 'string'
-              ? ((rawProgram.block as Record<string, unknown>).startDate as string)
+            rawProgramBlock && typeof rawProgramBlock.startDate === 'string'
+              ? rawProgramBlock.startDate
               : null,
-          lengthWeeks:
-            rawProgram.block && typeof rawProgram.block === 'object'
-              ? Math.max(1, asNumber((rawProgram.block as Record<string, unknown>).lengthWeeks, 8))
-              : 8,
-          deload:
-            rawProgram.block && typeof rawProgram.block === 'object'
-              ? Boolean((rawProgram.block as Record<string, unknown>).deload)
-              : false,
+          lengthWeeks: rawProgramBlock
+            ? Math.max(1, asNumber(rawProgramBlock.lengthWeeks, 8))
+            : 8,
+          deload: rawProgramBlock ? Boolean(rawProgramBlock.deload) : false,
         },
-        targets:
-          rawProgram.targets && typeof rawProgram.targets === 'object'
-            ? (rawProgram.targets as NonNullable<UserProfile['program']>['targets'])
-            : deriveProgramTargets(
-                {
-                  weekSchedule: (rawProgram.weekSchedule as NonNullable<UserProfile['program']>['weekSchedule']) ?? {},
-                  days: Array.isArray(rawProgram.days) ? (rawProgram.days as NonNullable<UserProfile['program']>['days']) : [],
-                },
-                customExercises
-              ),
+        targets: isPlainObject(rawProgram.targets)
+          ? (rawProgram.targets as NonNullable<UserProfile['program']>['targets'])
+          : deriveProgramTargets(
+              {
+                weekSchedule: (isPlainObject(rawProgram.weekSchedule)
+                  ? rawProgram.weekSchedule
+                  : {}) as NonNullable<UserProfile['program']>['weekSchedule'],
+                days: rawProgramDays,
+              },
+              customExercises
+            ),
       }
     : createFullBody3DayProgram(null, customExercises);
 
-  const rawWorkouts = Array.isArray(raw.workouts) ? (raw.workouts as Record<string, unknown>[]) : [];
-  const rawWeights = Array.isArray(raw.weights) ? (raw.weights as Record<string, unknown>[]) : [];
-  const rawMeasurements = Array.isArray(raw.measurements) ? (raw.measurements as Record<string, unknown>[]) : [];
+  const rawWorkouts = Array.isArray(raw.workouts) ? raw.workouts.filter(isPlainObject) : [];
+  const rawWeights = Array.isArray(raw.weights) ? raw.weights.filter(isPlainObject) : [];
+  const rawMeasurements = Array.isArray(raw.measurements) ? raw.measurements.filter(isPlainObject) : [];
 
   return {
     id: asString(raw.id) || fallbackId,
@@ -207,8 +324,8 @@ function normalizeProfile(raw: Record<string, unknown>, fallbackId = 'default'):
     autoStartRest: raw.autoStartRest !== false,
     hapticsEnabled: raw.hapticsEnabled !== false,
     soundEnabled: Boolean(raw.soundEnabled),
-    weightIncrementKg: asNumber(raw.weightIncrementKg, 2.5),
-    weightIncrementLb: asNumber(raw.weightIncrementLb, 5),
+    weightIncrementKg: clamp(asNumber(raw.weightIncrementKg, 2.5), 0.25, 25),
+    weightIncrementLb: clamp(asNumber(raw.weightIncrementLb, 5), 0.5, 50),
     hasCompletedSetup: raw.hasCompletedSetup !== false,
     hasDismissedEffortTip: Boolean(raw.hasDismissedEffortTip),
     lastBackupAt: typeof raw.lastBackupAt === 'string' ? raw.lastBackupAt : null,
@@ -216,18 +333,15 @@ function normalizeProfile(raw: Record<string, unknown>, fallbackId = 'default'):
     schemaVersion: asNumber(raw.schemaVersion, 3),
     activeProgramId: asString(raw.activeProgramId) || program.id,
     program,
-    split:
-      raw.split && typeof raw.split === 'object'
-        ? (raw.split as UserProfile['split'])
-        : programToSplitShape(program, customExercises),
-    weightGoal:
-      raw.weightGoal && typeof raw.weightGoal === 'object'
-        ? (raw.weightGoal as UserProfile['weightGoal'])
-        : null,
-    muscleTargets:
-      raw.muscleTargets && typeof raw.muscleTargets === 'object'
-        ? (raw.muscleTargets as UserProfile['muscleTargets'])
-        : program.targets,
+    split: isPlainObject(raw.split)
+      ? (raw.split as unknown as UserProfile['split'])
+      : programToSplitShape(program, customExercises),
+    weightGoal: isPlainObject(raw.weightGoal)
+      ? (raw.weightGoal as unknown as UserProfile['weightGoal'])
+      : null,
+    muscleTargets: isPlainObject(raw.muscleTargets)
+      ? (raw.muscleTargets as UserProfile['muscleTargets'])
+      : program.targets,
     customExercises,
     workouts: rawWorkouts.map((w, idx) => normalizeWorkoutRecord(w, idx)),
     weights: rawWeights
@@ -239,18 +353,21 @@ function normalizeProfile(raw: Record<string, unknown>, fallbackId = 'default'):
   };
 }
 
-export function normalizeIncomingVaultPayload(raw: Record<string, unknown>): {
+export function normalizeIncomingVaultPayload(rawInput: Record<string, unknown>): {
   readonly bundle: VaultBundle;
   readonly sourceApp: string;
 } {
+  const raw = isPlainObject(rawInput)
+    ? (stripDangerousKeys(rawInput) as Record<string, unknown>)
+    : {};
   const sourceApp = asString(raw.app) || 'haki';
-  const rawProfiles = Array.isArray(raw.profiles) ? (raw.profiles as Record<string, unknown>[]) : [];
+  const rawProfiles = Array.isArray(raw.profiles) ? raw.profiles.filter(isPlainObject) : [];
 
   let profiles: UserProfile[];
   if (rawProfiles.length > 0) {
     profiles = rawProfiles.map((p, idx) => normalizeProfile(p, idx === 0 ? 'default' : `profile_${idx}`));
   } else {
-    const profileMeta = raw.profile && typeof raw.profile === 'object' ? (raw.profile as Record<string, unknown>) : {};
+    const profileMeta = isPlainObject(raw.profile) ? raw.profile : {};
     profiles = [
       normalizeProfile(
         {
@@ -274,10 +391,7 @@ export function normalizeIncomingVaultPayload(raw: Record<string, unknown>): {
       ? asString(raw.activeProfileId)
       : profiles[0]!.id;
 
-  const rawSettings =
-    raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings)
-      ? (raw.settings as Record<string, unknown>)
-      : undefined;
+  const rawSettings = isPlainObject(raw.settings) ? raw.settings : undefined;
 
   const exportedAt = asString(raw.exportedAt) || new Date(0).toISOString();
   const parsedExportMs = Date.parse(exportedAt);

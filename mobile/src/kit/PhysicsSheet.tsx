@@ -2,21 +2,19 @@
  * HAKI PhysicsSheet — Unified Android-Safe Root-Portal Bottom Sheet (Layer 9998)
  *
  * Architectural Law:
- * - Mounted directly inside `<GestureHandlerRootView>` at `zIndex: 9998`, `elevation: 9998`.
- * - ZERO React Native `<Modal>` (which spawns a detached Android Window that breaks
- *   Gesture Handler buttons and swipe-to-dismiss).
- * - Driven by `useSheetStore` (`activeSheet`, `stack`, `goBackSheet`, `closeSheet`).
- * - Exact sheet header anatomy: `10dp` top padding + `38×4dp` grab handle + `12dp` gap +
- *   `Fraunces-SemiBold` title left + `36×36` circular `×` close button right (`>= 48dp` hitSlop).
- * - Velocity-projected swipe dismiss (`y + vy * 0.12 > 34%` of sheet height) + hyperbolic
- *   `rubberBand` upward overscroll past `0`.
- * - Android hardware `BackHandler` support + smooth `0.976` viewport Z-recession via
- *   `motionField.sheetProgress`.
+ * - Mounted directly inside `<GestureHandlerRootView>` at `zIndex: 9998`.
+ * - ZERO React Native `<Modal>` and ZERO competing `BackHandler` (all Android Back presses
+ *   route through the single centralized 8-tier root BackHandler in `Phase5OverlayProvider`).
+ * - Coordinates `motionDepth.sheetProgress` with `Phase5OverlayHost` so two scrims never stack.
+ * - `1px` top specular hairline, `36×4dp` grabber, `36×36` circular `×` close button (`hitSlop={6}`),
+ *   `Keyboard.addListener` `220ms` bottom lift, and `scheduleOnRN(Keyboard.dismiss)` on drag start.
+ * - Explicit `fullFill` positioning (ZERO `StyleSheet.absoluteFill*`).
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BackHandler,
+  Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -36,12 +34,13 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { scheduleOnRN } from 'react-native-worklets';
-import { projectVelocity, rubberBand, useMotionField } from '../motion/engine';
+import { projectVelocity, rubberBand } from '../motion/math';
+import { useMotionDepth } from '../motion/MotionDepthProvider';
 import { MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
+import { isPhase5SheetCurrentlyOpen } from '../navigation/Phase5OverlayHost';
 import { useSheetStore, type ActiveSheetEntry } from '../state/sheetStore';
-import { NATIVE_FONT_FAMILY, RADII, useTheme } from '../theme';
+import { NATIVE_FONT_FAMILY, RADII, SPACING, useTheme } from '../theme';
 
 export interface SheetDescriptor {
   readonly title: string;
@@ -59,20 +58,40 @@ export function PhysicsSheetPortal({
   const { height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { palette } = useTheme();
-  const motionField = useMotionField();
+  const motionDepth = useMotionDepth();
 
   const activeSheet = useSheetStore((s) => s.activeSheet);
   const stackDepth = useSheetStore((s) => s.stack.length);
   const closeSheet = useSheetStore((s) => s.closeSheet);
   const goBackSheet = useSheetStore((s) => s.goBackSheet);
 
-  // Keep last rendered sheet mounted during exit animation for silky zero-cut dismissal
   const [renderedSheet, setRenderedSheet] = useState<ActiveSheetEntry | null>(activeSheet);
   const [isVisible, setIsVisible] = useState<boolean>(activeSheet !== null);
+  const [keyboardHeight, setKeyboardHeight] = useState<number>(0);
 
   const sheetHeightSV = useSharedValue(Math.round(windowHeight * 0.56));
   const translateYSV = useSharedValue(windowHeight);
+  const keyboardLiftSV = useSharedValue(0);
   const backdropSV = useSharedValue(0);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      const h = e.endCoordinates?.height ?? 0;
+      setKeyboardHeight(h);
+      const lift = h > 0 ? Math.max(0, h - insets.bottom) : 0;
+      keyboardLiftSV.value = withTiming(lift, { duration: 220 });
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+      keyboardLiftSV.value = withTiming(0, { duration: 220 });
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [insets.bottom, keyboardLiftSV]);
 
   const finalizeUnmount = useCallback(() => {
     setIsVisible(false);
@@ -80,28 +99,36 @@ export function PhysicsSheetPortal({
   }, []);
 
   const dismissWithFeedback = useCallback(() => {
-    haptics.light();
-    void audio.playCue('light');
+    if (!useSheetStore.getState().activeSheet) return;
+    Keyboard.dismiss();
+    tactile.glide(false);
     closeSheet();
   }, [closeSheet]);
 
   const handleBackStep = useCallback(() => {
-    haptics.light();
-    void audio.playCue('tick');
+    tactile.glide(false);
     goBackSheet();
   }, [goBackSheet]);
+
+  const dismissKeyboardFromWorklet = useCallback(() => {
+    Keyboard.dismiss();
+  }, []);
 
   useEffect(() => {
     if (activeSheet) {
       setRenderedSheet(activeSheet);
       setIsVisible(true);
+      tactile.glide(true);
       translateYSV.value = withSpring(0, SPRING_PRESETS.settle);
       backdropSV.value = withTiming(1, { duration: 220 });
-      motionField.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
+      motionDepth.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
     } else if (isVisible) {
+      Keyboard.dismiss();
       const offscreenY = Math.max(windowHeight * 0.72, sheetHeightSV.value + 64);
       backdropSV.value = withTiming(0, { duration: 190 });
-      motionField.sheetProgress.value = withSpring(0, SPRING_PRESETS.settle);
+      if (!isPhase5SheetCurrentlyOpen()) {
+        motionDepth.sheetProgress.value = withSpring(0, SPRING_PRESETS.settle);
+      }
       translateYSV.value = withSpring(offscreenY, SPRING_PRESETS.settle, (finished) => {
         'worklet';
         if (finished) {
@@ -114,25 +141,11 @@ export function PhysicsSheetPortal({
     backdropSV,
     finalizeUnmount,
     isVisible,
-    motionField.sheetProgress,
+    motionDepth.sheetProgress,
     sheetHeightSV,
     translateYSV,
     windowHeight,
   ]);
-
-  // Android hardware Back button interception while any root-portal sheet is open
-  useEffect(() => {
-    if (!activeSheet) return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (useSheetStore.getState().stack.length > 0) {
-        goBackSheet();
-      } else {
-        closeSheet();
-      }
-      return true;
-    });
-    return () => sub.remove();
-  }, [activeSheet, closeSheet, goBackSheet]);
 
   const handleSheetLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -148,18 +161,21 @@ export function PhysicsSheetPortal({
     () =>
       Gesture.Pan()
         .activeOffsetY([-6, 6])
+        .onStart(() => {
+          'worklet';
+          scheduleOnRN(dismissKeyboardFromWorklet);
+        })
         .onUpdate((event) => {
           'worklet';
           const dy = event.translationY;
           if (dy < 0) {
-            // Hyperbolic upward overscroll past 0
             translateYSV.value = rubberBand(dy, 28, 0.45);
           } else {
             translateYSV.value = dy;
             const h = Math.max(180, sheetHeightSV.value);
             const openRatio = Math.max(0, Math.min(1, 1 - dy / h));
             backdropSV.value = openRatio;
-            motionField.sheetProgress.value = openRatio;
+            motionDepth.sheetProgress.value = openRatio;
           }
         })
         .onEnd((event) => {
@@ -175,10 +191,17 @@ export function PhysicsSheetPortal({
           } else {
             translateYSV.value = withSpring(0, SPRING_PRESETS.settle);
             backdropSV.value = withTiming(1, { duration: 160 });
-            motionField.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
+            motionDepth.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
           }
         }),
-    [backdropSV, dismissWithFeedback, motionField.sheetProgress, sheetHeightSV, translateYSV]
+    [
+      backdropSV,
+      dismissKeyboardFromWorklet,
+      dismissWithFeedback,
+      motionDepth.sheetProgress,
+      sheetHeightSV,
+      translateYSV,
+    ]
   );
 
   const backdropAnimatedStyle = useAnimatedStyle(() => ({
@@ -186,7 +209,7 @@ export function PhysicsSheetPortal({
   }));
 
   const sheetAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: translateYSV.value }],
+    transform: [{ translateY: translateYSV.value - keyboardLiftSV.value }],
   }));
 
   const handleBarAnimatedStyle = useAnimatedStyle(() => ({
@@ -198,24 +221,28 @@ export function PhysicsSheetPortal({
   }
 
   const descriptor = resolveSheet(renderedSheet);
-  const maxSheetHeight = Math.round(windowHeight - Math.max(insets.top, 24) - 24);
+  const maxSheetHeight = Math.max(
+    280,
+    Math.round(windowHeight - Math.max(insets.top, 24) - 24 - keyboardHeight * 0.85)
+  );
 
   return (
     <View
       style={styles.portalRoot}
       pointerEvents={activeSheet ? 'auto' : 'none'}
-      accessibilityViewIsModal
+      accessibilityViewIsModal={Boolean(activeSheet)}
     >
       {/* Dimmed Backdrop */}
       <Pressable
-        style={StyleSheet.absoluteFill}
+        style={styles.fullFill}
+        disabled={!activeSheet}
         onPress={dismissWithFeedback}
         accessibilityRole="button"
         accessibilityLabel="Dismiss bottom sheet"
       >
         <Animated.View
           style={[
-            StyleSheet.absoluteFill,
+            styles.fullFill,
             { backgroundColor: palette.scrim },
             backdropAnimatedStyle,
           ]}
@@ -233,7 +260,8 @@ export function PhysicsSheetPortal({
             borderTopRightRadius: RADII.sheet,
             backgroundColor: palette.elevated,
             borderColor: palette.borderStrong,
-            paddingBottom: Math.max(insets.bottom, 16) + 8,
+            paddingBottom:
+              keyboardHeight > 0 ? 12 : Math.max(insets.bottom, 16) + 8,
           },
           sheetAnimatedStyle,
         ]}
@@ -242,11 +270,11 @@ export function PhysicsSheetPortal({
           colors={palette.elevatedGradient}
           start={{ x: 0.5, y: 0 }}
           end={{ x: 0.5, y: 1 }}
-          style={StyleSheet.absoluteFill}
+          style={styles.fullFill}
           pointerEvents="none"
         />
 
-        {/* 1dp top specular lip */}
+        {/* 1px top specular hairline */}
         <View
           pointerEvents="none"
           style={[styles.topLip, { backgroundColor: palette.topSpecularLip }]}
@@ -255,7 +283,6 @@ export function PhysicsSheetPortal({
         {/* Drag-to-dismiss header zone */}
         <GestureDetector gesture={dragDismissGesture}>
           <View style={styles.dragHeaderZone}>
-            {/* Exact anatomy: 10dp top pad + 38x4dp grab handle */}
             <Animated.View
               style={[
                 styles.grabHandle,
@@ -264,13 +291,12 @@ export function PhysicsSheetPortal({
               ]}
             />
 
-            {/* 12dp gap + Fraunces title left + 36x36 circular X close right */}
             <View style={styles.titleRow}>
               <View style={styles.titleLeft}>
                 {stackDepth > 0 ? (
                   <Pressable
                     onPress={handleBackStep}
-                    hitSlop={8}
+                    hitSlop={6}
                     accessibilityRole="button"
                     accessibilityLabel="Go back to previous sheet"
                     style={[
@@ -288,6 +314,7 @@ export function PhysicsSheetPortal({
                 <View style={styles.titleStack}>
                   <Text
                     numberOfLines={1}
+                    maxFontSizeMultiplier={1.35}
                     style={[styles.sheetTitle, { color: palette.textPrimary }]}
                   >
                     {descriptor.title}
@@ -295,6 +322,7 @@ export function PhysicsSheetPortal({
                   {descriptor.subtitle ? (
                     <Text
                       numberOfLines={1}
+                      maxFontSizeMultiplier={1.35}
                       style={[styles.sheetSubtitle, { color: palette.textMuted }]}
                     >
                       {descriptor.subtitle}
@@ -305,7 +333,7 @@ export function PhysicsSheetPortal({
 
               <Pressable
                 onPress={dismissWithFeedback}
-                hitSlop={8}
+                hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel="Close sheet"
                 style={[
@@ -331,6 +359,13 @@ export function PhysicsSheetPortal({
 }
 
 const styles = StyleSheet.create({
+  fullFill: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   portalRoot: {
     position: 'absolute',
     top: 0,
@@ -358,12 +393,12 @@ const styles = StyleSheet.create({
   },
   dragHeaderZone: {
     paddingTop: 10,
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingBottom: 14,
   },
   grabHandle: {
     alignSelf: 'center',
-    width: 38,
+    width: 36,
     height: 4,
     borderRadius: 2,
     marginBottom: 12,
@@ -409,7 +444,7 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   body: {
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingTop: 16,
   },
 });

@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 import { Check, Moon, Smartphone, Sun, Volume2, VolumeX, Vibrate } from 'lucide-react-native';
 import {
+  compareWeightEntriesChrono,
   computeAnatomy14Recovery,
   EXERCISE_CATALOG,
   formatBodyweight,
@@ -37,7 +38,7 @@ import {
   type AnatomyRegionId,
 } from '../../graphics/anatomy/anatomyVectors';
 import { RecessedWell, ScrubbableRail, TactileButton } from '../../kit';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useSheetStore } from '../../state/sheetStore';
@@ -70,18 +71,19 @@ export function LogWeightSheetBody(): React.ReactElement {
   const [weightText, setWeightText] = useState<string>(initialDisplay);
   const [noteText, setNoteText] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const parsedValue = Number(weightText.replace(',', '.').trim());
   const isValid = Number.isFinite(parsedValue) && parsedValue > 20 && parsedValue < 500;
 
   const recentEntries = useMemo(() => {
     const list = [...(profile?.weights ?? [])];
-    list.sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+    list.sort((a, b) => compareWeightEntriesChrono(b, a));
     return list.slice(0, 4);
   }, [profile?.weights]);
 
   const handleStep = (deltaDisplay: number) => {
-    haptics.tick();
+    tactile.scrubDetent(0.95, deltaDisplay > 0 ? 1 : -1);
     const base = Number.isFinite(parsedValue) ? parsedValue : Number(initialDisplay);
     const next = Math.max(20, Math.min(450, Math.round((base + deltaDisplay) * 10) / 10));
     setWeightText(next.toFixed(1));
@@ -89,28 +91,48 @@ export function LogWeightSheetBody(): React.ReactElement {
 
   const handleSave = async () => {
     if (!isValid || saving) {
-      haptics.error();
+      tactile.validationReject();
       return;
     }
     setSaving(true);
+    setErrorMsg(null);
     Keyboard.dismiss();
-    const kg = Math.round(unitToKg(parsedValue, unit) * 100) / 100;
-    await logWeightEntry({
-      weightKg: kg,
-      dateKey: todayKey,
-      note: noteText.trim() || undefined,
-    });
-    haptics.success();
-    setSaving(false);
-    closeSheet();
+    try {
+      const kg = Math.round(unitToKg(parsedValue, unit) * 100) / 100;
+      await logWeightEntry({
+        weightKg: kg,
+        dateKey: todayKey,
+        note: noteText.trim() || undefined,
+      });
+      tactile.setLatch(1.0, false);
+      closeSheet();
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to save weigh-in. Please try again.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       showsVerticalScrollIndicator={false}
       contentContainerStyle={styles.sheetScrollBody}
     >
+      {errorMsg ? (
+        <View
+          style={[
+            styles.errorBanner,
+            { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+          ]}
+        >
+          <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMsg}</Text>
+        </View>
+      ) : null}
       <RecessedWell radius={16} padding={14}>
         <View style={styles.weightInputRow}>
           <TactileButton
@@ -218,7 +240,7 @@ export interface MuscleDetailSheetBodyProps {
 export function MuscleDetailSheetBody({
   regionId,
 }: MuscleDetailSheetBodyProps): React.ReactElement {
-  const { palette, isDark } = useTheme();
+  const { palette } = useTheme();
   const profile = useActiveSessionStore((s) => s.profile);
   const gymSetup = usePreferencesStore((s) => s.gymSetup);
 
@@ -250,12 +272,8 @@ export function MuscleDetailSheetBody({
   const statusColor = isFresh
     ? palette.accentBright
     : isRecovering
-      ? isDark
-        ? '#D48754'
-        : '#D87E45'
-      : isDark
-        ? '#DE505B'
-        : '#D64550';
+      ? palette.warningText
+      : palette.dangerText;
 
   const horizonText = isFresh
     ? 'Ready to train now'
@@ -263,6 +281,8 @@ export function MuscleDetailSheetBody({
 
   return (
     <ScrollView
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       showsVerticalScrollIndicator={false}
       contentContainerStyle={styles.sheetScrollBodyPadded}
     >
@@ -393,6 +413,7 @@ export function QuickProfileSheetBody({
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       showsVerticalScrollIndicator={false}
       contentContainerStyle={styles.sheetScrollBodyPadded}
     >
@@ -515,9 +536,12 @@ export function QuickProfileSheetBody({
         <Text style={[styles.sectionEyebrow, { color: palette.textMuted }]}>FEEDBACK</Text>
         <View style={styles.chipWrapRow}>
           <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: hapticsEnabled }}
             onPress={() => {
-              haptics.light();
-              void updateProfile({ hapticsEnabled: !hapticsEnabled });
+              const next = !hapticsEnabled;
+              void updateProfile({ hapticsEnabled: next });
+              if (next) tactile.magneticSnap();
             }}
             style={[
               styles.toggleChip,
@@ -544,9 +568,12 @@ export function QuickProfileSheetBody({
           </Pressable>
 
           <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: soundEnabled }}
             onPress={() => {
-              haptics.light();
-              void setSoundLevel(soundEnabled ? 'off' : 'subtle');
+              const nextLevel = soundEnabled ? 'off' : 'subtle';
+              void setSoundLevel(nextLevel);
+              if (nextLevel !== 'off') void tactile.previewSoundLevel(nextLevel);
             }}
             style={[
               styles.toggleChip,
@@ -733,5 +760,16 @@ const styles = StyleSheet.create({
   toggleChipText: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
     fontSize: 12.5,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  errorText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 12.5,
+    lineHeight: 17,
   },
 });

@@ -75,15 +75,26 @@ export interface HakiPalette {
   readonly ctaPressedBg: string;
   readonly ctaText: string;
 
-  /** Earned Mineral Sage (completed sets, PRs, earned progress) */
+  /** Earned Mineral Sage (completed sets, earned progress) */
   readonly accent: string;
   readonly accentBright: string;
   readonly accentSoft: string;
   readonly accentBorder: string;
   readonly accentInk: string;
 
+  /** Warm Anodized Copper (PR pace, active calibration beam, kinetic blooms) */
+  readonly copper: string;
+  readonly copperSoft: string;
+  readonly copperText: string;
+
+  /** Calibrated Amber/Copper Warning (WCAG 2.2 AA compliant text & tint) */
+  readonly warning: string;
+  readonly warningSoft: string;
+  readonly warningText: string;
+
   /** Muted Crimson (destructive actions & swipe delete tray) */
   readonly danger: string;
+  readonly dangerText: string;
   readonly dangerSoft: string;
   readonly dangerBorder: string;
   readonly dangerInk: string;
@@ -93,11 +104,11 @@ export interface HakiPalette {
   /** Grab handle & specular sweep highlights */
   readonly grabHandle: string;
   readonly specularSweep: readonly [string, string, string];
-  /** Ambient Skia wave stroke color */
+  /** Ambient canvas stroke color */
   readonly waveStroke: string;
-  /** Ambient Skia wave rest opacity (strictly 0.00 in Dark Carbon) */
+  /** Ambient canvas rest opacity (strictly 0.00 in Dark Carbon) */
   readonly waveRestAlpha: number;
-  /** Ambient Skia wave peak opacity under active impulse */
+  /** Ambient canvas peak opacity under active impulse */
   readonly wavePeakAlpha: number;
   /** Native iOS/Android drop shadow color */
   readonly shadowColor: string;
@@ -109,11 +120,11 @@ export const DARK_CARBON_PALETTE: HakiPalette = {
   mode: 'dark',
   isDark: true,
 
-  bg: '#0D0E10',
-  surface: '#151619',
-  surfaceGradient: ['#191B1F', '#131417'] as const,
-  elevated: '#1C1E22',
-  elevatedGradient: ['#22252B', '#191B1F'] as const,
+  bg: '#0B0C0F',
+  surface: '#14161C',
+  surfaceGradient: ['#181B22', '#12141A'] as const,
+  elevated: '#1C1E24',
+  elevatedGradient: ['#22252D', '#181A20'] as const,
   well: '#090A0C',
   wellTopShadow: ['rgba(0,0,0,0.56)', 'rgba(0,0,0,0)'] as const,
   wellBottomLip: 'rgba(255,255,255,0.065)',
@@ -126,27 +137,36 @@ export const DARK_CARBON_PALETTE: HakiPalette = {
   hairline: 'rgba(243,241,234,0.065)',
 
   textPrimary: '#F3F1EA',
-  textSecondary: 'rgba(243,241,234,0.68)',
-  textMuted: 'rgba(243,241,234,0.46)',
-  textDisabled: 'rgba(243,241,234,0.28)',
+  textSecondary: 'rgba(243,241,234,0.72)',
+  textMuted: 'rgba(243,241,234,0.56)',
+  textDisabled: 'rgba(243,241,234,0.34)',
 
   ctaBg: '#F3F1EA',
   ctaPressedBg: '#E4E0D5',
-  ctaText: '#0D0E10',
+  ctaText: '#0B0C0F',
 
   accent: '#5E9474',
-  accentBright: '#69A883',
+  accentBright: '#6BBF94',
   accentSoft: 'rgba(94,148,116,0.16)',
-  accentBorder: 'rgba(105,168,131,0.34)',
-  accentInk: '#0D0E10',
+  accentBorder: 'rgba(107,191,148,0.34)',
+  accentInk: '#0B0C0F',
 
-  danger: '#DF525B',
-  dangerSoft: 'rgba(223,82,91,0.16)',
-  dangerBorder: 'rgba(223,82,91,0.36)',
+  copper: '#D48754',
+  copperSoft: 'rgba(212,135,84,0.14)',
+  copperText: '#E29E6E',
+
+  warning: '#E09860',
+  warningSoft: 'rgba(224,152,96,0.14)',
+  warningText: '#EBAA75',
+
+  danger: '#C23B45',
+  dangerText: '#F0717A',
+  dangerSoft: 'rgba(194,59,69,0.16)',
+  dangerBorder: 'rgba(240,113,122,0.36)',
   dangerInk: '#FAF8F4',
 
-  scrim: 'rgba(5,6,8,0.64)',
-  grabHandle: 'rgba(243,241,234,0.22)',
+  scrim: 'rgba(5,6,8,0.42)',
+  grabHandle: 'rgba(243,241,234,0.24)',
   specularSweep: [
     'rgba(255,255,255,0)',
     'rgba(255,255,255,0.34)',
@@ -164,44 +184,53 @@ export const DAYLIGHT_PAPER_PALETTE: HakiPalette = {
   mode: 'light',
   isDark: false,
 
-  bg: '#F1EDE4',
-  surface: '#FAF8F4',
-  surfaceGradient: ['#FCFBF8', '#F6F3EC'] as const,
+  bg: '#F4F2EC',
+  surface: '#FAF9F5',
+  surfaceGradient: ['#FDFCF9', '#F6F4EE'] as const,
   elevated: '#FFFFFF',
-  elevatedGradient: ['#FFFFFF', '#FAF8F4'] as const,
-  well: '#E3DDD1',
+  elevatedGradient: ['#FFFFFF', '#FAF9F5'] as const,
+  well: '#E5E0D5',
   wellTopShadow: ['rgba(20,21,24,0.13)', 'rgba(20,21,24,0)'] as const,
-  wellBottomLip: 'rgba(255,255,255,0.85)',
+  wellBottomLip: 'rgba(255,255,255,0.88)',
 
   topSpecularLip: 'rgba(255,255,255,0.90)',
   pressWash: 'rgba(20,21,24,0.035)',
 
-  border: 'rgba(20,21,24,0.09)',
-  borderStrong: 'rgba(20,21,24,0.17)',
-  hairline: 'rgba(20,21,24,0.07)',
+  border: 'rgba(20,21,24,0.095)',
+  borderStrong: 'rgba(20,21,24,0.18)',
+  hairline: 'rgba(20,21,24,0.075)',
 
   textPrimary: '#141518',
-  textSecondary: 'rgba(20,21,24,0.66)',
-  textMuted: 'rgba(20,21,24,0.46)',
-  textDisabled: 'rgba(20,21,24,0.28)',
+  textSecondary: 'rgba(20,21,24,0.72)',
+  textMuted: 'rgba(20,21,24,0.64)',
+  textDisabled: 'rgba(20,21,24,0.34)',
 
   ctaBg: '#141518',
   ctaPressedBg: '#25272C',
-  ctaText: '#FAF8F4',
+  ctaText: '#FAF9F5',
 
   accent: '#2F6D4F',
-  accentBright: '#367D5B',
-  accentSoft: 'rgba(47,109,79,0.12)',
-  accentBorder: 'rgba(47,109,79,0.28)',
-  accentInk: '#FAF8F4',
+  accentBright: '#2A694B',
+  accentSoft: 'rgba(42,105,75,0.12)',
+  accentBorder: 'rgba(42,105,75,0.28)',
+  accentInk: '#FAF9F5',
 
-  danger: '#B83B42',
-  dangerSoft: 'rgba(184,59,66,0.11)',
-  dangerBorder: 'rgba(184,59,66,0.28)',
-  dangerInk: '#FAF8F4',
+  copper: '#B85D2A',
+  copperSoft: 'rgba(184,93,42,0.12)',
+  copperText: '#9E4B1E',
 
-  scrim: 'rgba(20,21,24,0.42)',
-  grabHandle: 'rgba(20,21,24,0.20)',
+  warning: '#9A561E',
+  warningSoft: 'rgba(154,86,30,0.12)',
+  warningText: '#8C4B16',
+
+  danger: '#A62F37',
+  dangerText: '#A62F37',
+  dangerSoft: 'rgba(166,47,55,0.11)',
+  dangerBorder: 'rgba(166,47,55,0.28)',
+  dangerInk: '#FAF9F5',
+
+  scrim: 'rgba(20,21,24,0.24)',
+  grabHandle: 'rgba(20,21,24,0.22)',
   specularSweep: [
     'rgba(255,255,255,0)',
     'rgba(255,255,255,0.42)',

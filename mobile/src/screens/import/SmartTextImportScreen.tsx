@@ -10,8 +10,18 @@
  * - Lossless Undo Import (`undoImportBatch`) restoring previous baselines & removing added sessions
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Check,
@@ -42,14 +52,28 @@ import type {
 import type { ExerciseDefinition, WeightUnit } from '../../domain/types';
 import { MachinedCard, RecessedWell, TactileButton } from '../../kit';
 import { pickImportDocument } from '../../native/files';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
+import { capturePreDestructiveVaultSnapshot } from '../../native/vaultBackupService';
+import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
-import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
+import {
+  NATIVE_FONT_FAMILY,
+  SPACING,
+  TABULAR_NUMS_STYLE,
+  useTheme,
+} from '../../theme';
 import {
   formatExerciseCountLabel,
   formatSessionCountLabel,
   REAL_WORLD_PHONE_NOTE_FIXTURE,
 } from '../shared/phase6Helpers';
+import {
+  parseDurationDraft,
+  parseRepsDraft,
+  parseWeightDraft,
+  sanitizeDecimalInput,
+  sanitizeIntegerInput,
+} from './importDraftNumeric';
 
 export interface SmartTextImportScreenProps {
   readonly initialMode?: ImportMode;
@@ -111,7 +135,9 @@ export function SmartTextImportScreen({
 }: SmartTextImportScreenProps): React.ReactElement {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const { registerOverlayBackHandler } = usePhase5Overlay();
   const profile = useActiveSessionStore((s) => s.profile);
+  const getRepository = useActiveSessionStore((s) => s.getRepository);
   const commitSmartImport = useActiveSessionStore((s) => s.commitSmartImport);
   const undoImportBatch = useActiveSessionStore((s) => s.undoImportBatch);
 
@@ -129,6 +155,9 @@ export function SmartTextImportScreen({
 
   const [detectedFormat, setDetectedFormat] = useState<ParseResult['detectedFormat']>('freeform');
   const [sessions, setSessions] = useState<ParsedSession[]>([]);
+  const [weightDrafts, setWeightDrafts] = useState<Record<string, string>>({});
+  const [repsDrafts, setRepsDrafts] = useState<Record<string, string>>({});
+  const [durationDrafts, setDurationDrafts] = useState<Record<string, string>>({});
   const [batchUnit, setBatchUnit] = useState<WeightUnit>(defaultUnit);
   const [seedPR, setSeedPR] = useState<boolean>(false);
   const [markTodayComplete, setMarkTodayComplete] = useState<boolean>(true);
@@ -142,6 +171,20 @@ export function SmartTextImportScreen({
     readonly baselinesUpdated: number;
   } | null>(null);
   const [undoing, setUndoing] = useState<boolean>(false);
+
+  // Back press in preview step returns to input step cleanly (`UX-013`)
+  useEffect(() => {
+    registerOverlayBackHandler(() => {
+      if (step === 'preview') {
+        tactile.glide(false);
+        setPickingBlockKey(null);
+        setStep('input');
+        return true;
+      }
+      return false;
+    });
+    return () => registerOverlayBackHandler(null);
+  }, [registerOverlayBackHandler, step]);
 
   const allCatalogExercises = useMemo(
     () => [...customExercises, ...EXERCISE_CATALOG],
@@ -178,12 +221,13 @@ export function SmartTextImportScreen({
     const res = await pickImportDocument();
     if (res.status === 'picked' && res.text !== null) {
       setRawText(res.text);
-      haptics.light();
+      tactile.scrubDetent(1.0, 1);
       setNotice({
         tone: 'info',
         text: `Loaded ${res.name ?? 'file'}. Review or tap Preview & Edit.`,
       });
     } else if (res.status === 'unsupported_format' || res.status === 'failed') {
+      tactile.validationReject();
       setNotice({ tone: 'err', text: res.message ?? 'Could not read that file.' });
     }
   }, []);
@@ -191,6 +235,7 @@ export function SmartTextImportScreen({
   const handleParse = useCallback(() => {
     const trimmed = rawText.trim();
     if (!trimmed) {
+      tactile.validationReject();
       setNotice({
         tone: 'err',
         text: 'Paste your workout notes or load a CSV file first.',
@@ -214,6 +259,7 @@ export function SmartTextImportScreen({
       0
     );
     if (parsedSessions.length === 0 || totalParsedSets === 0) {
+      tactile.validationReject();
       setNotice({
         tone: 'err',
         text: 'No exercises with sets were recognized. Try adding weights and reps like "Bench press 80kg x8".',
@@ -222,16 +268,20 @@ export function SmartTextImportScreen({
     }
     setDetectedFormat(parsed.detectedFormat);
     setSessions(parsedSessions);
+    setWeightDrafts({});
+    setRepsDrafts({});
+    setDurationDrafts({});
     setBatchUnit(defaultUnit);
     setPickingBlockKey(null);
     setStep('preview');
-    haptics.medium();
+    tactile.glide(true);
   }, [customExercises, defaultUnit, rawText, workouts]);
 
   const handleSwitchBatchUnit = useCallback(
     (nextUnit: WeightUnit) => {
       if (nextUnit === batchUnit) return;
       setBatchUnit(nextUnit);
+      setWeightDrafts({});
       setSessions((prev) =>
         prev.map((sess) => ({
           ...sess,
@@ -245,7 +295,7 @@ export function SmartTextImportScreen({
           })),
         }))
       );
-      haptics.light();
+      tactile.scrubDetent(1.0, 0);
     },
     [batchUnit]
   );
@@ -321,6 +371,9 @@ export function SmartTextImportScreen({
         }
       }
 
+      // Capture silent pre-destructive safety snapshot before committing bulk import (R4.1)
+      await capturePreDestructiveVaultSnapshot(getRepository());
+
       const activeProgram = profile?.program ?? null;
       const result = await commitSmartImport({
         mode,
@@ -334,8 +387,9 @@ export function SmartTextImportScreen({
       });
       setCommittedSummary(result);
       setStep('committed');
-      haptics.success();
+      tactile.setLatch(1.0, false);
     } catch (err) {
+      tactile.validationReject();
       setNotice({
         tone: 'err',
         text: err instanceof Error ? err.message : 'Unable to save imported data.',
@@ -348,6 +402,7 @@ export function SmartTextImportScreen({
     commitSmartImport,
     committing,
     customExercises,
+    getRepository,
     markTodayComplete,
     mode,
     profile?.program,
@@ -361,7 +416,7 @@ export function SmartTextImportScreen({
     try {
       const ok = await undoImportBatch(committedSummary.batchId);
       if (ok) {
-        haptics.medium();
+        tactile.hydraulicRelease();
         setCommittedSummary(null);
         setStep('preview');
         setNotice({
@@ -369,6 +424,12 @@ export function SmartTextImportScreen({
           text: 'Import undone. Previous weights and history were restored.',
         });
       }
+    } catch (err) {
+      tactile.validationReject();
+      setNotice({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Unable to undo this import.',
+      });
     } finally {
       setUndoing(false);
     }
@@ -390,8 +451,19 @@ export function SmartTextImportScreen({
         ]}
       >
         <Pressable
-          onPress={onBack}
-          accessibilityLabel="Back"
+          onPress={() => {
+            if (step === 'preview') {
+              tactile.glide(false);
+              setPickingBlockKey(null);
+              setStep('input');
+              return;
+            }
+            tactile.glide(false);
+            onBack();
+          }}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={step === 'preview' ? 'Back to notes input' : 'Back'}
           style={[
             styles.backBtn,
             { backgroundColor: palette.elevated, borderColor: palette.hairline },
@@ -409,77 +481,85 @@ export function SmartTextImportScreen({
         </View>
       </View>
 
-      <ScrollView
+      <KeyboardAvoidingView
         style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom + 28, 36) },
-        ]}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* Mode Selector */}
-        {step !== 'committed' ? (
-          <View style={styles.modeSection}>
-            <View style={styles.modeRow}>
-              {MODE_OPTIONS.map((opt) => {
-                const selected = mode === opt.id;
-                return (
-                  <Pressable
-                    key={opt.id}
-                    onPress={() => {
-                      setMode(opt.id);
-                      haptics.light();
-                    }}
-                    style={[
-                      styles.modePill,
-                      {
-                        backgroundColor: selected ? palette.accent : palette.elevated,
-                        borderColor: selected ? palette.accent : palette.hairline,
-                      },
-                    ]}
-                  >
-                    <Text
-                      numberOfLines={1}
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: Math.max(insets.bottom + 28, 36) },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Mode Selector */}
+          {step !== 'committed' ? (
+            <View style={styles.modeSection}>
+              <View style={styles.modeRow}>
+                {MODE_OPTIONS.map((opt) => {
+                  const selected = mode === opt.id;
+                  return (
+                    <Pressable
+                      key={opt.id}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected, checked: selected }}
+                      onPress={() => {
+                        setMode(opt.id);
+                        tactile.scrubDetent(1.0, 0);
+                      }}
                       style={[
-                        styles.modePillText,
-                        { color: selected ? palette.accentInk : palette.textPrimary },
+                        styles.modePill,
+                        {
+                          backgroundColor: selected ? palette.accent : palette.elevated,
+                          borderColor: selected ? palette.accent : palette.hairline,
+                        },
                       ]}
                     >
-                      {opt.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
+                      <Text
+                        style={[
+                          styles.modePillText,
+                          { color: selected ? palette.accentInk : palette.textPrimary },
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Text style={[styles.modeDesc, { color: palette.textMuted }]}>
+                {activeModeMeta.desc}
+              </Text>
             </View>
-            <Text style={[styles.modeDesc, { color: palette.textMuted }]}>
-              {activeModeMeta.desc}
-            </Text>
-          </View>
-        ) : null}
+          ) : null}
 
-        {/* Single Inline Notice / Error Banner */}
-        {notice ? (
-          <View
-            style={[
-              styles.noticeBanner,
-              {
-                backgroundColor:
-                  notice.tone === 'err' ? palette.dangerSoft : palette.accentSoft,
-                borderColor: notice.tone === 'err' ? palette.danger : palette.accent,
-              },
-            ]}
-          >
-            <Text
+          {/* Single Inline Notice / Error Banner */}
+          {notice ? (
+            <View
               style={[
-                styles.noticeText,
-                { color: notice.tone === 'err' ? palette.danger : palette.accentBright },
+                styles.noticeBanner,
+                {
+                  backgroundColor:
+                    notice.tone === 'err' ? palette.dangerSoft : palette.accentSoft,
+                  borderColor: notice.tone === 'err' ? palette.danger : palette.accent,
+                },
               ]}
             >
-              {notice.text}
-            </Text>
-          </View>
-        ) : null}
+              <Text
+                style={[
+                  styles.noticeText,
+                  {
+                    color: notice.tone === 'err' ? palette.dangerText : palette.accentBright,
+                  },
+                ]}
+              >
+                {notice.text}
+              </Text>
+            </View>
+          ) : null}
 
         {/* STEP 1: INPUT */}
         {step === 'input' ? (
@@ -567,7 +647,7 @@ export function SmartTextImportScreen({
                     onPress={() => {
                       setRawText(REAL_WORLD_PHONE_NOTE_FIXTURE);
                       setNotice(null);
-                      haptics.light();
+                      tactile.scrubDetent(1.0, 0);
                     }}
                     style={[
                       styles.exampleBtn,
@@ -587,7 +667,7 @@ export function SmartTextImportScreen({
                       setRawText(QUICK_BASELINE_EXAMPLE);
                       setMode('baseline');
                       setNotice(null);
-                      haptics.light();
+                      tactile.scrubDetent(1.0, 0);
                     }}
                     style={[
                       styles.exampleBtn,
@@ -607,7 +687,7 @@ export function SmartTextImportScreen({
                       setRawText(QUICK_CSV_EXAMPLE);
                       setMode('history');
                       setNotice(null);
-                      haptics.light();
+                      tactile.scrubDetent(1.0, 0);
                     }}
                     style={[
                       styles.exampleBtn,
@@ -676,9 +756,11 @@ export function SmartTextImportScreen({
 
               {mode === 'baseline' ? (
                 <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: seedPR }}
                   onPress={() => {
                     setSeedPR((v) => !v);
-                    haptics.light();
+                    tactile.scrubDetent(1.0, 0);
                   }}
                   style={[
                     styles.optionToggle,
@@ -704,9 +786,11 @@ export function SmartTextImportScreen({
 
               {mode === 'retro_session' ? (
                 <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: markTodayComplete }}
                   onPress={() => {
                     setMarkTodayComplete((v) => !v);
-                    haptics.light();
+                    tactile.scrubDetent(1.0, 0);
                   }}
                   style={[
                     styles.optionToggle,
@@ -756,13 +840,34 @@ export function SmartTextImportScreen({
                           </Text>
                           <TextInput
                             keyboardType="number-pad"
-                            value={String(sess.durationMinutes)}
+                            returnKeyType="done"
+                            onSubmitEditing={() => Keyboard.dismiss()}
+                            value={durationDrafts[sess.id] ?? String(sess.durationMinutes)}
                             onChangeText={(txt) => {
-                              const n = Math.max(1, Math.min(360, parseInt(txt, 10) || 45));
-                              updateSession(sess.id, (prev) => ({
-                                ...prev,
-                                durationMinutes: n,
-                              }));
+                              const cleaned = sanitizeIntegerInput(txt);
+                              setDurationDrafts((prev) => ({ ...prev, [sess.id]: cleaned }));
+                              if (cleaned !== '') {
+                                const n = parseDurationDraft(cleaned, sess.durationMinutes);
+                                updateSession(sess.id, (prev) => ({
+                                  ...prev,
+                                  durationMinutes: n,
+                                }));
+                              }
+                            }}
+                            onBlur={() => {
+                              const raw = durationDrafts[sess.id];
+                              if (raw !== undefined) {
+                                const n = parseDurationDraft(raw, sess.durationMinutes);
+                                updateSession(sess.id, (prev) => ({
+                                  ...prev,
+                                  durationMinutes: n,
+                                }));
+                                setDurationDrafts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[sess.id];
+                                  return next;
+                                });
+                              }
                             }}
                             style={[
                               styles.retroInput,
@@ -781,6 +886,8 @@ export function SmartTextImportScreen({
                           </Text>
                           <TextInput
                             value={sess.completedTime}
+                            returnKeyType="done"
+                            onSubmitEditing={() => Keyboard.dismiss()}
                             onChangeText={(txt) =>
                               updateSession(sess.id, (prev) => ({
                                 ...prev,
@@ -809,17 +916,18 @@ export function SmartTextImportScreen({
                           ...prev,
                           skipDuplicate: !prev.skipDuplicate,
                         }));
-                        haptics.light();
+                        tactile.scrubDetent(1.0, 0);
                       }}
+                      accessibilityRole="button"
                       style={[
                         styles.dupBanner,
                         {
-                          backgroundColor: 'rgba(212, 135, 84, 0.14)',
-                          borderColor: '#D48754',
+                          backgroundColor: palette.warningSoft,
+                          borderColor: palette.warning,
                         },
                       ]}
                     >
-                      <Text style={[styles.dupText, { color: '#D48754' }]}>
+                      <Text style={[styles.dupText, { color: palette.warningText }]}>
                         Possible duplicate ({sess.duplicateReason ?? 'already logged'}) —{' '}
                         {sess.skipDuplicate ? 'Skipping' : 'Will import anyway'}
                       </Text>
@@ -919,7 +1027,7 @@ export function SmartTextImportScreen({
                                       customName: prev.rawName,
                                     }));
                                     setPickingBlockKey(null);
-                                    haptics.light();
+                                    tactile.scrubDetent(1.0, 0);
                                   }}
                                   style={[
                                     styles.customKeepBtn,
@@ -941,59 +1049,95 @@ export function SmartTextImportScreen({
                                 </Pressable>
 
                                 <View style={styles.catalogResults}>
-                                  {filteredCatalog.slice(0, 6).map((cat) => (
-                                    <Pressable
-                                      key={cat.id}
-                                      onPress={() => {
-                                        updateBlock(sess.id, block.id, (prev) => ({
-                                          ...prev,
-                                          isCustomFallback: false,
-                                          match: {
-                                            ...prev.match,
-                                            exerciseId: cat.id,
-                                            exerciseName: cat.name,
-                                            equipment: cat.equipment,
-                                            confidence: 'high',
-                                            score: 1,
-                                          },
-                                        }));
-                                        setPickingBlockKey(null);
-                                        haptics.light();
-                                      }}
-                                      style={[
-                                        styles.catalogOption,
-                                        { borderBottomColor: palette.hairline },
-                                      ]}
-                                    >
-                                      <Text
-                                        numberOfLines={1}
-                                        style={[
-                                          styles.catalogOptionName,
-                                          { color: palette.textPrimary },
-                                        ]}
-                                      >
-                                        {cat.name}
-                                      </Text>
+                                  {filteredCatalog.length === 0 ? (
+                                    <View style={styles.emptySearchWrap}>
                                       <Text
                                         style={[
-                                          styles.catalogOptionMeta,
+                                          styles.emptySearchText,
                                           { color: palette.textMuted },
                                         ]}
                                       >
-                                        {cat.equipment}
+                                        No exercises match "{catalogSearch.trim()}".
                                       </Text>
-                                    </Pressable>
-                                  ))}
+                                      <Pressable
+                                        onPress={() => setCatalogSearch('')}
+                                        hitSlop={6}
+                                        accessibilityRole="button"
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.emptySearchClear,
+                                            { color: palette.accentBright },
+                                          ]}
+                                        >
+                                          Clear search
+                                        </Text>
+                                      </Pressable>
+                                    </View>
+                                  ) : (
+                                    filteredCatalog.slice(0, 6).map((cat) => (
+                                      <Pressable
+                                        key={cat.id}
+                                        onPress={() => {
+                                          updateBlock(sess.id, block.id, (prev) => ({
+                                            ...prev,
+                                            isCustomFallback: false,
+                                            match: {
+                                              ...prev.match,
+                                              exerciseId: cat.id,
+                                              exerciseName: cat.name,
+                                              equipment: cat.equipment,
+                                              confidence: 'high',
+                                              score: 1,
+                                            },
+                                          }));
+                                          setPickingBlockKey(null);
+                                          tactile.scrubDetent(1.0, 1);
+                                        }}
+                                        style={[
+                                          styles.catalogOption,
+                                          { borderBottomColor: palette.hairline },
+                                        ]}
+                                      >
+                                        <Text
+                                          numberOfLines={1}
+                                          style={[
+                                            styles.catalogOptionName,
+                                            { color: palette.textPrimary },
+                                          ]}
+                                        >
+                                          {cat.name}
+                                        </Text>
+                                        <Text
+                                          style={[
+                                            styles.catalogOptionMeta,
+                                            { color: palette.textMuted },
+                                          ]}
+                                        >
+                                          {cat.equipment}
+                                        </Text>
+                                      </Pressable>
+                                    ))
+                                  )}
                                 </View>
                               </View>
                             ) : null}
 
                             <View style={styles.setList}>
                               {block.sets.map((st, idx) => {
-                                const displayVal =
+                                const canonicalWeightStr =
                                   st.weightKg !== null
                                     ? String(Math.round(kgToUnit(st.weightKg, batchUnit) * 10) / 10)
                                     : '';
+                                const weightVal =
+                                  weightDrafts[st.id] !== undefined
+                                    ? weightDrafts[st.id]!
+                                    : canonicalWeightStr;
+                                const repsVal =
+                                  repsDrafts[st.id] !== undefined
+                                    ? repsDrafts[st.id]!
+                                    : String(st.reps);
+
                                 return (
                                   <View key={st.id} style={styles.setRow}>
                                     <Text
@@ -1007,29 +1151,38 @@ export function SmartTextImportScreen({
                                     </Text>
                                     <TextInput
                                       keyboardType="decimal-pad"
-                                      value={displayVal}
+                                      returnKeyType="done"
+                                      onSubmitEditing={() => Keyboard.dismiss()}
+                                      value={weightVal}
                                       placeholder="BW"
                                       placeholderTextColor={palette.textDisabled}
+                                      accessibilityLabel={`${resolvedName} set ${idx + 1} weight in ${batchUnit}`}
                                       onChangeText={(txt) => {
-                                        const cleaned = txt.replace(/[^0-9.]/g, '');
-                                        const parsedNum = cleaned ? parseFloat(cleaned) : null;
-                                        const nextKg =
-                                          parsedNum !== null && Number.isFinite(parsedNum)
-                                            ? unitToKg(parsedNum, batchUnit)
-                                            : null;
-                                        updateBlock(sess.id, block.id, (prev) => ({
-                                          ...prev,
-                                          sets: prev.sets.map((sItem) =>
-                                            sItem.id === st.id
-                                              ? {
-                                                  ...sItem,
-                                                  weightKg: nextKg,
-                                                  displayWeight: parsedNum,
-                                                  unit: batchUnit,
-                                                }
-                                              : sItem
-                                          ),
-                                        }));
+                                        const cleaned = sanitizeDecimalInput(txt);
+                                        setWeightDrafts((prev) => ({ ...prev, [st.id]: cleaned }));
+                                        const parsed = parseWeightDraft(cleaned, batchUnit);
+                                        if (parsed.valid) {
+                                          updateBlock(sess.id, block.id, (prev) => ({
+                                            ...prev,
+                                            sets: prev.sets.map((sItem) =>
+                                              sItem.id === st.id
+                                                ? {
+                                                    ...sItem,
+                                                    weightKg: parsed.weightKg,
+                                                    displayWeight: parsed.displayWeight,
+                                                    unit: batchUnit,
+                                                  }
+                                                : sItem
+                                            ),
+                                          }));
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        setWeightDrafts((prev) => {
+                                          const next = { ...prev };
+                                          delete next[st.id];
+                                          return next;
+                                        });
                                       }}
                                       style={[
                                         styles.setInput,
@@ -1046,20 +1199,43 @@ export function SmartTextImportScreen({
                                     </Text>
                                     <TextInput
                                       keyboardType="number-pad"
-                                      value={String(st.reps)}
+                                      returnKeyType="done"
+                                      onSubmitEditing={() => Keyboard.dismiss()}
+                                      value={repsVal}
+                                      accessibilityLabel={`${resolvedName} set ${idx + 1} reps`}
                                       onChangeText={(txt) => {
-                                        const parsedReps = Math.max(
-                                          1,
-                                          parseInt(txt.replace(/[^0-9]/g, ''), 10) || 1
-                                        );
-                                        updateBlock(sess.id, block.id, (prev) => ({
-                                          ...prev,
-                                          sets: prev.sets.map((sItem) =>
-                                            sItem.id === st.id
-                                              ? { ...sItem, reps: parsedReps }
-                                              : sItem
-                                          ),
-                                        }));
+                                        const cleaned = sanitizeIntegerInput(txt);
+                                        setRepsDrafts((prev) => ({ ...prev, [st.id]: cleaned }));
+                                        const parsedReps = parseRepsDraft(cleaned, null);
+                                        if (parsedReps !== null) {
+                                          updateBlock(sess.id, block.id, (prev) => ({
+                                            ...prev,
+                                            sets: prev.sets.map((sItem) =>
+                                              sItem.id === st.id
+                                                ? { ...sItem, reps: parsedReps }
+                                                : sItem
+                                            ),
+                                          }));
+                                        }
+                                      }}
+                                      onBlur={() => {
+                                        const raw = repsDrafts[st.id];
+                                        if (raw !== undefined) {
+                                          const safeReps = parseRepsDraft(raw, st.reps) ?? 1;
+                                          updateBlock(sess.id, block.id, (prev) => ({
+                                            ...prev,
+                                            sets: prev.sets.map((sItem) =>
+                                              sItem.id === st.id
+                                                ? { ...sItem, reps: safeReps }
+                                                : sItem
+                                            ),
+                                          }));
+                                          setRepsDrafts((prev) => {
+                                            const next = { ...prev };
+                                            delete next[st.id];
+                                            return next;
+                                          });
+                                        }
                                       }}
                                       style={[
                                         styles.setRepsInput,
@@ -1075,13 +1251,15 @@ export function SmartTextImportScreen({
                                       reps
                                     </Text>
                                     <Pressable
+                                      accessibilityRole="button"
                                       accessibilityLabel="Delete set"
+                                      hitSlop={6}
                                       onPress={() => {
                                         updateBlock(sess.id, block.id, (prev) => ({
                                           ...prev,
                                           sets: prev.sets.filter((sItem) => sItem.id !== st.id),
                                         }));
-                                        haptics.light();
+                                        tactile.hydraulicRelease();
                                       }}
                                       style={styles.deleteSetBtn}
                                     >
@@ -1145,7 +1323,8 @@ export function SmartTextImportScreen({
             </View>
           </MachinedCard>
         ) : null}
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Sticky Opaque Footer Bar */}
       {step === 'input' ? (
@@ -1218,7 +1397,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingBottom: 12,
     borderBottomWidth: 1,
   },
@@ -1232,6 +1411,7 @@ const styles = StyleSheet.create({
   },
   headerTitleCol: {
     flex: 1,
+    minWidth: 0,
     gap: 2,
   },
   headerTitle: {
@@ -1247,7 +1427,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingTop: 16,
     gap: 14,
   },
@@ -1256,20 +1436,24 @@ const styles = StyleSheet.create({
   },
   modeRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
   modePill: {
-    flex: 1,
+    flexGrow: 1,
+    minWidth: 92,
     minHeight: 38,
     borderRadius: 11,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
   },
   modePillText: {
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
-    fontSize: 11,
+    fontSize: 11.5,
+    textAlign: 'center',
   },
   modeDesc: {
     fontFamily: NATIVE_FONT_FAMILY.sansRegular,
@@ -1632,8 +1816,21 @@ const styles = StyleSheet.create({
     gap: 10,
     marginTop: 6,
   },
+  emptySearchWrap: {
+    alignItems: 'center',
+    paddingVertical: 12,
+    gap: 6,
+  },
+  emptySearchText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12.5,
+  },
+  emptySearchClear: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 12.5,
+  },
   stickyFooter: {
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingTop: 12,
     borderTopWidth: 1,
   },

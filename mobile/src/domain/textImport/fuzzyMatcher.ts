@@ -16,6 +16,10 @@ import type { ExerciseMatchCandidate, ExerciseMatchResult } from './types';
 
 const STOP_WORDS = new Set(['the', 'of', 'with', 'on', 'a', 'an', 'to', 'for', 'and', 'at']);
 
+export const MAX_MATCHER_NAME_LENGTH = 80;
+export const MAX_TOKEN_SIMILARITY_LENGTH = 48;
+const MAX_QUERY_TOKENS = 12;
+
 function tokenize(normalized: string): string[] {
   return normalized
     .split(/\s+/)
@@ -24,58 +28,120 @@ function tokenize(normalized: string): string[] {
 
 /**
  * Optimal string alignment (restricted Damerau-Levenshtein) distance for typo tolerance.
+ * Uses 3 rolling Int32Array rows (`O(min(m, n))` memory, zero 2D array allocations).
  */
 export function damerauLevenshtein(a: string, b: string): number {
-  const m = a.length;
-  const n = b.length;
-  if (m === 0) return n;
+  let s1 = a;
+  let s2 = b;
+  if (s1.length < s2.length) {
+    s1 = b;
+    s2 = a;
+  }
+  const m = s1.length;
+  const n = s2.length;
   if (n === 0) return m;
-  if (a === b) return 0;
+  if (s1 === s2) return 0;
 
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-  for (let i = 0; i <= m; i += 1) dp[i]![0] = i;
-  for (let j = 0; j <= n; j += 1) dp[0]![j] = j;
+  let prev2 = new Int32Array(n + 1);
+  let prev1 = new Int32Array(n + 1);
+  let curr = new Int32Array(n + 1);
+
+  for (let j = 0; j <= n; j += 1) {
+    prev1[j] = j;
+  }
 
   for (let i = 1; i <= m; i += 1) {
+    curr[0] = i;
+    const ca = s1.charCodeAt(i - 1);
+    const caPrev = i > 1 ? s1.charCodeAt(i - 2) : -1;
     for (let j = 1; j <= n; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      let val = Math.min(
-        dp[i - 1]![j]! + 1,
-        dp[i]![j - 1]! + 1,
-        dp[i - 1]![j - 1]! + cost,
-      );
-      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
-        val = Math.min(val, dp[i - 2]![j - 2]! + cost);
+      const cb = s2.charCodeAt(j - 1);
+      const cost = ca === cb ? 0 : 1;
+      const del = prev1[j]! + 1;
+      const ins = curr[j - 1]! + 1;
+      const sub = prev1[j - 1]! + cost;
+      let val = del < ins ? del : ins;
+      if (sub < val) val = sub;
+      if (i > 1 && j > 1 && ca === s2.charCodeAt(j - 2) && caPrev === cb) {
+        const trans = prev2[j - 2]! + cost;
+        if (trans < val) val = trans;
       }
-      dp[i]![j] = val;
+      curr[j] = val;
     }
+    const tmp = prev2;
+    prev2 = prev1;
+    prev1 = curr;
+    curr = tmp;
   }
-  return dp[m]![n]!;
+  return prev1[n]!;
 }
 
-function tokenSimilarity(a: string, b: string): number {
+export function tokenSimilarity(a: string, b: string): number {
   if (a === b) return 1;
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen === 0 || maxLen > MAX_TOKEN_SIMILARITY_LENGTH) return 0;
+  if (Math.abs(a.length - b.length) > Math.max(4, Math.floor(maxLen * 0.6))) return 0;
   if (a.length >= 3 && b.startsWith(a)) return 0.9;
   if (b.length >= 3 && a.startsWith(b)) return 0.9;
-  const maxLen = Math.max(a.length, b.length);
-  if (maxLen === 0) return 0;
   const dist = damerauLevenshtein(a, b);
   if (dist === 1 && maxLen >= 4) return 0.88;
   if (dist === 2 && maxLen >= 6) return 0.76;
   return Math.max(0, 1 - dist / maxLen);
 }
 
-function buildSearchStrings(def: ExerciseDefinition): string[] {
+interface PreparedVariant {
+  readonly normalized: string;
+  readonly tokens: readonly string[];
+}
+
+interface PreparedExercise {
+  readonly def: ExerciseDefinition;
+  readonly lowerName: string;
+  readonly hasIncline: boolean;
+  readonly variants: readonly PreparedVariant[];
+}
+
+function prepareExercise(def: ExerciseDefinition): PreparedExercise {
   const names = [def.name, ...(def.legacyNames ?? []), ...(def.aliases ?? [])];
-  return names.map((n) => normalizeExerciseLine(n)).filter(Boolean);
+  const variants: PreparedVariant[] = [];
+  for (const n of names) {
+    const norm = normalizeExerciseLine(n.slice(0, MAX_MATCHER_NAME_LENGTH)).slice(
+      0,
+      MAX_MATCHER_NAME_LENGTH
+    );
+    if (!norm) continue;
+    variants.push({
+      normalized: norm,
+      tokens: tokenize(norm),
+    });
+  }
+  const lowerName = def.name.toLowerCase();
+  return {
+    def,
+    lowerName,
+    hasIncline: /\bincline\b/.test(lowerName),
+    variants,
+  };
+}
+
+let cachedBuiltInPrepared: readonly PreparedExercise[] | null = null;
+
+function getPreparedCatalog(customExercises: readonly ExerciseDefinition[]): readonly PreparedExercise[] {
+  if (!cachedBuiltInPrepared) {
+    cachedBuiltInPrepared = getAllExercises([]).map(prepareExercise);
+  }
+  if (customExercises.length === 0) {
+    return cachedBuiltInPrepared;
+  }
+  return [...cachedBuiltInPrepared, ...customExercises.map(prepareExercise)];
 }
 
 export function matchExerciseNameOffline(
   rawName: string,
   customExercises: readonly ExerciseDefinition[] = [],
 ): ExerciseMatchResult {
-  const cleanedRaw = rawName.trim();
-  const normalized = normalizeExerciseLine(cleanedRaw);
+  const cleanedRaw = rawName.trim().slice(0, MAX_MATCHER_NAME_LENGTH);
+  const normalized = normalizeExerciseLine(cleanedRaw).slice(0, MAX_MATCHER_NAME_LENGTH);
   const hint = extractEquipmentHint(cleanedRaw);
 
   if (!normalized) {
@@ -90,21 +156,22 @@ export function matchExerciseNameOffline(
     };
   }
 
-  const queryTokens = tokenize(normalized);
-  const all = getAllExercises(customExercises);
+  const queryTokens = tokenize(normalized).slice(0, MAX_QUERY_TOKENS);
+  const preparedAll = getPreparedCatalog(customExercises);
   const scored: ExerciseMatchCandidate[] = [];
+  const qIncline = /\bincline\b/.test(normalized);
 
-  for (const def of all) {
-    const variants = buildSearchStrings(def);
+  for (const item of preparedAll) {
+    const { def, variants, lowerName, hasIncline } = item;
     let bestVariantScore = 0;
 
     for (const variant of variants) {
-      if (variant === normalized) {
-        bestVariantScore = Math.max(bestVariantScore, 1.0);
-        continue;
+      if (variant.normalized === normalized) {
+        bestVariantScore = 1.0;
+        break;
       }
 
-      const candTokens = tokenize(variant);
+      const candTokens = variant.tokens;
       if (candTokens.length === 0 || queryTokens.length === 0) continue;
 
       // Order-independent fuzzy token-set recall & precision
@@ -130,7 +197,12 @@ export function matchExerciseNameOffline(
       }
       const candPrecision = cHitSum / candTokens.length;
 
-      const wholeSim = 1 - damerauLevenshtein(normalized, variant) / Math.max(normalized.length, variant.length, 1);
+      const maxWholeLen = Math.max(normalized.length, variant.normalized.length, 1);
+      const wholeSim =
+        Math.abs(normalized.length - variant.normalized.length) >
+        Math.max(12, Math.floor(maxWholeLen * 0.7))
+          ? 0
+          : 1 - damerauLevenshtein(normalized, variant.normalized) / maxWholeLen;
       const tokenF1 =
         queryRecall + candPrecision > 0
           ? (2 * queryRecall * candPrecision) / (queryRecall + candPrecision)
@@ -151,17 +223,15 @@ export function matchExerciseNameOffline(
       }
     }
     if (hint.isSmith) {
-      eqAdjust += def.name.toLowerCase().includes('smith') ? 0.18 : -0.35;
+      eqAdjust += lowerName.includes('smith') ? 0.18 : -0.35;
     }
     if (hint.isEz) {
-      eqAdjust += def.name.toLowerCase().includes('ez') ? 0.14 : -0.18;
+      eqAdjust += lowerName.includes('ez') ? 0.14 : -0.18;
     }
 
     // Incline/decline/flat/seated modifier alignment
-    const qIncline = /\bincline\b/.test(normalized);
-    const cIncline = /\bincline\b/.test(def.name.toLowerCase());
-    if (qIncline && cIncline) eqAdjust += 0.08;
-    if (qIncline && !cIncline) eqAdjust -= 0.14;
+    if (qIncline && hasIncline) eqAdjust += 0.08;
+    if (qIncline && !hasIncline) eqAdjust -= 0.14;
 
     const finalScore = Math.max(0, Math.min(1, Math.round((bestVariantScore + eqAdjust) * 1000) / 1000));
     if (finalScore >= 0.32) {

@@ -56,7 +56,7 @@ import {
   type AnatomySide,
 } from '../graphics/anatomy/anatomyVectors';
 import { RecessedWell, TactileButton } from '../kit';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../theme';
 import {
   computeAnatomyAspectFitRect,
@@ -95,6 +95,8 @@ interface CompiledRegionPaths {
   readonly region: AnatomyRegionSpec;
   readonly mainPaths: readonly SkPath[];
   readonly detailPaths: readonly SkPath[];
+  /** Union bounding box in anatomy viewBox space for accessible screen-reader overlay buttons (UX-007). */
+  readonly viewBoxBounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
 }
 
 let cachedCompiledAtlas: Readonly<Record<AnatomySide, readonly CompiledRegionPaths[]>> | null = null;
@@ -103,9 +105,23 @@ function compileRegionsForView(view: AnatomySide): readonly CompiledRegionPaths[
   const specs = getRegionsForSide(view);
   return specs.map((region) => {
     const mainPaths: SkPath[] = [];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
     for (const d of region.paths) {
       const parsed = Skia.Path.MakeFromSVGString(d);
-      if (parsed) mainPaths.push(parsed);
+      if (parsed) {
+        mainPaths.push(parsed);
+        const b = parsed.getBounds();
+        if (Number.isFinite(b.x) && Number.isFinite(b.y) && b.width > 0 && b.height > 0) {
+          minX = Math.min(minX, b.x);
+          minY = Math.min(minY, b.y);
+          maxX = Math.max(maxX, b.x + b.width);
+          maxY = Math.max(maxY, b.y + b.height);
+        }
+      }
     }
     const detailPaths: SkPath[] = [];
     if (region.detailPaths) {
@@ -114,7 +130,11 @@ function compileRegionsForView(view: AnatomySide): readonly CompiledRegionPaths[
         if (parsed) detailPaths.push(parsed);
       }
     }
-    return { region, mainPaths, detailPaths };
+    const viewBoxBounds =
+      Number.isFinite(minX) && maxX > minX && maxY > minY
+        ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+        : null;
+    return { region, mainPaths, detailPaths, viewBoxBounds };
   });
 }
 
@@ -141,6 +161,8 @@ export interface SculptedAnatomyStageProps {
   readonly onSelectMuscle?: (muscleId: AnatomyRegionId | null) => void;
   /** Optional callback to open full muscle detail sheet from the selected muscle inspector bar. */
   readonly onInspectMuscle?: (muscleId: AnatomyRegionId) => void;
+  /** Hide the bottom inspector well when tapping any muscle directly opens `MuscleDetailSheet`. */
+  readonly hideInspectorBar?: boolean;
   /** Initial viewing side (`front` default). */
   readonly initialSide?: AnatomySide;
   /** Optional stage canvas height in dp (default `308`). */
@@ -158,6 +180,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   selectedMuscle = null,
   onSelectMuscle,
   onInspectMuscle,
+  hideInspectorBar = false,
   initialSide = 'front',
   stageHeight = 308,
   subtitle = 'Drag to flip',
@@ -216,12 +239,12 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   );
 
   const notifyFlipHaptic = useCallback(() => {
-    haptics.light();
+    tactile.glide(true);
   }, []);
 
   const handleToggleFlip = useCallback(() => {
     const nextSide: AnatomySide = flipDeg.value >= 90 ? 'front' : 'back';
-    haptics.light();
+    tactile.glide(nextSide === 'back');
     flipDeg.value = withSpring(nextSide === 'back' ? 180 : 0, FLIP_SPRING);
   }, [flipDeg]);
 
@@ -230,7 +253,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       const projected = projectTouchToAnatomyViewBox(touchX, touchY, imageRect, visibleSide);
       if (!projected.insideImage) {
         if (selectedMuscle !== null) {
-          haptics.tick();
+          tactile.scrubDetent(0.35, -1);
           onSelectMuscle?.(null);
         }
         return;
@@ -254,14 +277,22 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       }
 
       if (matchedId) {
-        haptics.tick();
-        onSelectMuscle?.(matchedId === selectedMuscle ? null : matchedId);
+        tactile.scrubDetent(0.55, 1);
+        onSelectMuscle?.(matchedId === selectedMuscle && !hideInspectorBar ? null : matchedId);
       } else if (selectedMuscle !== null) {
-        haptics.tick();
+        tactile.scrubDetent(0.35, -1);
         onSelectMuscle?.(null);
       }
     },
-    [imageRect, visibleSide, activeCompiledRegions, selectedMuscle, onSelectMuscle]
+    [imageRect, visibleSide, activeCompiledRegions, selectedMuscle, onSelectMuscle, hideInspectorBar]
+  );
+
+  const handleAccessibleMusclePress = useCallback(
+    (muscleId: AnatomyRegionId) => {
+      tactile.scrubDetent(0.55, 1);
+      onSelectMuscle?.(muscleId);
+    },
+    [onSelectMuscle]
   );
 
   // Scroll-safe horizontal pan (vertical scroll always wins) + tap hit-test
@@ -331,6 +362,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       return {
         entry,
         recovery,
+        recoveryPct,
         isSelected,
         visual,
       };
@@ -391,15 +423,17 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
         />
       </View>
 
-      {/* Center Skia Studio Figure Stage */}
+      {/* Center Skia Studio Figure Stage + Invisible Accessible Per-Muscle Overlay Buttons (UX-007) */}
       <GestureDetector gesture={gesture}>
         <View
           style={[styles.stageShell, { height: stageHeight }]}
           onLayout={handleStageLayout}
-          accessible
-          accessibilityLabel={`Body recovery sculpture, ${visibleSide === 'front' ? 'Front' : 'Back'} view`}
         >
-          <Animated.View style={[styles.flipSurface, flipAnimatedStyle]}>
+          <Animated.View
+            style={[styles.flipSurface, flipAnimatedStyle]}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+          >
             <Canvas style={{ width: stageWidth, height: stageHeight }}>
               {activeImage ? (
                 <Group>
@@ -554,6 +588,33 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
               )}
             </Canvas>
           </Animated.View>
+
+          {/* Invisible Accessible Per-Muscle Overlay Buttons for VoiceOver & TalkBack (UX-007) — ZERO floating visual callouts */}
+          <View style={styles.a11yOverlay} pointerEvents="box-none">
+            {styledRegions.map(({ entry, recoveryPct, isSelected }) => {
+              const b = entry.viewBoxBounds;
+              if (!b) return null;
+              const left = Math.max(0, b.x * pathTransform.scaleX + pathTransform.translateX);
+              const top = Math.max(0, b.y * pathTransform.scaleY + pathTransform.translateY);
+              const width = Math.max(36, b.width * pathTransform.scaleX);
+              const height = Math.max(32, b.height * pathTransform.scaleY);
+              const pct = Math.round(recoveryPct);
+              const status = pct >= 85 ? 'Fresh' : pct >= 50 ? 'Recovering' : 'Fatigued';
+              return (
+                <Pressable
+                  key={`a11y_${visibleSide}_${entry.region.id}`}
+                  onPress={() => handleAccessibleMusclePress(entry.region.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${entry.region.label}, ${pct}% ready, ${status}`}
+                  accessibilityState={{ selected: isSelected }}
+                  style={[
+                    styles.a11yRegionTarget,
+                    { left, top, width, height },
+                  ]}
+                />
+              );
+            })}
+          </View>
         </View>
       </GestureDetector>
 
@@ -575,72 +636,74 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
         </View>
       </View>
 
-      {/* Clean 2-Line Selected Muscle Inspector Bar */}
-      <Pressable
-        disabled={!selectedMuscle || !onInspectMuscle}
-        onPress={() => {
-          if (selectedMuscle && onInspectMuscle) {
-            haptics.light();
-            onInspectMuscle(selectedMuscle);
+      {/* Optional 2-Line Selected Muscle Inspector Bar (omitted when TrainScreen opens sheet directly) */}
+      {!hideInspectorBar ? (
+        <Pressable
+          disabled={!selectedMuscle || !onInspectMuscle}
+          onPress={() => {
+            if (selectedMuscle && onInspectMuscle) {
+              tactile.scrubDetent(0.55, 1);
+              onInspectMuscle(selectedMuscle);
+            }
+          }}
+          accessibilityRole={selectedMuscle && onInspectMuscle ? 'button' : 'text'}
+          accessibilityLabel={
+            selectedMuscle && onInspectMuscle
+              ? `Inspect ${inspectedRegionSpec?.label ?? 'muscle'} recovery details`
+              : inspectorCopy.primaryLine
           }
-        }}
-        accessibilityRole={selectedMuscle && onInspectMuscle ? 'button' : 'text'}
-        accessibilityLabel={
-          selectedMuscle && onInspectMuscle
-            ? `Inspect ${inspectedRegionSpec?.label ?? 'muscle'} recovery details`
-            : inspectorCopy.primaryLine
-        }
-      >
-        <RecessedWell radius={12} padding={10}>
-          <View style={styles.inspectorRow}>
-            <View style={styles.inspectorStack}>
-              <View style={styles.inspectorTopRow}>
-                {inspectorCopy.tier !== null ? (
-                  <View
-                    style={
-                      inspectorCopy.tier === 'fresh'
-                        ? [styles.legendHollowDot, { borderColor: freshDotRingColor }]
-                        : [
-                            styles.legendSolidDot,
-                            {
-                              backgroundColor:
-                                inspectorCopy.tier === 'recovering'
-                                  ? recoveringDotColor
-                                  : fatiguedDotColor,
-                            },
-                          ]
-                    }
-                  />
-                ) : null}
+        >
+          <RecessedWell radius={12} padding={10}>
+            <View style={styles.inspectorRow}>
+              <View style={styles.inspectorStack}>
+                <View style={styles.inspectorTopRow}>
+                  {inspectorCopy.tier !== null ? (
+                    <View
+                      style={
+                        inspectorCopy.tier === 'fresh'
+                          ? [styles.legendHollowDot, { borderColor: freshDotRingColor }]
+                          : [
+                              styles.legendSolidDot,
+                              {
+                                backgroundColor:
+                                  inspectorCopy.tier === 'recovering'
+                                    ? recoveringDotColor
+                                    : fatiguedDotColor,
+                              },
+                            ]
+                      }
+                    />
+                  ) : null}
+                  <Text
+                    style={[
+                      styles.inspectorPrimary,
+                      TABULAR_NUMS_STYLE,
+                      { color: palette.textPrimary },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {inspectorCopy.primaryLine}
+                  </Text>
+                </View>
                 <Text
-                  style={[
-                    styles.inspectorPrimary,
-                    TABULAR_NUMS_STYLE,
-                    { color: palette.textPrimary },
-                  ]}
+                  style={[styles.inspectorSecondary, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}
                   numberOfLines={1}
                 >
-                  {inspectorCopy.primaryLine}
+                  {inspectorCopy.secondaryLine}
                 </Text>
               </View>
-              <Text
-                style={[styles.inspectorSecondary, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}
-                numberOfLines={1}
-              >
-                {inspectorCopy.secondaryLine}
-              </Text>
+              {selectedMuscle && onInspectMuscle ? (
+                <View style={styles.inspectorAction}>
+                  <Text style={[styles.inspectorActionText, { color: palette.textSecondary }]}>
+                    Details
+                  </Text>
+                  <ChevronRight size={14} strokeWidth={2} color={palette.textMuted} />
+                </View>
+              ) : null}
             </View>
-            {selectedMuscle && onInspectMuscle ? (
-              <View style={styles.inspectorAction}>
-                <Text style={[styles.inspectorActionText, { color: palette.textSecondary }]}>
-                  Details
-                </Text>
-                <ChevronRight size={14} strokeWidth={2} color={palette.textMuted} />
-              </View>
-            ) : null}
-          </View>
-        </RecessedWell>
-      </Pressable>
+          </RecessedWell>
+        </Pressable>
+      ) : null}
     </View>
   );
 });
@@ -672,9 +735,21 @@ const styles = StyleSheet.create({
   },
   stageShell: {
     width: '100%',
+    position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
+  },
+  a11yOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  a11yRegionTarget: {
+    position: 'absolute',
+    backgroundColor: 'transparent',
   },
   flipSurface: {
     width: '100%',

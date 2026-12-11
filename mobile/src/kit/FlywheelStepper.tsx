@@ -33,8 +33,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { clampNumber, computeLoadMassFactor } from '../motion/engine';
 import { MOTION_DURATIONS, MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import {
   concentricRadius,
   NATIVE_FONT_FAMILY,
@@ -137,20 +136,17 @@ export function FlywheelStepper({
   }, [stopCoasting, stopHoldRepeat]);
 
   const stepByDelta = useCallback(
-    (steps: number, feedback: 'spin' | 'keycap') => {
+    (steps: number, _feedback: 'spin' | 'keycap') => {
       if (disabled || steps === 0) return;
       const next = snapToStep(valueRef.current + steps * step, min, max, step);
       if (next === valueRef.current) return;
+      const dir: 1 | -1 = next > valueRef.current ? 1 : -1;
+      const normMass = Math.min(1, Math.max(0.25, next / Math.max(1, massReference)));
       valueRef.current = next;
-      if (feedback === 'spin') {
-        haptics.spinTick();
-      } else {
-        haptics.light();
-      }
-      void audio.playCue('tick');
+      tactile.scrubDetent(normMass, dir);
       onChange(next);
     },
-    [disabled, max, min, onChange, step]
+    [disabled, massReference, max, min, onChange, step]
   );
 
   const startHoldRepeat = useCallback(
@@ -171,7 +167,7 @@ export function FlywheelStepper({
   const openDirectEdit = useCallback(() => {
     if (disabled) return;
     stopCoasting();
-    haptics.light();
+    tactile.scrubDetent(0.45, 1);
     setDraftText(decimals > 0 ? valueRef.current.toFixed(decimals) : String(Math.round(valueRef.current)));
     setIsEditing(true);
   }, [decimals, disabled, stopCoasting]);
@@ -182,8 +178,7 @@ export function FlywheelStepper({
       const snapped = snapToStep(parsed, min, max, step);
       if (snapped !== valueRef.current) {
         valueRef.current = snapped;
-        haptics.medium();
-        void audio.playCue('medium');
+        tactile.magneticSnap();
         onChange(snapped);
       }
     }
@@ -332,21 +327,7 @@ export function FlywheelStepper({
   const keycapRadius = concentricRadius(RADII.well, 4);
 
   return (
-    <View
-      style={[styles.container, style]}
-      testID={testID}
-      accessible
-      accessibilityRole="adjustable"
-      accessibilityLabel={label ?? 'Numeric value stepper'}
-      accessibilityValue={{
-        min,
-        max,
-        now: value,
-        text: `${decimals > 0 ? value.toFixed(decimals) : Math.round(value)}${unit ? ` ${unit}` : ''}`,
-      }}
-      accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-      onAccessibilityAction={handleAccessibilityAction}
-    >
+    <View style={[styles.container, style]} testID={testID}>
       {label ? (
         <View style={styles.headerRow}>
           <Text style={[styles.labelText, { color: palette.textSecondary }]} numberOfLines={1}>
@@ -394,9 +375,29 @@ export function FlywheelStepper({
             </Animated.View>
           </Pressable>
 
-          {/* Draggable / Coasting Center Flywheel Zone */}
+          {/* Draggable / Coasting Center Flywheel Zone — adjustable semantics scoped ONLY when not editing */}
           <GestureDetector gesture={flywheelGesture}>
-            <View style={styles.wheelZone}>
+            <View
+              style={styles.wheelZone}
+              accessible={!isEditing}
+              accessibilityRole={isEditing ? undefined : 'adjustable'}
+              accessibilityLabel={isEditing ? undefined : (label ?? 'Numeric value stepper')}
+              accessibilityHint={isEditing ? undefined : 'Double tap to type a number, or swipe up or down to adjust'}
+              accessibilityValue={
+                isEditing
+                  ? undefined
+                  : {
+                      min,
+                      max,
+                      now: value,
+                      text: `${decimals > 0 ? value.toFixed(decimals) : Math.round(value)}${unit ? ` ${unit}` : ''}`,
+                    }
+              }
+              accessibilityActions={
+                isEditing ? undefined : [{ name: 'increment' }, { name: 'decrement' }]
+              }
+              onAccessibilityAction={isEditing ? undefined : handleAccessibilityAction}
+            >
               {isEditing ? (
                 <TextInput
                   autoFocus

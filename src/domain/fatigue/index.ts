@@ -9,6 +9,7 @@
  */
 
 import { addDaysToDateKey, hasCompletedWorkingSets, isWorkingSet } from '../analytics';
+import { formatLocalDateKeyFromEpoch } from '../core/clock';
 import { CANONICAL_MUSCLE_ORDER, getExerciseById } from '../exercises/catalog';
 import { isTrapTargetedExercise } from '../exercises/extendedPack';
 import { parseDateKeyParts } from '../formatters';
@@ -375,9 +376,8 @@ export function computeAnatomy14Recovery(params: {
     };
   }
 
-  // Conservative 6-day UTC cutoff (covers any timezone offset around the 96h lookback window)
-  const cutoffDate = new Date(nowMs - 6 * 86_400_000);
-  const cutoffDateKey = `${cutoffDate.getUTCFullYear()}-${String(cutoffDate.getUTCMonth() + 1).padStart(2, '0')}-${String(cutoffDate.getUTCDate()).padStart(2, '0')}`;
+  // Conservative 6-day local date-key cutoff (DST-safe around the 96h lookback window)
+  const cutoffDateKey = addDaysToDateKey(formatLocalDateKeyFromEpoch(nowMs), -6);
 
   for (const workout of workouts) {
     if (workout.dateKey && workout.dateKey < cutoffDateKey) continue;

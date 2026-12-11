@@ -67,6 +67,9 @@ export function WavefrontThemeReveal({
   const [fallbackState, setFallbackState] = useState<FallbackFadeState | null>(null);
 
   const activeImageRef = useRef<SkImage | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const rafIdRef = useRef<number | null>(null);
+  const disposeRafIdRef = useRef<number | null>(null);
   const currentBgRef = useRef<string>(palette.bg);
   const reduceMotionRef = useRef<boolean>(false);
   const transitionSeqRef = useRef<number>(0);
@@ -79,10 +82,10 @@ export function WavefrontThemeReveal({
   }, [palette.bg]);
 
   useEffect(() => {
-    let mounted = true;
+    let active = true;
     AccessibilityInfo.isReduceMotionEnabled()
       .then((enabled) => {
-        if (mounted) reduceMotionRef.current = Boolean(enabled);
+        if (active) reduceMotionRef.current = Boolean(enabled);
       })
       .catch(() => {
         // Ignore platform query error
@@ -91,36 +94,63 @@ export function WavefrontThemeReveal({
       reduceMotionRef.current = Boolean(enabled);
     });
     return () => {
-      mounted = false;
+      active = false;
       sub.remove();
     };
   }, []);
 
-  const disposeActiveSnapshot = useCallback(() => {
+  const disposeActiveSnapshot = useCallback((immediate = false) => {
     const img = activeImageRef.current;
-    if (img) {
-      activeImageRef.current = null;
+    activeImageRef.current = null;
+    if (mountedRef.current) {
+      // Unmount Skia <Canvas> BEFORE disposing outgoing SkImage
+      setSnapshotState(null);
+    }
+    if (!img) return;
+    if (immediate || !mountedRef.current) {
       try {
         img.dispose();
       } catch {
         // Already disposed
       }
+      return;
     }
-    setSnapshotState(null);
+    if (disposeRafIdRef.current !== null) {
+      cancelAnimationFrame(disposeRafIdRef.current);
+      disposeRafIdRef.current = null;
+    }
+    disposeRafIdRef.current = requestAnimationFrame(() => {
+      disposeRafIdRef.current = null;
+      try {
+        img.dispose();
+      } catch {
+        // Already disposed
+      }
+    });
   }, []);
 
   const finishTransition = useCallback(
     (seq: number) => {
-      if (seq !== transitionSeqRef.current) return;
-      disposeActiveSnapshot();
+      if (!mountedRef.current || seq !== transitionSeqRef.current) return;
+      disposeActiveSnapshot(false);
       setFallbackState(null);
     },
     [disposeActiveSnapshot]
   );
 
-  // Guarantee zero SkImage leaks on unmount
+  // Guarantee zero SkImage leaks & cancel pending RAFs on unmount
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      if (disposeRafIdRef.current !== null) {
+        cancelAnimationFrame(disposeRafIdRef.current);
+        disposeRafIdRef.current = null;
+      }
       cancelAnimation(progress);
       cancelAnimation(fallbackOpacity);
       const img = activeImageRef.current;
@@ -137,6 +167,7 @@ export function WavefrontThemeReveal({
 
   const runFallbackCrossfade = useCallback(
     (seq: number, prevBg: string, commitTheme: () => void) => {
+      if (!mountedRef.current) return;
       setFallbackState({ prevBg });
       fallbackOpacity.value = 1;
       commitTheme();
@@ -159,14 +190,20 @@ export function WavefrontThemeReveal({
 
   useEffect(() => {
     registerRevealHandler((commitTheme: () => void, origin?: ThemeRevealOrigin) => {
+      if (!mountedRef.current) return;
       transitionSeqRef.current += 1;
       const seq = transitionSeqRef.current;
       const prevBg = currentBgRef.current;
 
-      // Cancel any in-flight reveal and immediately dispose its previous SkImage
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+
+      // Cancel any in-flight reveal and release previous SkImage safely
       cancelAnimation(progress);
       cancelAnimation(fallbackOpacity);
-      disposeActiveSnapshot();
+      disposeActiveSnapshot(false);
       setFallbackState(null);
 
       // Honor Reduced Motion immediately with a calm 200 ms crossfade
@@ -193,8 +230,8 @@ export function WavefrontThemeReveal({
           captured = null;
         }
 
-        // Abort if superseded by a newer theme tap while snapshot was capturing
-        if (seq !== transitionSeqRef.current) {
+        // Abort & immediately dispose if unmounted or superseded while capturing
+        if (!mountedRef.current || seq !== transitionSeqRef.current) {
           if (captured) {
             try {
               captured.dispose();
@@ -220,8 +257,9 @@ export function WavefrontThemeReveal({
         });
 
         // Commit the new theme right after mounting the snapshot overlay
-        requestAnimationFrame(() => {
-          if (seq !== transitionSeqRef.current) return;
+        rafIdRef.current = requestAnimationFrame(() => {
+          rafIdRef.current = null;
+          if (!mountedRef.current || seq !== transitionSeqRef.current) return;
           commitTheme();
           progress.value = withTiming(
             1,

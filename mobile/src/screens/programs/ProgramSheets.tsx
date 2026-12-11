@@ -31,8 +31,8 @@ import {
   type SplitPresetId,
 } from '../../domain';
 import { RecessedWell, TactileButton } from '../../kit';
-import { audio } from '../../native/audio';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
+import { capturePreDestructiveVaultSnapshot } from '../../native/vaultBackupService';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -46,11 +46,14 @@ const MON_FIRST_LETTERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'] as const;
 
 export function ChangeSplitSheetBody({
   onClose,
+  onApplied,
 }: {
   readonly onClose: () => void;
+  readonly onApplied?: (prevProgram: import('../../domain').TrainingProgram, nextLabel: string) => void;
 }): React.ReactElement {
   const { palette } = useTheme();
   const profile = useActiveSessionStore((s) => s.profile);
+  const getRepository = useActiveSessionStore((s) => s.getRepository);
   const updateProgram = useActiveSessionStore((s) => s.updateProgram);
 
   const currentPresetId = useMemo(
@@ -58,18 +61,41 @@ export function ChangeSplitSheetBody({
     [profile?.program]
   );
 
+  // Memoize split preset previews once instead of rebuilding on every render (UX-032)
+  const presetPreviews = useMemo(
+    () =>
+      SPLIT_PRESETS.map((preset) => ({
+        preset,
+        previewProg: createProgramFromPreset(preset.id),
+      })),
+    []
+  );
+
   const [selectedId, setSelectedId] = useState<SplitPresetId>(currentPresetId);
   const [applying, setApplying] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleApply = async () => {
     if (applying) return;
     setApplying(true);
-    haptics.success();
-    void audio.playCue('success');
-    const nextProgram = createProgramFromPreset(selectedId);
-    await updateProgram(nextProgram);
-    setApplying(false);
-    onClose();
+    setErrorMsg(null);
+    try {
+      // Silently capture a rolling pre-destructive safety snapshot before replacing split (R4.1)
+      await capturePreDestructiveVaultSnapshot(getRepository());
+      const prevProgram = profile?.program ?? null;
+      const nextProgram = createProgramFromPreset(selectedId);
+      await updateProgram(nextProgram);
+      if (prevProgram) {
+        onApplied?.(prevProgram, nextProgram.name);
+      }
+      tactile.setLatch(0.65, false);
+      onClose();
+    } catch {
+      tactile.validationReject();
+      setErrorMsg('Could not update your split. Please try again.');
+    } finally {
+      setApplying(false);
+    }
   };
 
   return (
@@ -77,20 +103,36 @@ export function ChangeSplitSheetBody({
       <ScrollView
         style={styles.flexOne}
         contentContainerStyle={styles.scrollPad}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-        {SPLIT_PRESETS.map((preset) => {
+        {errorMsg ? (
+          <View
+            accessibilityRole="alert"
+            style={[
+              styles.errorBanner,
+              { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+            ]}
+          >
+            <Text style={[styles.errorBannerText, { color: palette.dangerText }]}>
+              {errorMsg}
+            </Text>
+          </View>
+        ) : null}
+
+        {presetPreviews.map(({ preset, previewProg }) => {
           const isSelected = preset.id === selectedId;
-          const previewProg = createProgramFromPreset(preset.id);
           return (
             <Pressable
               key={preset.id}
               onPress={() => {
-                haptics.tick();
+                tactile.scrubDetent(0.45, 1);
+                setErrorMsg(null);
                 setSelectedId(preset.id);
               }}
               accessibilityRole="radio"
-              accessibilityState={{ selected: isSelected }}
+              accessibilityState={{ selected: isSelected, checked: isSelected }}
               style={[
                 styles.presetCard,
                 {
@@ -169,7 +211,7 @@ export function ChangeSplitSheetBody({
           size="lg"
           fullWidth
           disabled={applying}
-          onPress={handleApply}
+          onPress={() => void handleApply()}
         />
       </View>
     </View>
@@ -191,6 +233,8 @@ export function AddProgramExerciseSheetBody({
   const profile = useActiveSessionStore((s) => s.profile);
   const updateProgram = useActiveSessionStore((s) => s.updateProgram);
   const [query, setQuery] = useState('');
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const customExercises = useMemo(
     () => profile?.customExercises ?? [],
@@ -213,11 +257,20 @@ export function AddProgramExerciseSheetBody({
 
   const handleAdd = async (exerciseId: string) => {
     const prog = profile?.program;
-    if (!prog) return;
-    haptics.light();
-    const updated = addLiftToProgramDay(prog, dayId, exerciseId);
-    await updateProgram(updated);
-    onClose();
+    if (!prog || savingId) return;
+    setSavingId(exerciseId);
+    setErrorMsg(null);
+    try {
+      const updated = addLiftToProgramDay(prog, dayId, exerciseId);
+      await updateProgram(updated);
+      tactile.magneticSnap();
+      onClose();
+    } catch {
+      tactile.validationReject();
+      setErrorMsg('Could not add this exercise. Please try again.');
+    } finally {
+      setSavingId(null);
+    }
   };
 
   return (
@@ -235,6 +288,7 @@ export function AddProgramExerciseSheetBody({
             onChangeText={setQuery}
             placeholder="Search exercises, muscle, or equipment..."
             placeholderTextColor={palette.textMuted}
+            accessibilityLabel="Search exercises"
             style={[styles.searchInput, { color: palette.textPrimary }]}
           />
         </View>
@@ -244,30 +298,79 @@ export function AddProgramExerciseSheetBody({
         style={styles.flexOne}
         contentContainerStyle={styles.scrollPad}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
       >
-        {filtered.map((ex) => (
-          <Pressable
-            key={ex.id}
-            onPress={() => void handleAdd(ex.id)}
-            accessibilityRole="button"
-            accessibilityLabel={`Add ${ex.name}`}
+        {errorMsg ? (
+          <View
+            accessibilityRole="alert"
             style={[
-              styles.exRow,
-              { backgroundColor: palette.surface, borderColor: palette.border },
+              styles.errorBanner,
+              { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
             ]}
           >
-            <View style={styles.flexMin}>
-              <Text style={[styles.exName, { color: palette.textPrimary }]} numberOfLines={1}>
-                {ex.name}
+            <Text style={[styles.errorBannerText, { color: palette.dangerText }]}>
+              {errorMsg}
+            </Text>
+          </View>
+        ) : null}
+
+        {filtered.length === 0 ? (
+          <View
+            style={[
+              styles.emptySearchCard,
+              { backgroundColor: palette.well, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.emptySearchTitle, { color: palette.textPrimary }]}>
+              No exercises matched "{query.trim()}"
+            </Text>
+            <Text style={[styles.emptySearchSub, { color: palette.textMuted }]}>
+              Try another muscle group, equipment type, or clear your search.
+            </Text>
+            <Pressable
+              onPress={() => {
+                tactile.scrubDetent(0.4, -1);
+                setQuery('');
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Clear search"
+              style={[
+                styles.clearSearchBtn,
+                { backgroundColor: palette.surface, borderColor: palette.borderStrong },
+              ]}
+            >
+              <Text style={[styles.clearSearchText, { color: palette.textPrimary }]}>
+                Clear search
               </Text>
-              <Text style={[styles.exMeta, { color: palette.textMuted }]} numberOfLines={1}>
-                {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
-              </Text>
-            </View>
-            <Plus size={16} strokeWidth={2.2} color={palette.accentBright} />
-          </Pressable>
-        ))}
+            </Pressable>
+          </View>
+        ) : (
+          filtered.map((ex) => (
+            <Pressable
+              key={ex.id}
+              disabled={savingId !== null}
+              onPress={() => void handleAdd(ex.id)}
+              accessibilityRole="button"
+              accessibilityLabel={`Add ${ex.name}`}
+              style={[
+                styles.exRow,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <View style={styles.flexMin}>
+                <Text style={[styles.exName, { color: palette.textPrimary }]} numberOfLines={1}>
+                  {ex.name}
+                </Text>
+                <Text style={[styles.exMeta, { color: palette.textMuted }]} numberOfLines={1}>
+                  {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
+                </Text>
+              </View>
+              <Plus size={16} strokeWidth={2.2} color={palette.accentBright} />
+            </Pressable>
+          ))
+        )}
       </ScrollView>
     </View>
   );
@@ -549,5 +652,45 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.sansRegular,
     fontSize: 13,
     lineHeight: 19,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+  },
+  errorBannerText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  emptySearchCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 16,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptySearchTitle: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 14,
+    textAlign: 'center',
+  },
+  emptySearchSub: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12.5,
+    lineHeight: 17.5,
+    textAlign: 'center',
+  },
+  clearSearchBtn: {
+    marginTop: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  clearSearchText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 12.5,
   },
 });

@@ -5,8 +5,15 @@
  * screens and the Node Phase 5 verification suite share identical business rules.
  */
 
+import { computeWorkoutVolumeKg, getWorkingSetsCount } from '../../domain/analytics';
 import { isTrapTargetedExercise } from '../../domain/exercises/extendedPack';
-import type { ExerciseDefinition, GymSetup } from '../../domain/types';
+import { kgToUnit } from '../../domain/formatters';
+import type {
+  ExerciseDefinition,
+  GymSetup,
+  WeightUnit,
+  WorkoutRecord,
+} from '../../domain/types';
 import type { AnatomyRegionId } from '../../graphics/anatomy/anatomyVectors';
 
 export type ReadinessTier = 'rested' | 'ready' | 'recovering';
@@ -305,4 +312,117 @@ export function reorderArray<T>(
     next.splice(toIndex, 0, moved);
   }
   return next;
+}
+
+export type PeakEndReceiptDeltaTone = 'positive' | 'negative' | 'even' | 'none';
+
+export interface PeakEndReceiptStats {
+  readonly totalVolumeKg: number;
+  readonly workingSetsCount: number;
+  readonly priorVolumeKg: number | null;
+  readonly volumeDeltaKg: number | null;
+  readonly deltaTone: PeakEndReceiptDeltaTone;
+  readonly deltaLabel: string | null;
+}
+
+function getWorkoutSortMs(w: WorkoutRecord): number {
+  const endMs = w.endTime ? Date.parse(w.endTime) : Number.NaN;
+  if (Number.isFinite(endMs)) return endMs;
+  const startMs = w.startTime ? Date.parse(w.startTime) : Number.NaN;
+  if (Number.isFinite(startMs)) return startMs;
+  return 0;
+}
+
+/**
+ * Computes Peak-End Session Complete receipt stats strictly over completed working sets
+ * (`isWorkingSet`), plus clean volume delta against the most recent earlier completed
+ * session of the same `programDayId`.
+ */
+export function computePeakEndReceiptStats(
+  workout: WorkoutRecord,
+  allWorkouts: readonly WorkoutRecord[],
+  unit: WeightUnit
+): PeakEndReceiptStats {
+  const totalVolumeKg = computeWorkoutVolumeKg(workout);
+  const workingSetsCount = getWorkingSetsCount(workout);
+
+  const dayId = workout.programDayId?.trim();
+  if (!dayId) {
+    return {
+      totalVolumeKg,
+      workingSetsCount,
+      priorVolumeKg: null,
+      volumeDeltaKg: null,
+      deltaTone: 'none',
+      deltaLabel: null,
+    };
+  }
+
+  const currentSortMs = getWorkoutSortMs(workout);
+  const priorCandidates = allWorkouts.filter((candidate) => {
+    if (!candidate || candidate.id === workout.id) return false;
+    if (candidate.programDayId !== dayId) return false;
+    if (candidate.dateKey < workout.dateKey) return true;
+    if (candidate.dateKey === workout.dateKey) {
+      return getWorkoutSortMs(candidate) < currentSortMs;
+    }
+    return false;
+  });
+
+  if (priorCandidates.length === 0) {
+    return {
+      totalVolumeKg,
+      workingSetsCount,
+      priorVolumeKg: null,
+      volumeDeltaKg: null,
+      deltaTone: 'none',
+      deltaLabel: null,
+    };
+  }
+
+  priorCandidates.sort((a, b) => {
+    if (a.dateKey !== b.dateKey) {
+      return b.dateKey.localeCompare(a.dateKey);
+    }
+    return getWorkoutSortMs(b) - getWorkoutSortMs(a);
+  });
+
+  const priorVolumeKg = computeWorkoutVolumeKg(priorCandidates[0]!);
+  const rawDeltaKg = totalVolumeKg - priorVolumeKg;
+  const volumeDeltaKg = Number.isFinite(rawDeltaKg)
+    ? Math.round(rawDeltaKg * 100) / 100
+    : 0;
+  const displayAbs = Math.round(kgToUnit(Math.abs(volumeDeltaKg), unit));
+
+  if (!Number.isFinite(displayAbs) || volumeDeltaKg === 0 || displayAbs === 0) {
+    return {
+      totalVolumeKg,
+      workingSetsCount,
+      priorVolumeKg,
+      volumeDeltaKg: 0,
+      deltaTone: 'even',
+      deltaLabel: 'Even vs prior',
+    };
+  }
+
+  const formattedAbs = displayAbs.toLocaleString('en-US');
+  if (volumeDeltaKg > 0) {
+    return {
+      totalVolumeKg,
+      workingSetsCount,
+      priorVolumeKg,
+      volumeDeltaKg,
+      deltaTone: 'positive',
+      deltaLabel: `+${formattedAbs} ${unit}`,
+    };
+  }
+
+  return {
+    totalVolumeKg,
+    workingSetsCount,
+    priorVolumeKg,
+    volumeDeltaKg,
+    deltaTone: 'negative',
+    deltaLabel: `−${formattedAbs} ${unit}`,
+  };
 }

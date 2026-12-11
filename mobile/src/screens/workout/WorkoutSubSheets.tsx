@@ -38,7 +38,7 @@ import {
   swap,
 } from '../../domain';
 import { TactileButton } from '../../kit';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -69,6 +69,8 @@ export function WorkoutQueueSheetBody({
   return (
     <View style={styles.fillContainer}>
       <ScrollView
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
       >
@@ -91,7 +93,7 @@ export function WorkoutQueueSheetBody({
             >
               <Pressable
                 onPress={() => {
-                  haptics.light();
+                  tactile.glide(true);
                   const nextUnlogged = ex.sets.findIndex((s) => !s.isCompleted);
                   setActiveFocusCursor(idx, nextUnlogged >= 0 ? nextUnlogged : Math.max(0, total - 1));
                   onClose();
@@ -124,7 +126,7 @@ export function WorkoutQueueSheetBody({
                 <Pressable
                   disabled={idx === 0}
                   onPress={() => {
-                    haptics.tick();
+                    tactile.scrubDetent(1.0, 1);
                     void moveExercise(idx, idx - 1);
                   }}
                   hitSlop={8}
@@ -138,7 +140,7 @@ export function WorkoutQueueSheetBody({
                 <Pressable
                   disabled={idx === activeSession.exercises.length - 1}
                   onPress={() => {
-                    haptics.tick();
+                    tactile.scrubDetent(1.0, -1);
                     void moveExercise(idx, idx + 1);
                   }}
                   hitSlop={8}
@@ -155,7 +157,7 @@ export function WorkoutQueueSheetBody({
                 {activeSession.exercises.length > 1 ? (
                   <Pressable
                     onPress={() => {
-                      haptics.medium();
+                      tactile.hydraulicRelease();
                       void removeExercise(idx);
                     }}
                     hitSlop={8}
@@ -163,7 +165,7 @@ export function WorkoutQueueSheetBody({
                     accessibilityRole="button"
                     accessibilityLabel={`Remove ${ex.name}`}
                   >
-                    <Trash2 size={15} strokeWidth={2} color={palette.danger} />
+                    <Trash2 size={15} strokeWidth={2} color={palette.dangerText} />
                   </Pressable>
                 ) : null}
               </View>
@@ -214,6 +216,7 @@ export function WorkoutSwapSheetBody({
   const availablePlatesKg = usePreferencesStore((s) => s.availablePlatesKg);
 
   const [query, setQuery] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const targetExercise = activeSession?.exercises[exerciseIndex] ?? null;
   const customExercises = useMemo(
@@ -309,11 +312,17 @@ export function WorkoutSwapSheetBody({
 
   const applySwap = async (newExerciseId: string, proposedKg: number | null, perSide: boolean) => {
     Keyboard.dismiss();
-    haptics.medium();
-    const def = getExerciseById(newExerciseId, customExercises) ?? null;
-    const clampedKg = clampSwapWeightToBarMinimumKg(def, proposedKg);
-    await swapExerciseWithLoad(exerciseIndex, newExerciseId, clampedKg, perSide);
-    onClose();
+    setErrorMsg(null);
+    try {
+      const def = getExerciseById(newExerciseId, customExercises) ?? null;
+      const clampedKg = clampSwapWeightToBarMinimumKg(def, proposedKg);
+      await swapExerciseWithLoad(exerciseIndex, newExerciseId, clampedKg, perSide);
+      tactile.magneticSnap();
+      onClose();
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to swap exercise.');
+    }
   };
 
   return (
@@ -339,6 +348,7 @@ export function WorkoutSwapSheetBody({
 
       <ScrollView
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
       >
@@ -390,48 +400,76 @@ export function WorkoutSwapSheetBody({
           </View>
         ) : null}
 
+        {errorMsg ? (
+          <View
+            style={[
+              styles.errorBanner,
+              { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+            ]}
+          >
+            <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMsg}</Text>
+          </View>
+        ) : null}
+
         <View style={styles.subSection}>
           <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
             {query.trim().length > 0 ? 'SEARCH RESULTS' : 'ALL EXERCISES'}
           </Text>
-          {catalogList.map((ex) => (
-            <Pressable
-              key={ex.id}
-              onPress={() => {
-                const est = swap.estimateSwapLoad({
-                  fromExerciseId: targetExercise.exerciseId,
-                  toExerciseId: ex.id,
-                  fromWorkingKg: currentWorkingKg,
-                  fromReps: currentReps,
-                  nowDateKey: todayKey,
-                  workouts,
-                  customExercises,
-                  availablePlatesKg,
-                  bodyweightKg,
-                });
-                void applySwap(ex.id, est.startKg, est.perSide);
-              }}
-              style={[
-                styles.pickRow,
-                { backgroundColor: palette.surface, borderColor: palette.border },
-              ]}
-            >
-              <View style={styles.pickMain}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.pickTitle, { color: palette.textPrimary }]}
-                >
-                  {ex.name}
+          {catalogList.length === 0 ? (
+            <View style={styles.emptySearchBox}>
+              <Text style={[styles.emptySearchText, { color: palette.textMuted }]}>
+                No exercises match "{query.trim()}".
+              </Text>
+              <Pressable
+                onPress={() => setQuery('')}
+                hitSlop={8}
+                accessibilityRole="button"
+              >
+                <Text style={[styles.emptySearchClear, { color: palette.accentBright }]}>
+                  Clear search
                 </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.pickMeta, { color: palette.textMuted }]}
-                >
-                  {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
-                </Text>
-              </View>
-            </Pressable>
-          ))}
+              </Pressable>
+            </View>
+          ) : (
+            catalogList.map((ex) => (
+              <Pressable
+                key={ex.id}
+                onPress={() => {
+                  const est = swap.estimateSwapLoad({
+                    fromExerciseId: targetExercise.exerciseId,
+                    toExerciseId: ex.id,
+                    fromWorkingKg: currentWorkingKg,
+                    fromReps: currentReps,
+                    nowDateKey: todayKey,
+                    workouts,
+                    customExercises,
+                    availablePlatesKg,
+                    bodyweightKg,
+                  });
+                  void applySwap(ex.id, est.startKg, est.perSide);
+                }}
+                style={[
+                  styles.pickRow,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                <View style={styles.pickMain}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.pickTitle, { color: palette.textPrimary }]}
+                  >
+                    {ex.name}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.pickMeta, { color: palette.textMuted }]}
+                  >
+                    {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
+                  </Text>
+                </View>
+              </Pressable>
+            ))
+          )}
         </View>
       </ScrollView>
     </View>
@@ -456,6 +494,7 @@ export function WorkoutAddExerciseSheetBody({
   const gymSetup = usePreferencesStore((s) => s.gymSetup);
 
   const [query, setQuery] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const allowedEquipment = useMemo(
     () => splitBalancer.getAllowedEquipmentForGymSetup(gymSetup),
     [gymSetup]
@@ -479,11 +518,17 @@ export function WorkoutAddExerciseSheetBody({
 
   const handlePick = async (exerciseId: string) => {
     Keyboard.dismiss();
-    haptics.medium();
-    const beforeCount = useActiveSessionStore.getState().activeSession?.exercises.length ?? 0;
-    await addExerciseToSession(exerciseId);
-    setActiveFocusCursor(beforeCount, 0);
-    onClose();
+    setErrorMsg(null);
+    try {
+      const beforeCount = useActiveSessionStore.getState().activeSession?.exercises.length ?? 0;
+      await addExerciseToSession(exerciseId);
+      setActiveFocusCursor(beforeCount, 0);
+      tactile.magneticSnap();
+      onClose();
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to add exercise.');
+    }
   };
 
   return (
@@ -509,35 +554,64 @@ export function WorkoutAddExerciseSheetBody({
 
       <ScrollView
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
       >
-        {items.map((ex) => (
-          <Pressable
-            key={ex.id}
-            onPress={() => void handlePick(ex.id)}
+        {errorMsg ? (
+          <View
             style={[
-              styles.pickRow,
-              { backgroundColor: palette.surface, borderColor: palette.border },
+              styles.errorBanner,
+              { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
             ]}
           >
-            <View style={styles.pickMain}>
-              <Text
-                numberOfLines={1}
-                style={[styles.pickTitle, { color: palette.textPrimary }]}
-              >
-                {ex.name}
+            <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMsg}</Text>
+          </View>
+        ) : null}
+
+        {items.length === 0 ? (
+          <View style={styles.emptySearchBox}>
+            <Text style={[styles.emptySearchText, { color: palette.textMuted }]}>
+              No exercises match "{query.trim()}".
+            </Text>
+            <Pressable
+              onPress={() => setQuery('')}
+              hitSlop={8}
+              accessibilityRole="button"
+            >
+              <Text style={[styles.emptySearchClear, { color: palette.accentBright }]}>
+                Clear search
               </Text>
-              <Text
-                numberOfLines={1}
-                style={[styles.pickMeta, { color: palette.textMuted }]}
-              >
-                {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
-              </Text>
-            </View>
-            <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
-          </Pressable>
-        ))}
+            </Pressable>
+          </View>
+        ) : (
+          items.map((ex) => (
+            <Pressable
+              key={ex.id}
+              onPress={() => void handlePick(ex.id)}
+              style={[
+                styles.pickRow,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <View style={styles.pickMain}>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.pickTitle, { color: palette.textPrimary }]}
+                >
+                  {ex.name}
+                </Text>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.pickMeta, { color: palette.textMuted }]}
+                >
+                  {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
+                </Text>
+              </View>
+              <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
+            </Pressable>
+          ))
+        )}
       </ScrollView>
     </View>
   );
@@ -572,6 +646,7 @@ export function WorkoutLiftOptionsSheetBody({
   const [noteDraft, setNoteDraft] = useState<string>(
     exercise ? (exerciseStickyNotes[exercise.exerciseId] ?? '') : ''
   );
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!activeSession || !exercise) return null;
 
@@ -580,12 +655,37 @@ export function WorkoutLiftOptionsSheetBody({
     exercise.sets.find((s) => s.weightKg && s.weightKg > 0)?.weightKg ??
     40;
 
+  const runAction = async (fn: () => Promise<void>, release = false) => {
+    setErrorMsg(null);
+    try {
+      await fn();
+      if (release) tactile.hydraulicRelease();
+      else tactile.magneticSnap();
+      onClose();
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update exercise.');
+    }
+  };
+
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       showsVerticalScrollIndicator={false}
       contentContainerStyle={styles.optionsContent}
     >
+      {errorMsg ? (
+        <View
+          style={[
+            styles.errorBanner,
+            { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+          ]}
+        >
+          <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMsg}</Text>
+        </View>
+      ) : null}
+
       <View style={styles.subSection}>
         <Text style={[styles.eyebrow, { color: palette.textMuted }]}>EXERCISE NOTE</Text>
         <TextInput
@@ -615,11 +715,7 @@ export function WorkoutLiftOptionsSheetBody({
             size="md"
             fullWidth
             leftIcon={<Flame size={15} strokeWidth={2} color={palette.textPrimary} />}
-            onPress={async () => {
-              haptics.medium();
-              await insertWarmupRamp(exerciseIndex, workingWeight);
-              onClose();
-            }}
+            onPress={() => void runAction(() => insertWarmupRamp(exerciseIndex, workingWeight))}
           />
         ) : null}
 
@@ -630,11 +726,7 @@ export function WorkoutLiftOptionsSheetBody({
             size="md"
             fullWidth
             leftIcon={<Copy size={15} strokeWidth={2} color={palette.textPrimary} />}
-            onPress={async () => {
-              haptics.light();
-              await duplicateSet(exerciseIndex, setIndex);
-              onClose();
-            }}
+            onPress={() => void runAction(() => duplicateSet(exerciseIndex, setIndex))}
           />
         ) : null}
 
@@ -644,12 +736,8 @@ export function WorkoutLiftOptionsSheetBody({
             variant="danger"
             size="md"
             fullWidth
-            leftIcon={<Trash2 size={15} strokeWidth={2} color={palette.danger} />}
-            onPress={async () => {
-              haptics.medium();
-              await deleteSet(exerciseIndex, setIndex);
-              onClose();
-            }}
+            leftIcon={<Trash2 size={15} strokeWidth={2} color={palette.dangerInk} />}
+            onPress={() => void runAction(() => deleteSet(exerciseIndex, setIndex), true)}
           />
         ) : null}
 
@@ -659,11 +747,7 @@ export function WorkoutLiftOptionsSheetBody({
             variant="danger"
             size="md"
             fullWidth
-            onPress={async () => {
-              haptics.medium();
-              await removeExercise(exerciseIndex);
-              onClose();
-            }}
+            onPress={() => void runAction(() => removeExercise(exerciseIndex), true)}
           />
         ) : null}
       </View>
@@ -675,8 +759,7 @@ export function WorkoutLiftOptionsSheetBody({
         fullWidth
         onPress={async () => {
           Keyboard.dismiss();
-          await saveExerciseStickyNote(exercise.exerciseId, noteDraft);
-          onClose();
+          await runAction(() => saveExerciseStickyNote(exercise.exerciseId, noteDraft));
         }}
       />
     </ScrollView>
@@ -702,12 +785,23 @@ export function OverwriteConfirmSheetBody({
 }: OverwriteConfirmSheetBodyProps): React.ReactElement {
   const { palette } = useTheme();
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   return (
     <View style={styles.confirmBody}>
       <Text style={[styles.confirmMessage, { color: palette.textSecondary }]}>
         {message}
       </Text>
+      {errorMsg ? (
+        <View
+          style={[
+            styles.errorBanner,
+            { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+          ]}
+        >
+          <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMsg}</Text>
+        </View>
+      ) : null}
       <View style={styles.confirmRow}>
         <TactileButton
           label="Cancel"
@@ -724,10 +818,21 @@ export function OverwriteConfirmSheetBody({
           style={styles.flexBtn}
           disabled={busy}
           onPress={async () => {
+            if (busy) return;
             setBusy(true);
-            await onConfirm();
-            setBusy(false);
-            onClose();
+            setErrorMsg(null);
+            try {
+              await onConfirm();
+              tactile.magneticSnap();
+              onClose();
+            } catch (err) {
+              tactile.validationReject();
+              setErrorMsg(
+                err instanceof Error ? err.message : 'Unable to start session. Try again.'
+              );
+            } finally {
+              setBusy(false);
+            }
           }}
         />
       </View>
@@ -885,5 +990,29 @@ const styles = StyleSheet.create({
   },
   flexBtn: {
     flex: 1,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  errorText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  emptySearchBox: {
+    alignItems: 'center',
+    paddingVertical: 20,
+    gap: 6,
+  },
+  emptySearchText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 13,
+  },
+  emptySearchClear: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13,
   },
 });

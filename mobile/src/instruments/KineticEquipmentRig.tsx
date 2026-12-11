@@ -14,8 +14,8 @@
  *   subsequent user-driven load changes or `logPulseKey` increments.
  */
 
-import React, { useEffect, useId, useMemo, useRef } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -51,8 +51,7 @@ import {
 import { KG_TO_LB } from '../domain/formatters';
 import type { WeightUnit } from '../domain/types';
 import { RecessedWell } from '../kit';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../theme';
 import {
   buildPresetExerciseForArchetype,
@@ -158,6 +157,11 @@ export interface KineticEquipmentRigProps {
   /** Incrementing pulse key fired when a set is logged -> triggers coupled mechanical recoil. */
   readonly logPulseKey?: number;
   readonly muteSensory?: boolean;
+  /**
+   * When true, floats the 2.5D coupled-physics rig frameless directly over Layer 0
+   * `VolumetricDepthCanvas` with a 1-tap engraved load breakdown pill.
+   */
+  readonly frameless?: boolean;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -749,12 +753,13 @@ const CableStackRigStage = React.memo(function CableStackRigStage({
     };
   });
 
+  const baseSlotDy = win.stackTopY;
   const cableLineProps = useAnimatedProps<FabricAnimatedLineProps>(() => {
     'worklet';
     return {
-      y2: win.stackTopY + stackLiftY.value,
+      y2: baseSlotDy + stackLiftY.value,
     };
-  });
+  }, [baseSlotDy]);
 
   const pulleyProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
@@ -1012,16 +1017,18 @@ const DumbbellRigStage = React.memo(function DumbbellRigStage({
   const rightCx = geom.centersX[1] ?? 160;
   const cy = geom.centerY;
 
+  const isPair = geom.isPair;
+
   const leftBellProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
     const sx = scaleBounce.value;
-    const shift = geom.isPair ? clinkShift.value : 0;
-    const tilt = geom.isPair ? clinkTilt.value : clinkTilt.value * 0.6;
+    const shift = isPair ? clinkShift.value : 0;
+    const tilt = isPair ? clinkTilt.value : clinkTilt.value * 0.6;
     if (Math.abs(tilt) > 0.01) {
       return { matrix: workletRotateAround(tilt, leftCx, cy, shift, 0) };
     }
     return { matrix: workletScaleAround(sx, sx, leftCx, cy, shift, 0) };
-  });
+  }, [isPair, leftCx, cy]);
 
   const rightBellProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
@@ -1405,16 +1412,15 @@ const WeightedBeltRigStage = React.memo(function WeightedBeltRigStage({
   const pivotX = 160;
   const pivotY = 26;
 
+  const maxSwingDeg = NATIVE_RIG_CAPS.beltMaxSwingDeg;
+
   const pendulumProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
-    const clamped = Math.max(
-      -NATIVE_RIG_CAPS.beltMaxSwingDeg,
-      Math.min(NATIVE_RIG_CAPS.beltMaxSwingDeg, swingDeg.value)
-    );
+    const clamped = Math.max(-maxSwingDeg, Math.min(maxSwingDeg, swingDeg.value));
     return {
       matrix: workletRotateAround(clamped, pivotX, pivotY, 0, chainStretch.value),
     };
-  });
+  }, [maxSwingDeg, pivotX, pivotY]);
 
   const pinStartX = pivotX - capped.totalStackSpan / 2;
 
@@ -1594,16 +1600,17 @@ const KettlebellRigStage = React.memo(function KettlebellRigStage({
     );
   }, [logPulseKey, rockDeg]);
 
+  const maxRockDeg = NATIVE_RIG_CAPS.kettlebellMaxRockDeg;
+  const kbCenterX = geom.centerX;
+  const kbBaseY = geom.baseY;
+
   const kbProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
-    const clamped = Math.max(
-      -NATIVE_RIG_CAPS.kettlebellMaxRockDeg,
-      Math.min(NATIVE_RIG_CAPS.kettlebellMaxRockDeg, rockDeg.value)
-    );
+    const clamped = Math.max(-maxRockDeg, Math.min(maxRockDeg, rockDeg.value));
     return {
-      matrix: workletRotateAround(clamped, geom.centerX, geom.baseY),
+      matrix: workletRotateAround(clamped, kbCenterX, kbBaseY),
     };
-  });
+  }, [maxRockDeg, kbCenterX, kbBaseY]);
 
   const bellCenterY = geom.baseY - geom.bellRadiusY;
   const handleTopY = bellCenterY - geom.bellRadiusY - geom.handleRise + 5;
@@ -1691,11 +1698,13 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
   unit,
   logPulseKey = 0,
   muteSensory = false,
+  frameless = false,
 }: KineticEquipmentRigProps): React.ReactElement {
   const { palette, isDark } = useTheme();
   const rawId = useId();
   const defsPrefix = useMemo(() => `rig_${rawId.replace(/[^a-zA-Z0-9_]/g, '')}`, [rawId]);
   const metal = useMemo(() => getRigMetallicPalette(isDark), [isDark]);
+  const [breakdownExpanded, setBreakdownExpanded] = useState<boolean>(false);
 
   const resolvedExercise: RigExerciseInput = useMemo(
     () =>
@@ -1743,17 +1752,131 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
 
     if (logPulseKey !== prevSensoryPulseRef.current) {
       prevSensoryPulseRef.current = logPulseKey;
-      haptics.medium();
-      void audio.medium();
+      tactile.setLatch(1.0, false);
       return;
     }
 
     if (loadSignature !== prevSensoryLoadRef.current) {
       prevSensoryLoadRef.current = loadSignature;
-      haptics.light();
-      void audio.light();
+      tactile.scrubDetent(1.0, 0);
     }
   }, [rigType, solution.displayWeight, unit, logPulseKey, muteSensory]);
+
+  const svgStage = (
+    <Svg
+      width="100%"
+      height={frameless ? 104 : NATIVE_RIG_CAPS.stageViewBoxHeight}
+      viewBox={`0 0 ${NATIVE_RIG_CAPS.stageViewBoxWidth} ${NATIVE_RIG_CAPS.stageViewBoxHeight}`}
+      preserveAspectRatio="xMidYMid meet"
+    >
+      <RigSharedDefs prefix={defsPrefix} metal={metal} isDark={isDark} />
+
+      {rigType === 'barbell' ? (
+        <BarbellRigStage
+          solution={solution}
+          prefix={defsPrefix}
+          metal={metal}
+          isDark={isDark}
+          logPulseKey={logPulseKey}
+        />
+      ) : null}
+
+      {rigType === 'cable_stack' ? (
+        <CableStackRigStage
+          solution={solution}
+          prefix={defsPrefix}
+          metal={metal}
+          isDark={isDark}
+          logPulseKey={logPulseKey}
+        />
+      ) : null}
+
+      {rigType === 'dumbbell' ? (
+        <DumbbellRigStage
+          solution={solution}
+          prefix={defsPrefix}
+          metal={metal}
+          logPulseKey={logPulseKey}
+        />
+      ) : null}
+
+      {rigType === 'plate_sled' ? (
+        <SledRigStage
+          solution={solution}
+          prefix={defsPrefix}
+          metal={metal}
+          isDark={isDark}
+          logPulseKey={logPulseKey}
+        />
+      ) : null}
+
+      {rigType === 'weighted_belt' ? (
+        <WeightedBeltRigStage
+          solution={solution}
+          prefix={defsPrefix}
+          metal={metal}
+          isDark={isDark}
+          logPulseKey={logPulseKey}
+        />
+      ) : null}
+
+      {rigType === 'kettlebell' ? (
+        <KettlebellRigStage
+          solution={solution}
+          prefix={defsPrefix}
+          metal={metal}
+          isDark={isDark}
+          logPulseKey={logPulseKey}
+        />
+      ) : null}
+    </Svg>
+  );
+
+  if (frameless) {
+    const compactBreakdown =
+      summary.chips.length > 0
+        ? `${summary.mathSummary} · ${summary.chips.map((c) => c.label).join(' · ')}`
+        : summary.mathSummary;
+    return (
+      <Pressable
+        onPress={() => {
+          tactile.glide(!breakdownExpanded);
+          setBreakdownExpanded((prev) => !prev);
+        }}
+        accessibilityRole="button"
+        accessibilityLabel={`${summary.apparatusLabel}, ${summary.totalLoadLabel}. ${summary.mathSummary}`}
+        accessibilityHint="Tap to toggle detailed load breakdown"
+        style={styles.framelessContainer}
+      >
+        <View style={styles.framelessStageWrap}>{svgStage}</View>
+        <View
+          style={[
+            styles.framelessPill,
+            {
+              backgroundColor: isDark
+                ? 'rgba(20, 22, 28, 0.78)'
+                : 'rgba(250, 249, 245, 0.88)',
+              borderColor: breakdownExpanded ? palette.borderStrong : palette.border,
+            },
+          ]}
+        >
+          <Text
+            style={[
+              styles.framelessPillText,
+              TABULAR_NUMS_STYLE,
+              { color: breakdownExpanded ? palette.textPrimary : palette.textSecondary },
+            ]}
+            numberOfLines={breakdownExpanded ? 2 : 1}
+            maxFontSizeMultiplier={1.25}
+          >
+            {breakdownExpanded
+              ? `${summary.apparatusLabel} · ${compactBreakdown}`
+              : `${summary.mathSummary}${summary.chips.length > 0 ? ` · ${summary.chips[0].label}` : ''}`}
+          </Text>
+        </View>
+      </Pressable>
+    );
+  }
 
   return (
     <RecessedWell radius={16} padding={0} style={styles.bayContainer}>
@@ -1779,73 +1902,7 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
         accessible
         accessibilityLabel={`${summary.apparatusLabel}, ${summary.totalLoadLabel}`}
       >
-        <Svg
-          width="100%"
-          height={NATIVE_RIG_CAPS.stageViewBoxHeight}
-          viewBox={`0 0 ${NATIVE_RIG_CAPS.stageViewBoxWidth} ${NATIVE_RIG_CAPS.stageViewBoxHeight}`}
-          preserveAspectRatio="xMidYMid meet"
-        >
-          <RigSharedDefs prefix={defsPrefix} metal={metal} isDark={isDark} />
-
-          {rigType === 'barbell' ? (
-            <BarbellRigStage
-              solution={solution}
-              prefix={defsPrefix}
-              metal={metal}
-              isDark={isDark}
-              logPulseKey={logPulseKey}
-            />
-          ) : null}
-
-          {rigType === 'cable_stack' ? (
-            <CableStackRigStage
-              solution={solution}
-              prefix={defsPrefix}
-              metal={metal}
-              isDark={isDark}
-              logPulseKey={logPulseKey}
-            />
-          ) : null}
-
-          {rigType === 'dumbbell' ? (
-            <DumbbellRigStage
-              solution={solution}
-              prefix={defsPrefix}
-              metal={metal}
-              logPulseKey={logPulseKey}
-            />
-          ) : null}
-
-          {rigType === 'plate_sled' ? (
-            <SledRigStage
-              solution={solution}
-              prefix={defsPrefix}
-              metal={metal}
-              isDark={isDark}
-              logPulseKey={logPulseKey}
-            />
-          ) : null}
-
-          {rigType === 'weighted_belt' ? (
-            <WeightedBeltRigStage
-              solution={solution}
-              prefix={defsPrefix}
-              metal={metal}
-              isDark={isDark}
-              logPulseKey={logPulseKey}
-            />
-          ) : null}
-
-          {rigType === 'kettlebell' ? (
-            <KettlebellRigStage
-              solution={solution}
-              prefix={defsPrefix}
-              metal={metal}
-              isDark={isDark}
-              logPulseKey={logPulseKey}
-            />
-          ) : null}
-        </Svg>
+        {svgStage}
       </View>
 
       {/* Layer 3: Bottom Engraved Breakdown Strip (26dp) — Zero truncation down to 320dp */}
@@ -1905,6 +1962,31 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
 });
 
 const styles = StyleSheet.create({
+  framelessContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 4,
+    gap: 6,
+  },
+  framelessStageWrap: {
+    width: '100%',
+    height: 104,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  framelessPill: {
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    maxWidth: '94%',
+  },
+  framelessPillText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 10.5,
+    letterSpacing: 0.2,
+    textAlign: 'center',
+  },
   bayContainer: {
     height: 136,
     justifyContent: 'space-between',

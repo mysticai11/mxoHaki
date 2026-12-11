@@ -33,8 +33,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { squashX } from '../motion/engine';
 import { MOTION_DURATIONS, MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, RADII, useTheme } from '../theme';
 
 export type TactileButtonVariant =
@@ -139,14 +138,11 @@ export function TactileButton({
 
       if (!silent) {
         if (variant === 'primary') {
-          haptics.medium();
-          void audio.playCue('medium');
+          tactile.magneticSnap();
         } else if (variant === 'danger') {
-          haptics.heavy();
-          void audio.playCue('heavy');
+          tactile.hydraulicRelease();
         } else {
-          haptics.light();
-          void audio.playCue('light');
+          tactile.scrubDetent(0.45, 1);
         }
       }
 
@@ -188,7 +184,7 @@ export function TactileButton({
   }));
 
   // Visual sizing & machined radii (14–16dp on CTAs, never 999 pill on primary/secondary)
-  const height =
+  const baseHeight =
     variant === 'icon'
       ? size === 'sm'
         ? 38
@@ -223,9 +219,9 @@ export function TactileButton({
             ? 22
             : 18;
 
-  const verticalHitPad = Math.max(0, Math.ceil((MIN_HIT_DP - height) / 2));
+  const verticalHitPad = Math.max(0, Math.ceil((MIN_HIT_DP - baseHeight) / 2));
   const horizontalHitPad =
-    variant === 'icon' ? Math.max(0, Math.ceil((MIN_HIT_DP - height) / 2)) : 0;
+    variant === 'icon' ? Math.max(0, Math.ceil((MIN_HIT_DP - baseHeight) / 2)) : 0;
 
   let bgColor: string = palette.ctaBg;
   let borderColor: string = 'transparent';
@@ -281,8 +277,10 @@ export function TactileButton({
           style={[
             styles.cap,
             {
-              height,
-              minWidth: variant === 'icon' ? height : undefined,
+              minHeight: baseHeight,
+              height: variant === 'icon' ? baseHeight : undefined,
+              minWidth: variant === 'icon' ? baseHeight : undefined,
+              paddingVertical: variant === 'icon' ? 0 : 7,
               borderRadius: radius,
               paddingHorizontal: padH,
               backgroundColor: bgColor,
@@ -316,7 +314,7 @@ export function TactileButton({
                 colors={palette.specularSweep}
                 start={{ x: 0, y: 0.5 }}
                 end={{ x: 1, y: 0.5 }}
-                style={StyleSheet.absoluteFill}
+                style={styles.fullFill}
               />
             </Animated.View>
           ) : null}
@@ -326,7 +324,7 @@ export function TactileButton({
             {children ??
               (label ? (
                 <Text
-                  numberOfLines={1}
+                  numberOfLines={2}
                   style={[
                     styles.label,
                     {
@@ -355,6 +353,13 @@ export function TactileButton({
 }
 
 const styles = StyleSheet.create({
+  fullFill: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   fullWidth: {
     width: '100%',
   },
@@ -387,9 +392,12 @@ const styles = StyleSheet.create({
   iconSlot: {
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   label: {
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
     letterSpacing: -0.1,
+    textAlign: 'center',
+    flexShrink: 1,
   },
 });

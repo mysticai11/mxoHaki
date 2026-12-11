@@ -21,12 +21,20 @@ function utf8Encode(str: string): Uint8Array {
   const bytes: number[] = [];
   for (let i = 0; i < str.length; i++) {
     let codePoint = str.charCodeAt(i);
-    if (codePoint >= 0xd800 && codePoint <= 0xdbff && i + 1 < str.length) {
-      const next = str.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        codePoint = ((codePoint - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
-        i += 1;
+    if (codePoint >= 0xd800 && codePoint <= 0xdbff) {
+      if (i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          codePoint = ((codePoint - 0xd800) << 10) + (next - 0xdc00) + 0x10000;
+          i += 1;
+        } else {
+          codePoint = 0xfffd;
+        }
+      } else {
+        codePoint = 0xfffd;
       }
+    } else if (codePoint >= 0xdc00 && codePoint <= 0xdfff) {
+      codePoint = 0xfffd;
     }
     if (codePoint < 0x80) {
       bytes.push(codePoint);
@@ -133,6 +141,8 @@ export function sha256Hex(input: string | Uint8Array): string {
   return words.map((x) => x.toString(16).padStart(8, '0')).join('');
 }
 
+export const MAX_CANONICAL_DEPTH = 64;
+
 /**
  * Deterministic key-sorted JSON serializer for canonical payload hashing.
  * Strips top-level `checksum` / `sha256` keys if excluded via `omitKeys`.
@@ -141,7 +151,10 @@ export function canonicalJsonStringify(
   value: unknown,
   omitTopLevelKeys: ReadonlySet<string> = new Set()
 ): string {
-  const serialize = (node: unknown, isTopLevel: boolean): string => {
+  const serialize = (node: unknown, isTopLevel: boolean, depth: number): string => {
+    if (depth > MAX_CANONICAL_DEPTH) {
+      throw new Error(`Canonical JSON nesting depth exceeded maximum limit (${MAX_CANONICAL_DEPTH}).`);
+    }
     if (node === null || node === undefined) return 'null';
     const t = typeof node;
     if (t === 'number') {
@@ -151,7 +164,7 @@ export function canonicalJsonStringify(
       return JSON.stringify(node);
     }
     if (Array.isArray(node)) {
-      return `[${node.map((item) => serialize(item, false)).join(',')}]`;
+      return `[${node.map((item) => serialize(item, false, depth + 1)).join(',')}]`;
     }
     if (t === 'object') {
       const record = node as Record<string, unknown>;
@@ -161,12 +174,12 @@ export function canonicalJsonStringify(
           return record[k] !== undefined && typeof record[k] !== 'function';
         })
         .sort();
-      const entries = keys.map((k) => `${JSON.stringify(k)}:${serialize(record[k], false)}`);
+      const entries = keys.map((k) => `${JSON.stringify(k)}:${serialize(record[k], false, depth + 1)}`);
       return `{${entries.join(',')}}`;
     }
     return 'null';
   };
-  return serialize(value, true);
+  return serialize(value, true, 0);
 }
 
 const CHECKSUM_OMIT_KEYS = new Set(['checksum', 'sha256']);

@@ -24,8 +24,7 @@ import {
   isWorkingSet,
 } from '../../domain';
 import { RecessedWell, TactileButton } from '../../kit';
-import { audio } from '../../native/audio';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
 import {
@@ -64,6 +63,7 @@ export function FinishWorkoutSheet({
   const [notes, setNotes] = useState<string>('');
   const [confirmingDiscard, setConfirmingDiscard] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const workingSetsCount = useMemo(() => {
     if (!activeSession) return 0;
@@ -81,12 +81,12 @@ export function FinishWorkoutSheet({
   const canSave = workingSetsCount > 0 && !busy;
 
   const handleAdjustDuration = (deltaMin: number) => {
-    haptics.tick();
+    tactile.scrubDetent(0.9, deltaMin > 0 ? 1 : -1);
     setDurationMin((prev) => clampFinishDurationMinutes(prev + deltaMin));
   };
 
   const handleShiftCompletionTime = (deltaMin: number) => {
-    haptics.tick();
+    tactile.scrubDetent(0.9, deltaMin > 0 ? 1 : -1);
     const now = Date.now();
     setCompletedAtMs((prev) =>
       clampCompletionTimestampMs(prev + deltaMin * 60_000, now)
@@ -94,55 +94,90 @@ export function FinishWorkoutSheet({
   };
 
   const handleSetCompletionNow = () => {
-    haptics.tick();
+    tactile.scrubDetent(0.9, 1);
     setCompletedAtMs(Date.now());
   };
 
   const handleSaveAndFinish = async () => {
     if (!canSave) {
-      haptics.error();
+      tactile.validationReject();
       return;
     }
     setBusy(true);
+    setErrorMsg(null);
     Keyboard.dismiss();
-    const now = Date.now();
-    const safeCompletedAt = clampCompletionTimestampMs(completedAtMs, now);
-    const safeDuration = clampFinishDurationMinutes(durationMin);
+    try {
+      const now = Date.now();
+      const safeCompletedAt = clampCompletionTimestampMs(completedAtMs, now);
+      const safeDuration = clampFinishDurationMinutes(durationMin);
 
-    const summary = await finishWorkout({
-      overrideDurationMinutes: safeDuration,
-      overrideCompletedAtMs: safeCompletedAt,
-      notes: notes.trim() || undefined,
-      nowMs: now,
-    });
-    setBusy(false);
+      const summary = await finishWorkout({
+        overrideDurationMinutes: safeDuration,
+        overrideCompletedAtMs: safeCompletedAt,
+        notes: notes.trim() || undefined,
+        nowMs: now,
+      });
 
-    if (summary) {
-      haptics.success();
-      void audio.playCue('success');
-      onClose();
-    } else {
-      haptics.error();
+      if (summary) {
+        onClose();
+      } else {
+        tactile.validationReject();
+        setErrorMsg('Could not save workout. Check that at least 1 working set is logged.');
+      }
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to save workout. Please try again.'
+      );
+    } finally {
+      setBusy(false);
     }
   };
 
   const handleConfirmDiscard = async () => {
     if (busy) return;
     setBusy(true);
+    setErrorMsg(null);
     Keyboard.dismiss();
-    haptics.medium();
-    await discardWorkout();
-    setBusy(false);
-    onClose();
-    onDiscarded();
+    try {
+      tactile.hydraulicRelease();
+      await discardWorkout();
+      onClose();
+      onDiscarded();
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to discard workout. Please try again.'
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <ScrollView
       keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       showsVerticalScrollIndicator={false}
       contentContainerStyle={styles.scrollContent}
     >
+      {errorMsg ? (
+        <View
+          style={[
+            styles.emptyWarningBox,
+            {
+              backgroundColor: palette.dangerSoft,
+              borderColor: palette.danger,
+            },
+          ]}
+        >
+          <AlertTriangle size={16} strokeWidth={2} color={palette.dangerText} />
+          <Text style={[styles.emptyWarningText, { color: palette.dangerText }]}>
+            {errorMsg}
+          </Text>
+        </View>
+      ) : null}
+
       {/* Working Sets Readiness Summary */}
       {workingSetsCount === 0 ? (
         <View
@@ -154,7 +189,7 @@ export function FinishWorkoutSheet({
             },
           ]}
         >
-          <AlertTriangle size={16} strokeWidth={2} color={palette.danger} />
+          <AlertTriangle size={16} strokeWidth={2} color={palette.dangerText} />
           <Text style={[styles.emptyWarningText, { color: palette.textPrimary }]}>
             Log at least 1 working set before saving this workout, or discard it below.
           </Text>
@@ -308,7 +343,7 @@ export function FinishWorkoutSheet({
       <View style={[styles.discardDivider, { borderTopColor: palette.hairline }]}>
         {confirmingDiscard ? (
           <View style={styles.confirmDiscardBox}>
-            <Text style={[styles.confirmDiscardText, { color: palette.danger }]}>
+            <Text style={[styles.confirmDiscardText, { color: palette.dangerText }]}>
               Discard all logged sets from this workout? This cannot be undone.
             </Text>
             <View style={styles.pillRow}>
@@ -335,9 +370,9 @@ export function FinishWorkoutSheet({
             size="md"
             fullWidth
             disabled={busy}
-            leftIcon={<Trash2 size={15} strokeWidth={2} color={palette.danger} />}
+            leftIcon={<Trash2 size={15} strokeWidth={2} color={palette.dangerInk} />}
             onPress={() => {
-              haptics.medium();
+              tactile.validationReject();
               setConfirmingDiscard(true);
             }}
           />

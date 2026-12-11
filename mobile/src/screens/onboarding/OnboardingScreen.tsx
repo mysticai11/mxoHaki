@@ -1,13 +1,27 @@
 /**
- * HAKI Phase 6 — 4-Step Onboarding Setup Studio
+ * HAKI Native 4-Step Onboarding Setup Studio
  *
- * Auto-launches on first boot when `onboardingCompleted === false`, with smart pre-selected
- * defaults (72 kg / 160 lb, Hypertrophy, Intermediate, Full Gym, 5-Day Prime Hypertrophy)
- * and accurate Monday-first `M T W T F S S` schedule preview dots on Step 3.
+ * Guarantees:
+ * - Auto-launches on first boot when `onboardingCompleted === false`, OR opens with
+ *   `allowDismiss={true}` & `onCancel` when re-run from Settings (`UX-021`).
+ * - Registers centralized Android `BackHandler` sub-step handler:
+ *   - Step 2..4 -> decrements to previous step (`return true`)
+ *   - Step 1 first-boot (`!allowDismiss`) -> consumes (`return true`, never exits mid-setup)
+ *   - Step 1 re-run (`allowDismiss`) -> calls `onCancel?.()` (`return true`)
+ * - Wrapped in `<KeyboardAvoidingView>` with `try/catch/finally` inline error banner on finish.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Check, ChevronLeft, FileText, Sparkles } from 'lucide-react-native';
 import { getLocalDateKey, kgToUnit, unitToKg } from '../../domain';
@@ -20,13 +34,21 @@ import {
   RecessedWell,
   TactileButton,
 } from '../../kit';
-import { haptics } from '../../native/haptics';
+import { tactile } from '../../native/tactile';
+import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
-import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
+import {
+  NATIVE_FONT_FAMILY,
+  SPACING,
+  TABULAR_NUMS_STYLE,
+  useTheme,
+} from '../../theme';
 
 export interface OnboardingScreenProps {
   readonly onComplete: () => void;
   readonly onOpenSmartImport: () => void;
+  readonly allowDismiss?: boolean;
+  readonly onCancel?: () => void;
 }
 
 const WEEKDAY_COLUMNS: readonly { readonly jsKey: string; readonly letter: string }[] = [
@@ -55,7 +77,11 @@ const EXPERIENCE_CARDS: readonly {
   readonly title: string;
   readonly desc: string;
 }[] = [
-  { id: 'beginner', title: 'Starter', desc: 'New to structured lifting or returning after time off' },
+  {
+    id: 'beginner',
+    title: 'Starter',
+    desc: 'New to structured lifting or returning after time off',
+  },
   {
     id: 'intermediate',
     title: 'Balanced',
@@ -81,9 +107,12 @@ const EQUIPMENT_CARDS: readonly {
 export function OnboardingScreen({
   onComplete,
   onOpenSmartImport,
+  allowDismiss = false,
+  onCancel,
 }: OnboardingScreenProps): React.ReactElement {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const { registerOverlayBackHandler } = usePhase5Overlay();
 
   const profile = useActiveSessionStore((s) => s.profile);
   const updateProfile = useActiveSessionStore((s) => s.updateProfile);
@@ -104,6 +133,7 @@ export function OnboardingScreen({
   const [equipment, setEquipment] = useState<GymSetup>('full_gym');
   const [templateId, setTemplateId] = useState<string>('prime_hypertrophy_5');
   const [saving, setSaving] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const selectedTemplate = useMemo(
     () => PROGRAM_TEMPLATES.find((t) => t.id === templateId) ?? PROGRAM_TEMPLATES[0]!,
@@ -117,7 +147,7 @@ export function OnboardingScreen({
       const converted = Math.round(kgToUnit(kgVal, nextUnit));
       setUnit(nextUnit);
       setWeightDisplay(converted);
-      haptics.light();
+      tactile.scrubDetent(1.0, 0);
     },
     [unit, weightDisplay]
   );
@@ -125,6 +155,7 @@ export function OnboardingScreen({
   const handleFinishSetup = useCallback(async () => {
     if (saving) return;
     setSaving(true);
+    setErrorMsg(null);
     try {
       const cleanName = name.trim() || 'Athlete';
       const todayKey = getLocalDateKey(Date.now());
@@ -154,8 +185,15 @@ export function OnboardingScreen({
       }
 
       await setOnboardingCompleted(true);
-      haptics.success();
+      tactile.setLatch(1.0, false);
       onComplete();
+    } catch (err) {
+      tactile.validationReject();
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Unable to save your studio setup. Please try again.'
+      );
     } finally {
       setSaving(false);
     }
@@ -181,7 +219,7 @@ export function OnboardingScreen({
   ]);
 
   const handleNext = useCallback(() => {
-    haptics.light();
+    tactile.glide(true);
     if (step === 1) setStep(2);
     else if (step === 2) setStep(3);
     else if (step === 3) setStep(4);
@@ -189,11 +227,30 @@ export function OnboardingScreen({
   }, [handleFinishSetup, step]);
 
   const handleBack = useCallback(() => {
-    haptics.light();
+    tactile.glide(false);
     if (step === 2) setStep(1);
     else if (step === 3) setStep(2);
     else if (step === 4) setStep(3);
   }, [step]);
+
+  // Register centralized Android BackHandler step navigation (`UX-004`, `UX-021`)
+  useEffect(() => {
+    registerOverlayBackHandler(() => {
+      if (step > 1) {
+        tactile.glide(false);
+        setStep((prev) => (prev > 1 ? ((prev - 1) as 1 | 2 | 3 | 4) : 1));
+        return true;
+      }
+      if (allowDismiss && onCancel) {
+        tactile.glide(false);
+        onCancel();
+        return true;
+      }
+      // First-boot Step 1: consume back press so user never exits mid-setup
+      return true;
+    });
+    return () => registerOverlayBackHandler(null);
+  }, [allowDismiss, onCancel, registerOverlayBackHandler, step]);
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.bg }]}>
@@ -211,6 +268,8 @@ export function OnboardingScreen({
           {step > 1 ? (
             <Pressable
               onPress={handleBack}
+              hitSlop={8}
+              accessibilityRole="button"
               accessibilityLabel="Previous step"
               style={[
                 styles.backBtn,
@@ -222,9 +281,32 @@ export function OnboardingScreen({
           ) : (
             <Text style={[styles.brandMark, { color: palette.textPrimary }]}>HAKI</Text>
           )}
-          <Text style={[styles.stepCounter, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}>
-            Step {step} of 4
-          </Text>
+          <View style={styles.topRightRow}>
+            <Text
+              style={[styles.stepCounter, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}
+            >
+              Step {step} of 4
+            </Text>
+            {allowDismiss && onCancel ? (
+              <Pressable
+                onPress={() => {
+                  tactile.glide(false);
+                  onCancel();
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel setup"
+                style={[
+                  styles.cancelBtn,
+                  { backgroundColor: palette.elevated, borderColor: palette.hairline },
+                ]}
+              >
+                <Text style={[styles.cancelBtnText, { color: palette.textSecondary }]}>
+                  Cancel
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         <View style={styles.progressTrackRow}>
@@ -242,295 +324,427 @@ export function OnboardingScreen({
         </View>
       </View>
 
-      <ScrollView
+      <KeyboardAvoidingView
         style={styles.scroll}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom + 24, 32) },
-        ]}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        {/* STEP 1: PROFILE, UNITS & BODYWEIGHT */}
-        {step === 1 ? (
-          <View style={styles.stepStack}>
-            <View style={styles.heroBlock}>
-              <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
-                Set up your training studio
-              </Text>
-              <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
-                Everything starts with smart defaults—adjust anything now or later in Settings.
-              </Text>
+        <ScrollView
+          style={styles.scroll}
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: Math.max(insets.bottom + 24, 32) },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {errorMsg ? (
+            <View
+              style={[
+                styles.errorBanner,
+                { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+              ]}
+            >
+              <Text style={[styles.errorText, { color: palette.dangerText }]}>{errorMsg}</Text>
             </View>
+          ) : null}
 
-            <MachinedCard radius={18} padding={16}>
-              <View style={styles.cardStack}>
-                <View style={styles.fieldBlock}>
-                  <Text style={[styles.eyebrow, { color: palette.textMuted }]}>YOUR NAME</Text>
-                  <TextInput
-                    value={name}
-                    onChangeText={setName}
-                    placeholder="Athlete"
-                    placeholderTextColor={palette.textDisabled}
-                    returnKeyType="done"
-                    style={[
-                      styles.nameInput,
-                      {
-                        color: palette.textPrimary,
-                        backgroundColor: palette.well,
-                        borderColor: palette.hairline,
-                      },
-                    ]}
-                  />
-                </View>
+          {/* STEP 1: PROFILE, UNITS & BODYWEIGHT */}
+          {step === 1 ? (
+            <View style={styles.stepStack}>
+              <View style={styles.heroBlock}>
+                <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
+                  Set up your training studio
+                </Text>
+                <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
+                  Everything starts with smart defaults—adjust anything now or later in Settings.
+                </Text>
+              </View>
 
-                <View style={styles.fieldBlock}>
-                  <Text style={[styles.eyebrow, { color: palette.textMuted }]}>WEIGHT UNIT</Text>
-                  <View style={styles.unitRow}>
-                    {(
-                      [
-                        { id: 'kg' as const, label: 'Kilograms (kg)' },
-                        { id: 'lb' as const, label: 'Pounds (lb)' },
-                      ] as const
-                    ).map((opt) => {
-                      const active = unit === opt.id;
-                      return (
-                        <Pressable
-                          key={opt.id}
-                          onPress={() => handleToggleUnit(opt.id)}
-                          style={[
-                            styles.unitBtn,
-                            {
-                              backgroundColor: active ? palette.accent : palette.well,
-                              borderColor: active ? palette.accent : palette.hairline,
-                            },
-                          ]}
-                        >
-                          <Text
+              <MachinedCard radius={18} padding={16}>
+                <View style={styles.cardStack}>
+                  <View style={styles.fieldBlock}>
+                    <Text style={[styles.eyebrow, { color: palette.textMuted }]}>YOUR NAME</Text>
+                    <TextInput
+                      value={name}
+                      onChangeText={setName}
+                      placeholder="Athlete"
+                      placeholderTextColor={palette.textDisabled}
+                      accessibilityLabel="Your name"
+                      returnKeyType="done"
+                      style={[
+                        styles.nameInput,
+                        {
+                          color: palette.textPrimary,
+                          backgroundColor: palette.well,
+                          borderColor: palette.hairline,
+                        },
+                      ]}
+                    />
+                  </View>
+
+                  <View style={styles.fieldBlock}>
+                    <Text style={[styles.eyebrow, { color: palette.textMuted }]}>WEIGHT UNIT</Text>
+                    <View style={styles.unitRow}>
+                      {(
+                        [
+                          { id: 'kg' as const, label: 'Kilograms (kg)' },
+                          { id: 'lb' as const, label: 'Pounds (lb)' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = unit === opt.id;
+                        return (
+                          <Pressable
+                            key={opt.id}
+                            accessibilityRole="radio"
+                            accessibilityState={{ selected: active, checked: active }}
+                            onPress={() => handleToggleUnit(opt.id)}
                             style={[
-                              styles.unitBtnText,
-                              { color: active ? palette.accentInk : palette.textPrimary },
+                              styles.unitBtn,
+                              {
+                                backgroundColor: active ? palette.accent : palette.well,
+                                borderColor: active ? palette.accent : palette.hairline,
+                              },
                             ]}
                           >
-                            {opt.label}
+                            <Text
+                              style={[
+                                styles.unitBtnText,
+                                { color: active ? palette.accentInk : palette.textPrimary },
+                              ]}
+                            >
+                              {opt.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View style={styles.fieldBlock}>
+                    <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
+                      CURRENT BODYWEIGHT
+                    </Text>
+                    <FlywheelStepper
+                      value={weightDisplay}
+                      step={unit === 'lb' ? 1 : 0.5}
+                      min={unit === 'lb' ? 70 : 35}
+                      max={unit === 'lb' ? 450 : 200}
+                      unit={unit}
+                      decimals={unit === 'lb' ? 0 : 1}
+                      onChange={setWeightDisplay}
+                    />
+                  </View>
+                </View>
+              </MachinedCard>
+
+              <View style={styles.goalSection}>
+                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>PRIMARY GOAL</Text>
+                <View style={styles.optionList}>
+                  {GOAL_CARDS.map((opt) => {
+                    const active = goal === opt.id;
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: active, checked: active }}
+                        onPress={() => {
+                          setGoal(opt.id);
+                          tactile.scrubDetent(1.0, 0);
+                        }}
+                        style={[
+                          styles.optionCard,
+                          {
+                            backgroundColor: active ? palette.accentSoft : palette.elevated,
+                            borderColor: active ? palette.accent : palette.hairline,
+                          },
+                        ]}
+                      >
+                        <View style={styles.optionTextCol}>
+                          <Text style={[styles.optionTitle, { color: palette.textPrimary }]}>
+                            {opt.title}
                           </Text>
-                        </Pressable>
-                      );
-                    })}
+                          <Text style={[styles.optionDesc, { color: palette.textMuted }]}>
+                            {opt.desc}
+                          </Text>
+                        </View>
+                        {active ? (
+                          <Check size={17} color={palette.accentBright} strokeWidth={2.5} />
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <Pressable
+                onPress={() => {
+                  tactile.glide(true);
+                  onOpenSmartImport();
+                }}
+                accessibilityRole="button"
+                style={[
+                  styles.importJumpCard,
+                  { backgroundColor: palette.elevated, borderColor: palette.hairline },
+                ]}
+              >
+                <FileText size={16} color={palette.accentBright} strokeWidth={2} />
+                <Text style={[styles.importJumpText, { color: palette.textPrimary }]}>
+                  Already have workout notes or Strong/Hevy CSV? Import now
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
+          {/* STEP 2: EXPERIENCE & EQUIPMENT */}
+          {step === 2 ? (
+            <View style={styles.stepStack}>
+              <View style={styles.heroBlock}>
+                <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
+                  Experience & equipment
+                </Text>
+                <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
+                  Tailors your weekly volume targets and 1-tap exercise swaps.
+                </Text>
+              </View>
+
+              <View style={styles.goalSection}>
+                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>TRAINING LEVEL</Text>
+                <View style={styles.optionList}>
+                  {EXPERIENCE_CARDS.map((opt) => {
+                    const active = experience === opt.id;
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: active, checked: active }}
+                        onPress={() => {
+                          setExperience(opt.id);
+                          tactile.scrubDetent(1.0, 0);
+                        }}
+                        style={[
+                          styles.optionCard,
+                          {
+                            backgroundColor: active ? palette.accentSoft : palette.elevated,
+                            borderColor: active ? palette.accent : palette.hairline,
+                          },
+                        ]}
+                      >
+                        <View style={styles.optionTextCol}>
+                          <Text style={[styles.optionTitle, { color: palette.textPrimary }]}>
+                            {opt.title}
+                          </Text>
+                          <Text style={[styles.optionDesc, { color: palette.textMuted }]}>
+                            {opt.desc}
+                          </Text>
+                        </View>
+                        {active ? (
+                          <Check size={17} color={palette.accentBright} strokeWidth={2.5} />
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+
+              <View style={styles.goalSection}>
+                <Text style={[styles.eyebrow, { color: palette.textMuted }]}>GYM EQUIPMENT</Text>
+                <View style={styles.optionList}>
+                  {EQUIPMENT_CARDS.map((opt) => {
+                    const active = equipment === opt.id;
+                    return (
+                      <Pressable
+                        key={opt.id}
+                        accessibilityRole="radio"
+                        accessibilityState={{ selected: active, checked: active }}
+                        onPress={() => {
+                          setEquipment(opt.id);
+                          tactile.scrubDetent(1.0, 0);
+                        }}
+                        style={[
+                          styles.optionCard,
+                          {
+                            backgroundColor: active ? palette.accentSoft : palette.elevated,
+                            borderColor: active ? palette.accent : palette.hairline,
+                          },
+                        ]}
+                      >
+                        <View style={styles.optionTextCol}>
+                          <Text style={[styles.optionTitle, { color: palette.textPrimary }]}>
+                            {opt.title}
+                          </Text>
+                          <Text style={[styles.optionDesc, { color: palette.textMuted }]}>
+                            {opt.desc}
+                          </Text>
+                        </View>
+                        {active ? (
+                          <Check size={17} color={palette.accentBright} strokeWidth={2.5} />
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            </View>
+          ) : null}
+
+          {/* STEP 3: CHOOSE YOUR SPLIT WITH ACCURATE M T W T F S S DOTS */}
+          {step === 3 ? (
+            <View style={styles.stepStack}>
+              <View style={styles.heroBlock}>
+                <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
+                  Pick your weekly split
+                </Text>
+                <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
+                  You can customize exercises, reorder days, or switch splits anytime.
+                </Text>
+              </View>
+
+              <View style={styles.optionList}>
+                {PROGRAM_TEMPLATES.map((tpl) => {
+                  const active = templateId === tpl.id;
+                  return (
+                    <Pressable
+                      key={tpl.id}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: active, checked: active }}
+                      onPress={() => {
+                        setTemplateId(tpl.id);
+                        tactile.scrubDetent(1.0, 0);
+                      }}
+                      style={[
+                        styles.splitCard,
+                        {
+                          backgroundColor: active ? palette.accentSoft : palette.elevated,
+                          borderColor: active ? palette.accent : palette.hairline,
+                        },
+                      ]}
+                    >
+                      <View style={styles.splitTopRow}>
+                        <View style={styles.splitTitleCol}>
+                          <Text style={[styles.splitTitle, { color: palette.textPrimary }]}>
+                            {tpl.name}
+                          </Text>
+                          <Text style={[styles.splitMeta, { color: palette.textMuted }]}>
+                            {tpl.daysPerWeek} workout days · {7 - tpl.daysPerWeek} rest days
+                          </Text>
+                        </View>
+                        {active ? (
+                          <Check size={18} color={palette.accentBright} strokeWidth={2.5} />
+                        ) : null}
+                      </View>
+
+                      <Text style={[styles.splitSummary, { color: palette.textSecondary }]}>
+                        {tpl.summary}
+                      </Text>
+
+                      <View style={styles.weekDotsRow}>
+                        {WEEKDAY_COLUMNS.map((col, idx) => {
+                          const slot = tpl.weekSchedule[col.jsKey];
+                          const isTrain = Boolean(slot && !slot.rest && slot.dayId);
+                          return (
+                            <View key={`${tpl.id}-${idx}`} style={styles.weekDotCell}>
+                              <Text style={[styles.weekDotLetter, { color: palette.textMuted }]}>
+                                {col.letter}
+                              </Text>
+                              <View
+                                style={[
+                                  styles.weekDotPip,
+                                  {
+                                    backgroundColor: isTrain
+                                      ? palette.accent
+                                      : palette.borderStrong,
+                                    opacity: isTrain ? 1 : 0.35,
+                                  },
+                                ]}
+                              />
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
+
+          {/* STEP 4: SUMMARY & LAUNCH */}
+          {step === 4 ? (
+            <View style={styles.stepStack}>
+              <View style={styles.heroBlock}>
+                <View
+                  style={[
+                    styles.readyBadge,
+                    { backgroundColor: palette.accentSoft, borderColor: palette.accent },
+                  ]}
+                >
+                  <Sparkles size={20} color={palette.accentBright} strokeWidth={2} />
+                </View>
+                <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
+                  Your plan is ready
+                </Text>
+                <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
+                  Review your starting setup below and head straight to today’s session.
+                </Text>
+              </View>
+
+              <MachinedCard radius={20} padding={18}>
+                <View style={styles.summaryList}>
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.textMuted }]}>Athlete</Text>
+                    <Text style={[styles.summaryVal, { color: palette.textPrimary }]}>
+                      {name.trim() || 'Athlete'}
+                    </Text>
+                  </View>
+                  <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.textMuted }]}>
+                      Starting Bodyweight
+                    </Text>
+                    <Text
+                      style={[
+                        styles.summaryVal,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textPrimary },
+                      ]}
+                    >
+                      {weightDisplay} {unit}
+                    </Text>
+                  </View>
+                  <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.textMuted }]}>Goal</Text>
+                    <Text style={[styles.summaryVal, { color: palette.textPrimary }]}>{goal}</Text>
+                  </View>
+                  <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.textMuted }]}>
+                      Equipment
+                    </Text>
+                    <Text style={[styles.summaryVal, { color: palette.textPrimary }]}>
+                      {EQUIPMENT_CARDS.find((e) => e.id === equipment)?.title ?? 'Full Gym'}
+                    </Text>
+                  </View>
+                  <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
+                  <View style={styles.summaryRow}>
+                    <Text style={[styles.summaryKey, { color: palette.textMuted }]}>
+                      Active Split
+                    </Text>
+                    <Text style={[styles.summaryVal, { color: palette.accentBright }]}>
+                      {selectedTemplate.name}
+                    </Text>
                   </View>
                 </View>
 
-                <View style={styles.fieldBlock}>
-                  <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
-                    CURRENT BODYWEIGHT
-                  </Text>
-                  <FlywheelStepper
-                    value={weightDisplay}
-                    step={unit === 'lb' ? 1 : 0.5}
-                    min={unit === 'lb' ? 70 : 35}
-                    max={unit === 'lb' ? 450 : 200}
-                    unit={unit}
-                    decimals={unit === 'lb' ? 0 : 1}
-                    onChange={setWeightDisplay}
-                  />
-                </View>
-              </View>
-            </MachinedCard>
-
-            <View style={styles.goalSection}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted }]}>PRIMARY GOAL</Text>
-              <View style={styles.optionList}>
-                {GOAL_CARDS.map((opt) => {
-                  const active = goal === opt.id;
-                  return (
-                    <Pressable
-                      key={opt.id}
-                      onPress={() => {
-                        setGoal(opt.id);
-                        haptics.light();
-                      }}
-                      style={[
-                        styles.optionCard,
-                        {
-                          backgroundColor: active ? palette.accentSoft : palette.elevated,
-                          borderColor: active ? palette.accent : palette.hairline,
-                        },
-                      ]}
-                    >
-                      <View style={styles.optionTextCol}>
-                        <Text style={[styles.optionTitle, { color: palette.textPrimary }]}>
-                          {opt.title}
-                        </Text>
-                        <Text style={[styles.optionDesc, { color: palette.textMuted }]}>
-                          {opt.desc}
-                        </Text>
-                      </View>
-                      {active ? (
-                        <Check size={17} color={palette.accentBright} strokeWidth={2.5} />
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            <Pressable
-              onPress={onOpenSmartImport}
-              style={[
-                styles.importJumpCard,
-                { backgroundColor: palette.elevated, borderColor: palette.hairline },
-              ]}
-            >
-              <FileText size={16} color={palette.accentBright} strokeWidth={2} />
-              <Text style={[styles.importJumpText, { color: palette.textPrimary }]}>
-                Already have workout notes or Strong/Hevy CSV? Import now
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        {/* STEP 2: EXPERIENCE & EQUIPMENT */}
-        {step === 2 ? (
-          <View style={styles.stepStack}>
-            <View style={styles.heroBlock}>
-              <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
-                Experience & equipment
-              </Text>
-              <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
-                Tailors your weekly volume targets and 1-tap exercise swaps.
-              </Text>
-            </View>
-
-            <View style={styles.goalSection}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted }]}>TRAINING LEVEL</Text>
-              <View style={styles.optionList}>
-                {EXPERIENCE_CARDS.map((opt) => {
-                  const active = experience === opt.id;
-                  return (
-                    <Pressable
-                      key={opt.id}
-                      onPress={() => {
-                        setExperience(opt.id);
-                        haptics.light();
-                      }}
-                      style={[
-                        styles.optionCard,
-                        {
-                          backgroundColor: active ? palette.accentSoft : palette.elevated,
-                          borderColor: active ? palette.accent : palette.hairline,
-                        },
-                      ]}
-                    >
-                      <View style={styles.optionTextCol}>
-                        <Text style={[styles.optionTitle, { color: palette.textPrimary }]}>
-                          {opt.title}
-                        </Text>
-                        <Text style={[styles.optionDesc, { color: palette.textMuted }]}>
-                          {opt.desc}
-                        </Text>
-                      </View>
-                      {active ? (
-                        <Check size={17} color={palette.accentBright} strokeWidth={2.5} />
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-
-            <View style={styles.goalSection}>
-              <Text style={[styles.eyebrow, { color: palette.textMuted }]}>GYM EQUIPMENT</Text>
-              <View style={styles.optionList}>
-                {EQUIPMENT_CARDS.map((opt) => {
-                  const active = equipment === opt.id;
-                  return (
-                    <Pressable
-                      key={opt.id}
-                      onPress={() => {
-                        setEquipment(opt.id);
-                        haptics.light();
-                      }}
-                      style={[
-                        styles.optionCard,
-                        {
-                          backgroundColor: active ? palette.accentSoft : palette.elevated,
-                          borderColor: active ? palette.accent : palette.hairline,
-                        },
-                      ]}
-                    >
-                      <View style={styles.optionTextCol}>
-                        <Text style={[styles.optionTitle, { color: palette.textPrimary }]}>
-                          {opt.title}
-                        </Text>
-                        <Text style={[styles.optionDesc, { color: palette.textMuted }]}>
-                          {opt.desc}
-                        </Text>
-                      </View>
-                      {active ? (
-                        <Check size={17} color={palette.accentBright} strokeWidth={2.5} />
-                      ) : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          </View>
-        ) : null}
-
-        {/* STEP 3: CHOOSE YOUR SPLIT WITH ACCURATE M T W T F S S DOTS */}
-        {step === 3 ? (
-          <View style={styles.stepStack}>
-            <View style={styles.heroBlock}>
-              <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
-                Pick your weekly split
-              </Text>
-              <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
-                You can customize exercises, reorder days, or switch splits anytime.
-              </Text>
-            </View>
-
-            <View style={styles.optionList}>
-              {PROGRAM_TEMPLATES.map((tpl) => {
-                const active = templateId === tpl.id;
-                return (
-                  <Pressable
-                    key={tpl.id}
-                    onPress={() => {
-                      setTemplateId(tpl.id);
-                      haptics.light();
-                    }}
-                    style={[
-                      styles.splitCard,
-                      {
-                        backgroundColor: active ? palette.accentSoft : palette.elevated,
-                        borderColor: active ? palette.accent : palette.hairline,
-                      },
-                    ]}
-                  >
-                    <View style={styles.splitTopRow}>
-                      <View style={styles.splitTitleCol}>
-                        <Text style={[styles.splitTitle, { color: palette.textPrimary }]}>
-                          {tpl.name}
-                        </Text>
-                        <Text style={[styles.splitMeta, { color: palette.textMuted }]}>
-                          {tpl.daysPerWeek} workout days · {7 - tpl.daysPerWeek} rest days
-                        </Text>
-                      </View>
-                      {active ? (
-                        <Check size={18} color={palette.accentBright} strokeWidth={2.5} />
-                      ) : null}
-                    </View>
-
-                    <Text style={[styles.splitSummary, { color: palette.textSecondary }]}>
-                      {tpl.summary}
-                    </Text>
-
+                <View style={styles.readyDotsWrap}>
+                  <RecessedWell radius={12} padding={10}>
                     <View style={styles.weekDotsRow}>
                       {WEEKDAY_COLUMNS.map((col, idx) => {
-                        const slot = tpl.weekSchedule[col.jsKey];
+                        const slot = selectedTemplate.weekSchedule[col.jsKey];
                         const isTrain = Boolean(slot && !slot.rest && slot.dayId);
                         return (
-                          <View key={`${tpl.id}-${idx}`} style={styles.weekDotCell}>
+                          <View key={`ready-${idx}`} style={styles.weekDotCell}>
                             <Text style={[styles.weekDotLetter, { color: palette.textMuted }]}>
                               {col.letter}
                             </Text>
@@ -549,111 +763,13 @@ export function OnboardingScreen({
                         );
                       })}
                     </View>
-                  </Pressable>
-                );
-              })}
+                  </RecessedWell>
+                </View>
+              </MachinedCard>
             </View>
-          </View>
-        ) : null}
-
-        {/* STEP 4: SUMMARY & LAUNCH */}
-        {step === 4 ? (
-          <View style={styles.stepStack}>
-            <View style={styles.heroBlock}>
-              <View
-                style={[
-                  styles.readyBadge,
-                  { backgroundColor: palette.accentSoft, borderColor: palette.accent },
-                ]}
-              >
-                <Sparkles size={20} color={palette.accentBright} strokeWidth={2} />
-              </View>
-              <Text style={[styles.heroTitle, { color: palette.textPrimary }]}>
-                Your plan is ready
-              </Text>
-              <Text style={[styles.heroSubtitle, { color: palette.textSecondary }]}>
-                Review your starting setup below and head straight to today’s session.
-              </Text>
-            </View>
-
-            <MachinedCard radius={20} padding={18}>
-              <View style={styles.summaryList}>
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.textMuted }]}>Athlete</Text>
-                  <Text style={[styles.summaryVal, { color: palette.textPrimary }]}>
-                    {name.trim() || 'Athlete'}
-                  </Text>
-                </View>
-                <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.textMuted }]}>
-                    Starting Bodyweight
-                  </Text>
-                  <Text
-                    style={[
-                      styles.summaryVal,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.textPrimary },
-                    ]}
-                  >
-                    {weightDisplay} {unit}
-                  </Text>
-                </View>
-                <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.textMuted }]}>Goal</Text>
-                  <Text style={[styles.summaryVal, { color: palette.textPrimary }]}>{goal}</Text>
-                </View>
-                <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.textMuted }]}>Equipment</Text>
-                  <Text style={[styles.summaryVal, { color: palette.textPrimary }]}>
-                    {EQUIPMENT_CARDS.find((e) => e.id === equipment)?.title ?? 'Full Gym'}
-                  </Text>
-                </View>
-                <View style={[styles.summarySep, { backgroundColor: palette.hairline }]} />
-                <View style={styles.summaryRow}>
-                  <Text style={[styles.summaryKey, { color: palette.textMuted }]}>
-                    Active Split
-                  </Text>
-                  <Text style={[styles.summaryVal, { color: palette.accentBright }]}>
-                    {selectedTemplate.name}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.readyDotsWrap}>
-                <RecessedWell radius={12} padding={10}>
-                  <View style={styles.weekDotsRow}>
-                    {WEEKDAY_COLUMNS.map((col, idx) => {
-                      const slot = selectedTemplate.weekSchedule[col.jsKey];
-                      const isTrain = Boolean(slot && !slot.rest && slot.dayId);
-                      return (
-                        <View key={`ready-${idx}`} style={styles.weekDotCell}>
-                          <Text style={[styles.weekDotLetter, { color: palette.textMuted }]}>
-                            {col.letter}
-                          </Text>
-                          <View
-                            style={[
-                              styles.weekDotPip,
-                              {
-                                backgroundColor: isTrain
-                                  ? palette.accent
-                                  : palette.borderStrong,
-                                opacity: isTrain ? 1 : 0.35,
-                              },
-                            ]}
-                          />
-                        </View>
-                      );
-                    })}
-                  </View>
-                </RecessedWell>
-              </View>
-            </MachinedCard>
-          </View>
-        ) : null}
-      </ScrollView>
+          ) : null}
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Sticky Opaque Footer — Single Tier-1 CTA */}
       <View
@@ -686,7 +802,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   topBar: {
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingBottom: 12,
     gap: 12,
   },
@@ -695,6 +811,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     minHeight: 38,
+  },
+  topRightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  cancelBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  cancelBtnText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 12,
   },
   brandMark: {
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
@@ -726,8 +857,20 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingTop: 8,
+  },
+  errorBanner: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
+  },
+  errorText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 13,
+    lineHeight: 18,
   },
   stepStack: {
     gap: 18,
@@ -775,15 +918,18 @@ const styles = StyleSheet.create({
   },
   unitRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
   unitBtn: {
-    flex: 1,
+    flexGrow: 1,
+    minWidth: 120,
     minHeight: 40,
     borderRadius: 11,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: 10,
   },
   unitBtnText: {
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
@@ -904,7 +1050,7 @@ const styles = StyleSheet.create({
     marginTop: 14,
   },
   stickyFooter: {
-    paddingHorizontal: 20,
+    paddingHorizontal: SPACING.screenHorizontal,
     paddingTop: 12,
     borderTopWidth: 1,
   },

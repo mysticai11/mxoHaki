@@ -3,19 +3,17 @@
  *
  * Guarantees:
  * - Mounted 3-tab shell (`Train`, `Programs`, `History`) using `display: isActive ? 'flex' : 'none'`
- *   so inactive tabs NEVER ghost-bleed behind the active tab while Layer 0 `AmbientWaveCanvas`
- *   remains cleanly visible behind the transparent active `SafeScreen` body.
- * - `Train` renders the real Phase 5 `TrainScreen` (Serene Home); `Programs` & `History` remain
- *   wired to their Phase 3/4 showcase views until Phase 6.
+ *   so inactive tabs NEVER ghost-bleed behind the active tab while Layer 0 `VolumetricDepthCanvas`
+ *   remains subtly visible behind the transparent active `SafeScreen` body.
  * - Concentric gliding indicator pill behind active icon + label (`SPRING_PRESETS.thumb`,
  *   `concentricRadius`), 1.75dp `lucide-react-native` icons, and opaque dock + `insets.bottom` fill.
- * - Flush Active-Session Mini-Bar slot strictly hidden on `Train` and cleanly shown on
- *   `Programs` / `History` whenever a live workout is active & minimized; tapping expands
- *   `ActiveWorkoutScreen` directly.
- * - Full-screen opaque `<ActiveWorkoutScreen />` mounts cleanly above the 3-tab dock at Layer 20
- *   whenever `isWorkoutExpanded` is true and an active session or completion summary exists.
- * - Smooth `0.976` viewport Z-recession driven by `motionField.sheetProgress` when any
- *   Layer 9998 root-portal sheet opens.
+ * - Drives `motionDepth.pagerProgress` (`0 -> 0.5 -> 1.0`) for Layer 0 volumetric parallax +
+ *   `tactile.glide()` on tab switch.
+ * - Registers tab BackHandler priority (Programs/History -> Train) with `Phase5OverlayProvider`.
+ * - Keeps first-boot `<OnboardingScreen />` mounted (`display: activeOverlay ? 'none' : 'flex'`)
+ *   so returning from `"Import now"` preserves typed user fields (`UX-004`).
+ * - Layer 0 viewport recession driven by `motionDepth.sheetProgress`:
+ *   `scale: 1 -> 0.935`, `translateY: 0 -> 12`, `borderRadius: 0 -> 26`.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
@@ -39,10 +37,9 @@ import {
   computeSessionElapsedSeconds,
   formatElapsedClock,
 } from '../domain';
-import { useMotionField } from '../motion/engine';
-import { MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { useMotionDepth } from '../motion/MotionDepthProvider';
+import { SPRING_PRESETS } from '../motion/tokens';
+import { tactile } from '../native/tactile';
 import { HistoryScreen } from '../screens/history/HistoryScreen';
 import { WorkoutDetailScreen } from '../screens/history/WorkoutDetailScreen';
 import { SmartTextImportScreen } from '../screens/import/SmartTextImportScreen';
@@ -111,6 +108,7 @@ function MiniBarLiveSubtitle(): React.ReactElement | null {
         { color: palette.accentBright },
       ]}
       numberOfLines={1}
+      maxFontSizeMultiplier={1.35}
     >
       {formatElapsedClock(elapsed)} · {completedSets}/{totalSets} sets
       {activeSession.isPaused ? ' · Paused' : ''}
@@ -121,13 +119,14 @@ function MiniBarLiveSubtitle(): React.ReactElement | null {
 export function AppNavigator(): React.ReactElement {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
-  const motionField = useMotionField();
+  const motionDepth = useMotionDepth();
   const {
     activeOverlay,
     openFullscreenOverlay,
     closeFullscreenOverlay,
     isWorkoutExpanded,
     expandWorkout,
+    registerTabBackHandler,
   } = usePhase5Overlay();
 
   const storeStatus = useActiveSessionStore((s) => s.status);
@@ -140,22 +139,39 @@ export function AppNavigator(): React.ReactElement {
   const activeIndex = TABS.findIndex((t) => t.id === activeTab);
   const pillXSV = useSharedValue(0);
 
+  const isFirstBootPending = storeStatus === 'ready' && !onboardingCompleted;
   const showFirstBootOnboarding =
-    storeStatus === 'ready' && !onboardingCompleted && activeOverlay?.id !== 'smart_import';
+    isFirstBootPending && activeOverlay?.id !== 'smart_import';
   const showFullWorkout =
     isWorkoutExpanded && (liveActiveSession !== null || lastCompletedSummary !== null);
   const showMiniBar =
     liveActiveSession !== null &&
     !showFullWorkout &&
     !activeOverlay &&
-    !showFirstBootOnboarding &&
+    !isFirstBootPending &&
     activeTab !== 'train';
 
+  // Drive concentric dock indicator & Layer 0 volumetric parallax progress (0 -> 0.5 -> 1.0)
   useEffect(() => {
+    const targetPager = activeIndex / Math.max(1, TABS.length - 1);
+    motionDepth.pagerProgress.value = withSpring(targetPager, SPRING_PRESETS.settle);
     if (dockTrackWidth <= 0) return;
     const segW = dockTrackWidth / TABS.length;
     pillXSV.value = withSpring(activeIndex * segW, SPRING_PRESETS.thumb);
-  }, [activeIndex, dockTrackWidth, pillXSV]);
+  }, [activeIndex, dockTrackWidth, motionDepth.pagerProgress, pillXSV]);
+
+  // Register Tier-7 centralized Back priority: non-train tab -> switch back to train
+  useEffect(() => {
+    registerTabBackHandler(() => {
+      if (activeTab !== 'train') {
+        tactile.glide(false);
+        setActiveTab('train');
+        return true;
+      }
+      return false;
+    });
+    return () => registerTabBackHandler(null);
+  }, [activeTab, registerTabBackHandler]);
 
   const handleTrackLayout = useCallback((event: LayoutChangeEvent) => {
     const w = event.nativeEvent.layout.width;
@@ -165,20 +181,20 @@ export function AppNavigator(): React.ReactElement {
   const handleSelectTab = useCallback(
     (nextTab: MainTabId) => {
       if (nextTab === activeTab) return;
-      haptics.tick();
-      void audio.playCue('tick');
+      tactile.glide(true);
       setActiveTab(nextTab);
     },
     [activeTab]
   );
 
-  // Subtle 0.976 Z-recession when Layer 9998 root-portal sheet opens
+  // Layer 0 Spatial Depth Portal Viewport Recession (scale 1->0.935, translateY 0->12, radius 0->26)
   const viewportRecedeStyle = useAnimatedStyle(() => {
-    const p = motionField.sheetProgress.value;
-    const scale = interpolate(p, [0, 1], [1, MOTION_THRESHOLDS.viewportRecedeScale]);
-    const borderRadius = interpolate(p, [0, 1], [0, MOTION_THRESHOLDS.viewportRecedeRadius]);
+    const p = motionDepth.sheetProgress.value;
+    const scale = interpolate(p, [0, 1], [1, 0.935]);
+    const translateY = interpolate(p, [0, 1], [0, 12]);
+    const borderRadius = interpolate(p, [0, 1], [0, 26]);
     return {
-      transform: [{ scale }],
+      transform: [{ translateY }, { scale }],
       borderRadius,
       overflow: p > 0.01 ? 'hidden' : 'visible',
     };
@@ -209,7 +225,7 @@ export function AppNavigator(): React.ReactElement {
             activeTab === 'programs' ? styles.tabVisible : styles.tabHidden,
           ]}
         >
-          <ProgramsScreen hasMiniBar={showMiniBar} />
+          <ProgramsScreen hasMiniBar={showMiniBar} isActive={activeTab === 'programs'} />
         </View>
 
         <View
@@ -218,7 +234,7 @@ export function AppNavigator(): React.ReactElement {
             activeTab === 'history' ? styles.tabVisible : styles.tabHidden,
           ]}
         >
-          <HistoryScreen hasMiniBar={showMiniBar} />
+          <HistoryScreen hasMiniBar={showMiniBar} isActive={activeTab === 'history'} />
         </View>
       </View>
 
@@ -238,7 +254,7 @@ export function AppNavigator(): React.ReactElement {
           {showMiniBar && liveActiveSession ? (
             <Pressable
               onPress={() => {
-                haptics.light();
+                tactile.glide(true);
                 expandWorkout();
               }}
               accessibilityRole="button"
@@ -258,6 +274,7 @@ export function AppNavigator(): React.ReactElement {
                 <Text
                   style={[styles.miniBarTitle, { color: palette.textPrimary }]}
                   numberOfLines={1}
+                  maxFontSizeMultiplier={1.35}
                 >
                   {liveActiveSession.name}
                 </Text>
@@ -283,7 +300,7 @@ export function AppNavigator(): React.ReactElement {
               colors={palette.surfaceGradient}
               start={{ x: 0.5, y: 0 }}
               end={{ x: 0.5, y: 1 }}
-              style={StyleSheet.absoluteFill}
+              style={styles.fullFill}
               pointerEvents="none"
             />
             <View
@@ -311,7 +328,7 @@ export function AppNavigator(): React.ReactElement {
                     colors={palette.elevatedGradient}
                     start={{ x: 0.5, y: 0 }}
                     end={{ x: 0.5, y: 1 }}
-                    style={StyleSheet.absoluteFill}
+                    style={styles.fullFill}
                   />
                   <View
                     style={[styles.pillTopLip, { backgroundColor: palette.topSpecularLip }]}
@@ -342,6 +359,7 @@ export function AppNavigator(): React.ReactElement {
                     <IconComponent size={19} strokeWidth={1.75} color={tint} />
                     <Text
                       numberOfLines={1}
+                      maxFontSizeMultiplier={1.35}
                       style={[
                         styles.tabLabel,
                         {
@@ -363,16 +381,23 @@ export function AppNavigator(): React.ReactElement {
       ) : null}
 
       {/* Full-Screen Opaque Active Workout Screen (Layer 20) */}
-      {showFullWorkout && !activeOverlay && !showFirstBootOnboarding ? (
+      {showFullWorkout && !activeOverlay && !isFirstBootPending ? (
         <View style={[styles.workoutFullscreenLayer, { backgroundColor: palette.bg }]}>
           <ActiveWorkoutScreen />
         </View>
       ) : null}
 
-      {/* Phase 6 Layer 20 Fullscreen Context Overlays */}
-      {showFirstBootOnboarding ? (
-        <View style={[styles.contextOverlayLayer, { backgroundColor: palette.bg }]}>
+      {/* First-boot Onboarding stays mounted behind Smart Import so typed fields survive (UX-004) */}
+      {isFirstBootPending ? (
+        <View
+          style={[
+            styles.contextOverlayLayer,
+            { backgroundColor: palette.bg },
+            activeOverlay ? styles.tabHidden : styles.tabVisible,
+          ]}
+        >
           <OnboardingScreen
+            allowDismiss={false}
             onComplete={() => {
               closeFullscreenOverlay();
             }}
@@ -381,7 +406,10 @@ export function AppNavigator(): React.ReactElement {
             }
           />
         </View>
-      ) : activeOverlay ? (
+      ) : null}
+
+      {/* Layer 20 Fullscreen Context Overlays */}
+      {activeOverlay ? (
         <View style={[styles.contextOverlayLayer, { backgroundColor: palette.bg }]}>
           {activeOverlay.id === 'settings_vault' ? (
             <SettingsVaultScreen
@@ -403,6 +431,8 @@ export function AppNavigator(): React.ReactElement {
             />
           ) : (
             <OnboardingScreen
+              allowDismiss={Boolean(activeOverlay.allowDismiss)}
+              onCancel={activeOverlay.allowDismiss ? closeFullscreenOverlay : undefined}
               onComplete={closeFullscreenOverlay}
               onOpenSmartImport={() =>
                 openFullscreenOverlay({ id: 'smart_import', initialMode: 'history' })
@@ -416,6 +446,13 @@ export function AppNavigator(): React.ReactElement {
 }
 
 const styles = StyleSheet.create({
+  fullFill: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   viewportLayer: {
     flex: 1,
     zIndex: 10,

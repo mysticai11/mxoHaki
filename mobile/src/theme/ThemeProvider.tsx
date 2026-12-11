@@ -21,6 +21,7 @@ import {
   subscribeToSystemTheme,
   usePreferencesStore,
 } from '../state/preferencesStore';
+import { useActiveSessionStore } from '../state/activeSessionStore';
 import {
   getPaletteForMode,
   NATIVE_FONT_FAMILY,
@@ -52,7 +53,7 @@ export interface ThemeContextValue {
   /**
    * Updates the user's theme preference. When the resolved `ThemeMode` actually changes
    * and a `WavefrontThemeReveal` handler is registered, plays the circular reveal (or
-   * automatic 200 ms crossfade fallback).
+   * automatic 200 ms crossfade fallback). Persists preference to SQLite automatically.
    */
   readonly setThemePreference: (
     nextPref: ThemePreference,
@@ -95,6 +96,7 @@ export function ThemeProvider({ children }: ThemeProviderProps): React.ReactElem
       const nextResolvedMode = resolveThemePreference(nextPref);
       const commit = () => {
         commitPreferenceStore(nextPref);
+        void useActiveSessionStore.getState().setThemePreference(nextPref);
       };
 
       if (currentMode !== nextResolvedMode && revealHandlerRef.current) {
@@ -135,7 +137,10 @@ export function ThemeProvider({ children }: ThemeProviderProps): React.ReactElem
 
   return (
     <ThemeContext.Provider value={value}>
-      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} animated />
+      <StatusBar
+        style={mode === 'dark' ? 'light' : 'dark'}
+        animated
+      />
       {children}
     </ThemeContext.Provider>
   );

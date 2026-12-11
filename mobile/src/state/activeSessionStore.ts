@@ -25,6 +25,7 @@ import {
   DEFAULT_BAR_WEIGHT_KG,
   STANDARD_METRIC_PLATES_KG,
 } from '../domain/plates';
+import { getLocalDateKey } from '../domain/program';
 import {
   acknowledgeRestTimer,
   adjustRestTimer,
@@ -88,6 +89,7 @@ export interface DeletedSetUndoSnapshot {
 
 export interface LastLoggedSetCursor {
   readonly exerciseIndex: number;
+  readonly exerciseId: string;
   readonly setIndex: number;
   readonly setId: string;
   readonly exerciseName: string;
@@ -98,6 +100,9 @@ export interface LastLoggedSetCursor {
   readonly prevRir: number | null;
   readonly prevEffortSelected: boolean;
   readonly prevSetType: SetType;
+  readonly prevSetsSnapshot: readonly WorkoutSet[];
+  readonly didAutoStartRest: boolean;
+  readonly prevRestTimer: RestTimerState;
 }
 
 export interface CompletedWorkoutSummary {
@@ -316,6 +321,19 @@ let profileMutationChain: Promise<void> = Promise.resolve();
 let pendingCoalescedSession: { session: ActiveSession; nowMs: number } | null = null;
 let pendingCoalescedTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingFlushWaiters: Array<() => void> = [];
+const overlayResetHandlers = new Set<() => void>();
+
+/**
+ * Registers a root overlay/navigation reset callback invoked synchronously
+ * during `resetAllData()` so Phase 5/6 sheets and overlays cannot stay mounted
+ * over a freshly wiped vault.
+ */
+export function registerOverlayResetHandler(fn: () => void): () => void {
+  overlayResetHandlers.add(fn);
+  return () => {
+    overlayResetHandlers.delete(fn);
+  };
+}
 
 function enqueueSessionWrite(fn: () => Promise<void>): Promise<void> {
   const next = sessionWriteChain.then(fn, fn);
@@ -863,8 +881,15 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       };
     });
 
+    const prevSetsSnapshot: WorkoutSet[] = targetEx.sets.map((s) => ({ ...s }));
+    const prevRestTimer: RestTimerState = { ...get().restTimer };
+    const prefs = usePreferencesStore.getState();
+    const resolvedType = setType ?? targetSet.setType;
+    const didAutoStartRest = Boolean(autoStartRest && prefs.autoStartRest && resolvedType !== 'warmup');
+
     const cursorSnapshot: LastLoggedSetCursor = {
       exerciseIndex,
+      exerciseId: targetEx.exerciseId,
       setIndex,
       setId: targetSet.id,
       exerciseName: targetEx.name,
@@ -875,15 +900,16 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       prevRir: targetSet.rir ?? null,
       prevEffortSelected: Boolean(targetSet.effortSelected),
       prevSetType: targetSet.setType,
+      prevSetsSnapshot,
+      didAutoStartRest,
+      prevRestTimer,
     };
 
     const nextSession: ActiveSession = { ...baseSession, exercises: updatedExercises };
     set({ activeSession: nextSession, lastDeletedSet: null, lastLoggedSetCursor: cursorSnapshot });
     await persistSessionWriteThrough(nextSession, nowMs);
 
-    const prefs = usePreferencesStore.getState();
-    const resolvedType = setType ?? targetSet.setType;
-    if (autoStartRest && prefs.autoStartRest && resolvedType !== 'warmup') {
+    if (didAutoStartRest) {
       await get().startRest(
         targetEx.restSeconds ?? prefs.defaultRestSeconds,
         targetEx.name,
@@ -1174,6 +1200,12 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
     const nowMs = Date.now();
     const updatedExercises = current.exercises.map((item, eIdx) => {
       if (eIdx !== resolvedExIdx) return item;
+      if (cursor.prevSetsSnapshot && cursor.prevSetsSnapshot.length > 0) {
+        return {
+          ...item,
+          sets: cursor.prevSetsSnapshot.map((s) => ({ ...s })),
+        };
+      }
       return {
         ...item,
         sets: item.sets.map((s, sIdx) =>
@@ -1200,8 +1232,15 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       focusedSetIndex: targetSetIdx,
     });
     await persistSessionWriteThrough(nextSession, nowMs);
-    if (get().restTimer.endsAtMs !== null) {
-      await get().dismissRest();
+    if (cursor.didAutoStartRest) {
+      const restoredRest: RestTimerState = { ...cursor.prevRestTimer };
+      set({ restTimer: restoredRest });
+      await persistRestWriteThrough(restoredRest, nowMs);
+      if (restoredRest.endsAtMs !== null && restoredRest.endsAtMs > nowMs) {
+        await restTimerService.update(restoredRest.endsAtMs, restoredRest.totalSeconds);
+      } else {
+        await restTimerService.stop();
+      }
     }
   },
 
@@ -1660,7 +1699,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
         lastCompletedSummary: summary,
       });
 
-      if (boundRepo) {
+      if (boundRepo && vaultBackupService.isAutoBackupEnabled()) {
         const repoRef = boundRepo;
         void (async () => {
           try {
@@ -1746,6 +1785,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
 
       const sanitized: WorkoutRecord = {
         ...workoutInput,
+        dateKey: workoutInput.endTime ? getLocalDateKey(clampedEndMs) : workoutInput.dateKey,
         durationMinutes: clampedDuration,
         endTime: new Date(clampedEndMs).toISOString(),
         startTime: new Date(syncedStartMs).toISOString(),
@@ -2410,19 +2450,46 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
 
       const profile = get().profile;
       let nextWorkouts = profile?.workouts ?? [];
+      let prunedCustomExerciseIds: readonly string[] = [];
+      const candidateCustomIds = target.createdCustomExerciseIds ?? [];
+
       if (target.workoutIds.length > 0 && profile) {
         const dropSet = new Set(target.workoutIds);
         if (boundRepo) {
-          nextWorkouts = await boundRepo.deleteWorkoutsByIdsAndRecomputePRs(
+          const deleteRes = await boundRepo.deleteWorkoutsByIdsAndRecomputePRs(
             profile.id,
             target.workoutIds,
-            profile.customExercises
+            profile.customExercises,
+            candidateCustomIds.length > 0
+              ? { pruneCustomExerciseIds: candidateCustomIds }
+              : undefined
+          );
+          nextWorkouts = deleteRes.workouts;
+          prunedCustomExerciseIds = deleteRes.prunedCustomExerciseIds;
+        } else {
+          const remaining = profile.workouts.filter((w) => !dropSet.has(w.id));
+          const stillReferenced = new Set(
+            remaining.flatMap((w) => w.exercises.map((e) => e.exerciseId))
+          );
+          prunedCustomExerciseIds = candidateCustomIds.filter((id) => !stillReferenced.has(id));
+          const prunedSet = new Set(prunedCustomExerciseIds);
+          const remainingCustoms = profile.customExercises.filter((c) => !prunedSet.has(c.id));
+          nextWorkouts = recomputePRsForWorkouts({
+            workouts: remaining,
+            customExercises: remainingCustoms,
+          }).workouts;
+        }
+      } else if (candidateCustomIds.length > 0 && profile) {
+        if (boundRepo) {
+          prunedCustomExerciseIds = await boundRepo.pruneUnreferencedCustomExercises(
+            profile.id,
+            candidateCustomIds
           );
         } else {
-          nextWorkouts = recomputePRsForWorkouts({
-            workouts: profile.workouts.filter((w) => !dropSet.has(w.id)),
-            customExercises: profile.customExercises,
-          }).workouts;
+          const stillReferenced = new Set(
+            profile.workouts.flatMap((w) => w.exercises.map((e) => e.exerciseId))
+          );
+          prunedCustomExerciseIds = candidateCustomIds.filter((id) => !stillReferenced.has(id));
         }
       }
 
@@ -2435,6 +2502,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
         ]);
       }
 
+      const prunedSet = new Set(prunedCustomExerciseIds);
       const latestProfile = get().profile ?? profile;
       set({
         ...(latestProfile
@@ -2442,6 +2510,10 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
               profile: {
                 ...latestProfile,
                 workouts: nextWorkouts,
+                customExercises:
+                  prunedSet.size > 0
+                    ? latestProfile.customExercises.filter((c) => !prunedSet.has(c.id))
+                    : latestProfile.customExercises,
               },
             }
           : {}),
@@ -2462,8 +2534,15 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       await sessionWriteChain;
       resolveFlushWaiters();
 
-      // Clear any open bottom sheets and stop active rest timers
+      // Clear any open bottom sheets, registered Phase 5/6 overlays, and stop active rest timers
       useSheetStore.getState().closeAllSheets();
+      for (const handler of overlayResetHandlers) {
+        try {
+          handler();
+        } catch {
+          // Never allow an overlay reset handler to abort a vault wipe
+        }
+      }
       await restTimerService.stop();
 
       // Remove any managed avatar file prior to resetting preferences

@@ -124,21 +124,63 @@ function pruneOldMigrationBackups(dir: Directory, dbName: string): void {
   }
 }
 
+function escapeSqliteStringLiteral(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function toFilesystemPath(uriOrPath: string): string {
+  const trimmed = uriOrPath.trim();
+  if (trimmed.startsWith('file://')) {
+    const raw = trimmed.slice('file://'.length);
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return trimmed;
+}
+
 /**
- * Safely flushes WAL frames into the main `.db` file prior to file-level copy.
- * Never throws if the DB is read-only, locked, or in an inconsistent crash state.
+ * Runs `PRAGMA wal_checkpoint(TRUNCATE)` and returns `true` ONLY when SQLite reports `busy === 0`,
+ * confirming no active reader blocked full WAL truncation into the main `.db` file.
  */
-async function tryCheckpointWal(rawDb: SQLiteDatabase): Promise<void> {
+async function tryCheckpointWalTruncate(rawDb: SQLiteDatabase): Promise<boolean> {
   try {
-    await rawDb.execAsync('PRAGMA wal_checkpoint(TRUNCATE);');
+    const row = await rawDb.getFirstAsync<{
+      busy?: number;
+      log?: number;
+      checkpointed?: number;
+    }>('PRAGMA wal_checkpoint(TRUNCATE);');
+    return row !== null && Number(row.busy ?? 1) === 0;
   } catch {
-    // Proceed even if checkpoint is unavailable or locked
+    return false;
+  }
+}
+
+/**
+ * Produces a consistent, standalone SQLite database snapshot via `VACUUM INTO` directly on
+ * the active WAL connection (safe even while WAL readers are open).
+ */
+async function tryVacuumInto(rawDb: SQLiteDatabase, destFile: File): Promise<boolean> {
+  try {
+    if (destFile.exists) {
+      destFile.delete();
+    }
+    const fsPath = toFilesystemPath(destFile.uri);
+    if (!fsPath) return false;
+    await rawDb.execAsync(`VACUUM INTO '${escapeSqliteStringLiteral(fsPath)}';`);
+    return destFile.exists;
+  } catch {
+    return false;
   }
 }
 
 /**
  * Creates a pre-migration `.db` snapshot hook for `runMigrations`.
  * Skips snapshot when initializing a brand-new empty DB (`fromVersion === 0`).
+ * Uses `VACUUM INTO` first, falling back to `File.copy` ONLY after confirming
+ * `PRAGMA wal_checkpoint(TRUNCATE)` returned `busy === 0`.
  */
 export function createPreMigrationSnapshotHook(
   rawDb: SQLiteDatabase,
@@ -148,15 +190,23 @@ export function createPreMigrationSnapshotHook(
     if (fromVersion <= 0 || toVersion <= fromVersion) return;
     if (!rawDb.databasePath) return;
 
-    await tryCheckpointWal(rawDb);
-
     try {
-      const sourceFile = new File(toFileUri(rawDb.databasePath));
-      if (!sourceFile.exists) return;
-
       const backupDir = ensureBackupDirectory();
       const snapshotName = `${dbName}.pre-v${toVersion}-${formatUtcTimestampSlug()}.bak`;
       const destFile = new File(backupDir, snapshotName);
+
+      const vacuumOk = await tryVacuumInto(rawDb, destFile);
+      if (vacuumOk) {
+        pruneOldMigrationBackups(backupDir, dbName);
+        return;
+      }
+
+      const checkpointClean = await tryCheckpointWalTruncate(rawDb);
+      if (!checkpointClean) return;
+
+      const sourceFile = new File(toFileUri(rawDb.databasePath));
+      if (!sourceFile.exists) return;
+
       await sourceFile.copy(destFile, { overwrite: true });
       pruneOldMigrationBackups(backupDir, dbName);
     } catch {
@@ -167,10 +217,12 @@ export function createPreMigrationSnapshotHook(
 
 /**
  * Creates a scoped `DatabasePort` bound strictly to a single active `SQLiteDatabase` transaction
- * handle (`txn`). All SQL statements run directly on `txn` and nested `withTransaction` calls
- * reuse `txn` without re-acquiring the outer queue or calling back onto the outer `db` handle.
+ * handle (`txn`). Nested `withTransaction` calls execute inside isolated SQLite `SAVEPOINT`s
+ * so caught inner errors roll back cleanly without corrupting the outer transaction.
  */
 function createTransactionScopedPort(txn: SQLiteDatabase): DatabasePort {
+  let savepointCounter = 0;
+
   const txPort: DatabasePort = {
     async exec(sql: string): Promise<void> {
       await txn.execAsync(sql);
@@ -195,8 +247,22 @@ function createTransactionScopedPort(txn: SQLiteDatabase): DatabasePort {
       return txn.getFirstAsync<T>(sql, toBindParams(params));
     },
     async withTransaction<T>(fn: (nestedTx: DatabasePort) => Promise<T>): Promise<T> {
-      // Already inside an exclusive transaction on `txn`: execute inline on the same handle
-      return fn(txPort);
+      savepointCounter += 1;
+      const spName = `sp_${savepointCounter}`;
+      await txn.execAsync(`SAVEPOINT ${spName};`);
+      try {
+        const result = await fn(txPort);
+        await txn.execAsync(`RELEASE SAVEPOINT ${spName};`);
+        return result;
+      } catch (err) {
+        try {
+          await txn.execAsync(`ROLLBACK TO SAVEPOINT ${spName};`);
+          await txn.execAsync(`RELEASE SAVEPOINT ${spName};`);
+        } catch {
+          // Outer transaction may already be aborted
+        }
+        throw err;
+      }
     },
     async close(): Promise<void> {
       throw new Error('Cannot close SQLite database from inside an active transaction.');
@@ -357,27 +423,35 @@ export async function exportEmergencyRawBackup(options?: {
       activeDb = ownedDb;
     }
 
-    // Attempt 1: Raw SQLite .db file share (with crash-safe WAL checkpoint)
+    // Attempt 1: Consistent SQLite .db export via VACUUM INTO (or verified busy===0 checkpoint copy)
     try {
-      await tryCheckpointWal(activeDb);
-      const dbPath = activeDb.databasePath;
-      if (dbPath && dbPath.trim().length > 0) {
-        const sourceFile = new File(toFileUri(dbPath));
-        if (sourceFile.exists) {
-          const cacheCopy = new File(Paths.cache, `haki-emergency-${stamp}.db`);
-          await sourceFile.copy(cacheCopy, { overwrite: true });
-          await Sharing.shareAsync(cacheCopy.uri, {
-            mimeType: 'application/x-sqlite3',
-            dialogTitle: 'Export HAKI Emergency Database Backup',
-            UTI: 'public.database',
-          });
-          return {
-            status: 'shared',
-            format: 'sqlite_db',
-            uri: cacheCopy.uri,
-            message: 'Raw SQLite database exported.',
-          };
+      const cacheCopy = new File(Paths.cache, `haki-emergency-${stamp}.db`);
+      let hasConsistentDbCopy = await tryVacuumInto(activeDb, cacheCopy);
+
+      if (!hasConsistentDbCopy) {
+        const checkpointClean = await tryCheckpointWalTruncate(activeDb);
+        const dbPath = activeDb.databasePath;
+        if (checkpointClean && dbPath && dbPath.trim().length > 0) {
+          const sourceFile = new File(toFileUri(dbPath));
+          if (sourceFile.exists) {
+            await sourceFile.copy(cacheCopy, { overwrite: true });
+            hasConsistentDbCopy = true;
+          }
         }
+      }
+
+      if (hasConsistentDbCopy) {
+        await Sharing.shareAsync(cacheCopy.uri, {
+          mimeType: 'application/x-sqlite3',
+          dialogTitle: 'Export HAKI Emergency Database Backup',
+          UTI: 'public.database',
+        });
+        return {
+          status: 'shared',
+          format: 'sqlite_db',
+          uri: cacheCopy.uri,
+          message: 'Raw SQLite database exported.',
+        };
       }
     } catch {
       // Fall through cleanly to signed JSON dump

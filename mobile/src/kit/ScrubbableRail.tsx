@@ -15,6 +15,7 @@
 
 import React, { startTransition, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Pressable,
   StyleSheet,
   View,
   type LayoutChangeEvent,
@@ -33,8 +34,7 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import { clampNumber, projectVelocity, rubberBand } from '../motion/engine';
 import { MOTION_THRESHOLDS, SPRING_PRESETS } from '../motion/tokens';
-import { audio } from '../native/audio';
-import { haptics } from '../native/haptics';
+import { tactile } from '../native/tactile';
 import {
   concentricRadius,
   NATIVE_FONT_FAMILY,
@@ -66,6 +66,9 @@ const THUMB_RADIUS = concentricRadius(TRACK_RADIUS, TRACK_PADDING); // 12
 interface SegmentLabelProps {
   readonly label: string;
   readonly index: number;
+  readonly selected: boolean;
+  readonly disabled: boolean;
+  readonly onSelectIndex: (idx: number) => void;
   readonly thumbIndexSV: SharedValue<number>;
   readonly activeColor: string;
   readonly inactiveColor: string;
@@ -74,6 +77,9 @@ interface SegmentLabelProps {
 function SegmentLabel({
   label,
   index,
+  selected,
+  disabled,
+  onSelectIndex,
   thumbIndexSV,
   activeColor,
   inactiveColor,
@@ -86,11 +92,18 @@ function SegmentLabel({
   });
 
   return (
-    <View style={styles.segmentCell} pointerEvents="none">
+    <Pressable
+      disabled={disabled}
+      onPress={() => onSelectIndex(index)}
+      accessibilityRole="radio"
+      accessibilityLabel={label}
+      accessibilityState={{ selected, checked: selected, disabled }}
+      style={styles.segmentCell}
+    >
       <Animated.Text numberOfLines={1} style={[styles.segmentText, animatedTextStyle]}>
         {label}
       </Animated.Text>
-    </View>
+    </Pressable>
   );
 }
 
@@ -135,9 +148,8 @@ export function ScrubbableRail<T extends string>({
     if (w > 0) setInnerWidth(w);
   }, []);
 
-  const fireDetentFeedback = useCallback(() => {
-    haptics.tick();
-    void audio.playCue('tick');
+  const fireDetentFeedback = useCallback((direction: 1 | -1 = 1) => {
+    tactile.scrubDetent(0.5, direction);
   }, []);
 
   const commitSelectionIndex = useCallback(
@@ -150,6 +162,19 @@ export function ScrubbableRail<T extends string>({
       });
     },
     [onChange, options, value]
+  );
+
+  const handleSelectSegmentPress = useCallback(
+    (index: number) => {
+      if (disabled) return;
+      const clamped = Math.max(0, Math.min(options.length - 1, index));
+      if (clamped !== selectedIndex) {
+        const dir: 1 | -1 = clamped > selectedIndex ? 1 : -1;
+        fireDetentFeedback(dir);
+        commitSelectionIndex(clamped);
+      }
+    },
+    [commitSelectionIndex, disabled, fireDetentFeedback, options.length, selectedIndex]
   );
 
   const composedGesture = useMemo(() => {
@@ -183,8 +208,9 @@ export function ScrubbableRail<T extends string>({
 
         const nearest = Math.round(floatIndex);
         if (nearest !== lastDetentSV.value) {
+          const dir: 1 | -1 = nearest > lastDetentSV.value ? 1 : -1;
           lastDetentSV.value = nearest;
-          scheduleOnRN(fireDetentFeedback);
+          scheduleOnRN(fireDetentFeedback, dir);
         }
       })
       .onEnd((event) => {
@@ -201,31 +227,14 @@ export function ScrubbableRail<T extends string>({
         thumbX.value = withSpring(targetIndex * sw, SPRING_PRESETS.thumb);
         thumbIndexSV.value = withSpring(targetIndex, SPRING_PRESETS.thumb);
         if (targetIndex !== lastDetentSV.value) {
+          const dir: 1 | -1 = targetIndex > lastDetentSV.value ? 1 : -1;
           lastDetentSV.value = targetIndex;
-          scheduleOnRN(fireDetentFeedback);
+          scheduleOnRN(fireDetentFeedback, dir);
         }
         scheduleOnRN(commitSelectionIndex, targetIndex);
       });
 
-    const tap = Gesture.Tap()
-      .enabled(!disabled && count > 1)
-      .onEnd((event, success) => {
-        'worklet';
-        if (!success) return;
-        const w = innerWidthSV.value;
-        if (w <= 0) return;
-        const sw = w / count;
-        const targetIndex = clampNumber(Math.floor(event.x / sw), 0, count - 1);
-        thumbX.value = withSpring(targetIndex * sw, SPRING_PRESETS.thumb);
-        thumbIndexSV.value = withSpring(targetIndex, SPRING_PRESETS.thumb);
-        if (targetIndex !== lastDetentSV.value) {
-          lastDetentSV.value = targetIndex;
-          scheduleOnRN(fireDetentFeedback);
-        }
-        scheduleOnRN(commitSelectionIndex, targetIndex);
-      });
-
-    return Gesture.Race(pan, tap);
+    return pan;
   }, [
     commitSelectionIndex,
     count,
@@ -242,7 +251,7 @@ export function ScrubbableRail<T extends string>({
     transform: [{ translateX: thumbX.value }],
   }));
 
-  const thumbHeight = Math.max(32, height - TRACK_PADDING * 2);
+  const thumbHeight = Math.max(36, height - TRACK_PADDING * 2);
 
   return (
     <View
@@ -255,7 +264,7 @@ export function ScrubbableRail<T extends string>({
         <GestureDetector gesture={composedGesture}>
           <View
             onLayout={handleInnerLayout}
-            style={[styles.trackInner, { height: thumbHeight, opacity: disabled ? 0.45 : 1 }]}
+            style={[styles.trackInner, { minHeight: thumbHeight, opacity: disabled ? 0.45 : 1 }]}
           >
             {segWidth > 0 ? (
               <Animated.View
@@ -276,7 +285,7 @@ export function ScrubbableRail<T extends string>({
                   colors={palette.elevatedGradient}
                   start={{ x: 0.5, y: 0 }}
                   end={{ x: 0.5, y: 1 }}
-                  style={StyleSheet.absoluteFill}
+                  style={styles.fullFill}
                 />
                 <View
                   style={[
@@ -293,6 +302,9 @@ export function ScrubbableRail<T extends string>({
                   key={option.value}
                   label={option.label}
                   index={idx}
+                  selected={idx === selectedIndex}
+                  disabled={disabled}
+                  onSelectIndex={handleSelectSegmentPress}
                   thumbIndexSV={thumbIndexSV}
                   activeColor={palette.textPrimary}
                   inactiveColor={palette.textMuted}
@@ -307,6 +319,13 @@ export function ScrubbableRail<T extends string>({
 }
 
 const styles = StyleSheet.create({
+  fullFill: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
   trackInner: {
     width: '100%',
     position: 'relative',
@@ -333,7 +352,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'stretch',
   },
   segmentCell: {
     flex: 1,

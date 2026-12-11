@@ -10,8 +10,10 @@
 
 import React from 'react';
 import {
+  Platform,
   Pressable,
   SafeAreaView,
+  StatusBar,
   StyleSheet,
   Text,
   View,
@@ -183,9 +185,15 @@ export class RootErrorBoundary extends React.Component<
 
     // Standalone Dark Carbon fallback tokens (zero context dependency if ThemeProvider crashed)
     const p = DARK_CARBON_PALETTE;
+    const androidTopInset = Platform.OS === 'android' ? (StatusBar.currentHeight ?? 24) : 0;
 
     return (
-      <SafeAreaView style={[styles.rootFallback, { backgroundColor: p.bg }]}>
+      <SafeAreaView
+        style={[
+          styles.rootFallback,
+          { backgroundColor: p.bg, paddingTop: androidTopInset },
+        ]}
+      >
         <View style={styles.rootCenter}>
           <View
             style={[
