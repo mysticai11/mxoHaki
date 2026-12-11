@@ -215,6 +215,36 @@ export function createWebMemoryDatabase(storageKey?: string): DatabasePort {
       return ok;
     }
 
+    if (
+      q.startsWith(
+        'DELETE FROM workout_sets WHERE workout_exercise_id IN (SELECT id FROM workout_exercises WHERE workout_id = ?)'
+      )
+    ) {
+      const workoutId = String(params[0]);
+      const matchingExIds = new Set<string>();
+      for (const [exId, ex] of store.workout_exercises.entries()) {
+        if (ex.workout_id === workoutId) {
+          matchingExIds.add(exId);
+        }
+      }
+      for (const [sId, s] of store.workout_sets.entries()) {
+        if (matchingExIds.has(String(s.workout_exercise_id))) {
+          store.workout_sets.delete(sId);
+        }
+      }
+      return ok;
+    }
+
+    if (q.startsWith('DELETE FROM workout_exercises WHERE workout_id = ?')) {
+      const workoutId = String(params[0]);
+      for (const [exId, ex] of store.workout_exercises.entries()) {
+        if (ex.workout_id === workoutId) {
+          store.workout_exercises.delete(exId);
+        }
+      }
+      return ok;
+    }
+
     if (q.startsWith('DELETE FROM workouts WHERE id = ?')) {
       const workoutId = String(params[0]);
       store.workouts.delete(workoutId);
@@ -246,7 +276,11 @@ export function createWebMemoryDatabase(storageKey?: string): DatabasePort {
     }
 
     if (q.startsWith('INSERT INTO workout_exercises')) {
-      store.workout_exercises.set(String(params[0]), {
+      const rowId = String(params[0]);
+      if (store.workout_exercises.has(rowId)) {
+        throw new Error(`UNIQUE constraint failed: workout_exercises.id (${rowId})`);
+      }
+      store.workout_exercises.set(rowId, {
         id: params[0],
         workout_id: params[1],
         position: params[2],
@@ -269,7 +303,11 @@ export function createWebMemoryDatabase(storageKey?: string): DatabasePort {
     }
 
     if (q.startsWith('INSERT INTO workout_sets')) {
-      store.workout_sets.set(String(params[0]), {
+      const rowId = String(params[0]);
+      if (store.workout_sets.has(rowId)) {
+        throw new Error(`UNIQUE constraint failed: workout_sets.id (${rowId})`);
+      }
+      store.workout_sets.set(rowId, {
         id: params[0],
         workout_exercise_id: params[1],
         set_number: params[2],

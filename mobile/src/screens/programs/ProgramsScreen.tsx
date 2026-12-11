@@ -204,7 +204,7 @@ export function ProgramsScreen({
   );
 
   const handleStartDay = (day: ProgramDay) => {
-    tactile.glide(true);
+    tactile.navTap();
     if (activeSession) {
       openPhase5Sheet({
         id: 'overwrite_active_confirm',
@@ -223,7 +223,7 @@ export function ProgramsScreen({
 
   const handleOpenBalanceSplit = () => {
     if (!program) return;
-    tactile.glide(true);
+    tactile.navTap();
     const snapshotBefore = program;
     openPhase5Sheet({
       id: 'split_balance_diff',
@@ -277,7 +277,7 @@ export function ProgramsScreen({
         <View style={styles.headerActionRow}>
           <Pressable
             onPress={() => {
-              tactile.glide(true);
+              tactile.navTap();
               openFullscreenOverlay({ id: 'smart_import', initialMode: 'history' });
             }}
             accessibilityRole="button"
@@ -298,7 +298,7 @@ export function ProgramsScreen({
 
           <Pressable
             onPress={() => {
-              tactile.glide(true);
+              tactile.navTap();
               openPhase5Sheet({
                 id: 'change_split',
                 onApplied: (prevProgram, nextLabel) => {
@@ -455,7 +455,7 @@ export function ProgramsScreen({
                 >
                   <Pressable
                     onPress={() => {
-                      tactile.scrubDetent(0.45, 0);
+                      tactile.navTap();
                       setLibraryMuscle('all');
                       setLibraryVisibleCount(LIBRARY_PAGE_SIZE);
                     }}
@@ -465,9 +465,9 @@ export function ProgramsScreen({
                       styles.filterChip,
                       {
                         backgroundColor:
-                          libraryMuscle === 'all' ? palette.elevated : palette.surface,
+                          libraryMuscle === 'all' ? palette.textPrimary : palette.surface,
                         borderColor:
-                          libraryMuscle === 'all' ? palette.accentBorder : palette.border,
+                          libraryMuscle === 'all' ? palette.textPrimary : palette.border,
                       },
                     ]}
                   >
@@ -477,7 +477,7 @@ export function ProgramsScreen({
                         {
                           color:
                             libraryMuscle === 'all'
-                              ? palette.accentBright
+                              ? palette.bg
                               : palette.textSecondary,
                         },
                       ]}
@@ -492,7 +492,7 @@ export function ProgramsScreen({
                       <Pressable
                         key={m}
                         onPress={() => {
-                          tactile.scrubDetent(0.45, 1);
+                          tactile.navTap();
                           setLibraryMuscle(m);
                           setLibraryVisibleCount(LIBRARY_PAGE_SIZE);
                         }}
@@ -501,8 +501,8 @@ export function ProgramsScreen({
                         style={[
                           styles.filterChip,
                           {
-                            backgroundColor: active ? palette.elevated : palette.surface,
-                            borderColor: active ? palette.accentBorder : palette.border,
+                            backgroundColor: active ? palette.textPrimary : palette.surface,
+                            borderColor: active ? palette.textPrimary : palette.border,
                           },
                         ]}
                       >
@@ -510,7 +510,7 @@ export function ProgramsScreen({
                           style={[
                             styles.filterChipText,
                             {
-                              color: active ? palette.accentBright : palette.textSecondary,
+                              color: active ? palette.bg : palette.textSecondary,
                             },
                           ]}
                         >
@@ -595,7 +595,7 @@ export function ProgramsScreen({
                   size="lg"
                   fullWidth
                   onPress={() => {
-                    tactile.glide(true);
+                    tactile.navTap();
                     openPhase5Sheet({
                       id: 'change_split',
                       onApplied: (prevProgram, nextLabel) => {
@@ -630,7 +630,7 @@ export function ProgramsScreen({
                       disabled={!mappedDay}
                       onPress={() => {
                         if (!mappedDay) return;
-                        tactile.scrubDetent(0.45, 1);
+                        tactile.navTap();
                         setSelectedDayId(mappedDay.id);
                       }}
                       accessibilityRole="button"
@@ -640,14 +640,14 @@ export function ProgramsScreen({
                         styles.dayChip,
                         {
                           backgroundColor: isSelected
-                            ? palette.elevated
+                            ? palette.textPrimary
                             : mappedDay
                               ? palette.surface
                               : 'transparent',
                           borderColor: isSelected
-                            ? palette.accentBorder
+                            ? palette.textPrimary
                             : mappedDay
-                              ? palette.border
+                              ? palette.borderSubtle
                               : 'transparent',
                         },
                       ]}
@@ -657,7 +657,7 @@ export function ProgramsScreen({
                           styles.dayChipWeekday,
                           {
                             color: isSelected
-                              ? palette.accentBright
+                              ? palette.bg
                               : palette.textMuted,
                           },
                         ]}
@@ -671,9 +671,11 @@ export function ProgramsScreen({
                         style={[
                           styles.dayChipName,
                           {
-                            color: mappedDay
-                              ? palette.textPrimary
-                              : palette.textDisabled,
+                            color: isSelected
+                              ? palette.bg
+                              : mappedDay
+                                ? palette.textPrimary
+                                : palette.textDisabled,
                           },
                         ]}
                       >
@@ -707,7 +709,7 @@ export function ProgramsScreen({
 
                   <Pressable
                     onPress={() => {
-                      tactile.glide(true);
+                      tactile.navTap();
                       openPhase5Sheet({ id: 'add_program_exercise', dayId: activeDay.id });
                     }}
                     hitSlop={6}
@@ -715,7 +717,7 @@ export function ProgramsScreen({
                     accessibilityLabel={`Add exercise to ${activeDay.title}`}
                     style={[
                       styles.addExBtn,
-                      { backgroundColor: palette.well, borderColor: palette.border },
+                      { backgroundColor: palette.well, borderColor: palette.borderSubtle },
                     ]}
                   >
                     <Plus size={14} strokeWidth={2.2} color={palette.textSecondary} />
@@ -725,32 +727,34 @@ export function ProgramsScreen({
                   </Pressable>
                 </View>
 
-                {/* Exercise Rows */}
-                <View style={styles.liftList}>
+                {/* Exercise Rows — clean hairline separators, zero nested boxes */}
+                <View style={[styles.liftList, { borderTopColor: palette.borderSubtle }]}>
                   {activeDay.lifts.map((lift, idx) => {
                     const def = getExerciseById(lift.exerciseId, customExercises);
                     const exName = def?.name ?? lift.exerciseId;
                     const canRemove = activeDay.lifts.length > 1;
+                    const isLast = idx === activeDay.lifts.length - 1;
                     return (
                       <SwipeableRow
                         key={`${activeDay.id}-${lift.exerciseId}-${idx}`}
                         deleteLabel="Remove"
                         disabled={!canRemove}
-                        radius={13}
+                        radius={10}
                         onDelete={() => void handleRemoveLift(activeDay.id, idx, exName)}
                       >
                         <View
                           style={[
                             styles.liftRowCard,
+                            !isLast && styles.liftRowDivider,
                             {
-                              backgroundColor: palette.well,
-                              borderColor: palette.border,
+                              backgroundColor: palette.surface,
+                              borderBottomColor: palette.borderSubtle,
                             },
                           ]}
                         >
                           <Pressable
                             onPress={() => {
-                              tactile.scrubDetent(0.45, 1);
+                              tactile.navTap();
                               openPhase5Sheet({
                                 id: 'lift_dossier',
                                 exerciseId: lift.exerciseId,
@@ -788,8 +792,8 @@ export function ProgramsScreen({
                                 styles.reorderBtn,
                                 {
                                   opacity: idx === 0 ? 0.3 : 1,
-                                  backgroundColor: palette.surface,
-                                  borderColor: palette.border,
+                                  backgroundColor: palette.well,
+                                  borderColor: palette.borderSubtle,
                                 },
                               ]}
                             >
@@ -805,8 +809,8 @@ export function ProgramsScreen({
                                 styles.reorderBtn,
                                 {
                                   opacity: idx === activeDay.lifts.length - 1 ? 0.3 : 1,
-                                  backgroundColor: palette.surface,
-                                  borderColor: palette.border,
+                                  backgroundColor: palette.well,
+                                  borderColor: palette.borderSubtle,
                                 },
                               ]}
                             >
@@ -1080,17 +1084,18 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   liftList: {
-    gap: 8,
+    borderTopWidth: 1,
   },
   liftRowCard: {
-    borderRadius: 13,
-    borderWidth: 1,
-    paddingLeft: 13,
-    paddingRight: 8,
-    paddingVertical: 10,
+    paddingLeft: 2,
+    paddingRight: 2,
+    paddingVertical: 13,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  liftRowDivider: {
+    borderBottomWidth: 1,
   },
   liftRowBody: {
     flex: 1,

@@ -79,21 +79,34 @@ export function WorkoutQueueSheetBody({
           const total = ex.sets.length;
           const isAllDone = total > 0 && done === total;
           const isCurrent = idx === focusedExerciseIndex;
+          const isLast = idx === activeSession.exercises.length - 1;
 
           return (
             <View
               key={ex.id}
               style={[
                 styles.queueCard,
-                {
-                  backgroundColor: isCurrent ? palette.accentSoft : palette.surface,
-                  borderColor: isCurrent ? palette.accent : palette.border,
-                },
+                isCurrent
+                  ? {
+                      backgroundColor: palette.copperSoft,
+                      borderColor: palette.copper,
+                      borderWidth: 1,
+                      borderRadius: 13,
+                      paddingLeft: 12,
+                      paddingRight: 6,
+                      marginVertical: 2,
+                    }
+                  : !isLast
+                    ? {
+                        borderBottomWidth: 1,
+                        borderBottomColor: palette.borderSubtle,
+                      }
+                    : undefined,
               ]}
             >
               <Pressable
                 onPress={() => {
-                  tactile.glide(true);
+                  tactile.navTap();
                   const nextUnlogged = ex.sets.findIndex((s) => !s.isCompleted);
                   setActiveFocusCursor(idx, nextUnlogged >= 0 ? nextUnlogged : Math.max(0, total - 1));
                   onClose();
@@ -354,49 +367,57 @@ export function WorkoutSwapSheetBody({
       >
         {query.trim().length === 0 && top3Swaps.length > 0 ? (
           <View style={styles.subSection}>
-            <Text style={[styles.eyebrow, { color: palette.accentBright }]}>
+            <Text style={[styles.eyebrow, { color: palette.copperText }]}>
               TOP BIOMECHANICAL MATCHES
             </Text>
-            {top3Swaps.map(({ candidate, def, convertedKg, perSide }) => (
-              <Pressable
-                key={candidate.exerciseId}
-                onPress={() => void applySwap(candidate.exerciseId, convertedKg, perSide)}
-                style={[
-                  styles.pickRow,
-                  {
-                    backgroundColor: palette.surface,
-                    borderColor: palette.borderStrong,
-                  },
-                ]}
-              >
-                <View style={styles.pickMain}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.pickTitle, { color: palette.textPrimary }]}
-                  >
-                    {candidate.name}
-                  </Text>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.pickMeta, { color: palette.textMuted }]}
-                  >
-                    {candidate.equipment} · {candidate.reasons[0] ?? 'Matched pattern'}
-                  </Text>
-                </View>
-                {convertedKg !== null && convertedKg > 0 && !def?.bodyweight ? (
-                  <Text
-                    style={[
-                      styles.convertedBadge,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.accentBright },
-                    ]}
-                  >
-                    ~{formatLoadWithUnit(convertedKg, unit)}
-                    {perSide ? '/side' : ''}
-                  </Text>
-                ) : null}
-              </Pressable>
-            ))}
+            <View
+              style={[
+                styles.groupedCard,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              {top3Swaps.map(({ candidate, def, convertedKg, perSide }, idx) => (
+                <Pressable
+                  key={candidate.exerciseId}
+                  onPress={() => void applySwap(candidate.exerciseId, convertedKg, perSide)}
+                  style={[
+                    styles.pickRowGrouped,
+                    idx < top3Swaps.length - 1 && styles.rowHairlineBottom,
+                    { borderBottomColor: palette.borderSubtle },
+                  ]}
+                >
+                  <View style={styles.pickMain}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.pickTitle, { color: palette.textPrimary }]}
+                    >
+                      {candidate.name}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.pickMeta, { color: palette.textMuted }]}
+                    >
+                      {candidate.equipment} · {candidate.reasons[0] ?? 'Matched pattern'}
+                    </Text>
+                  </View>
+                  {convertedKg !== null && convertedKg > 0 && !def?.bodyweight ? (
+                    <Text
+                      style={[
+                        styles.convertedBadge,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.copperText },
+                      ]}
+                    >
+                      ~{formatLoadWithUnit(convertedKg, unit)}
+                      {perSide ? '/side' : ''}
+                    </Text>
+                  ) : null}
+                </Pressable>
+              ))}
+            </View>
           </View>
         ) : null}
 
@@ -425,13 +446,13 @@ export function WorkoutSwapSheetBody({
                 hitSlop={8}
                 accessibilityRole="button"
               >
-                <Text style={[styles.emptySearchClear, { color: palette.accentBright }]}>
+                <Text style={[styles.emptySearchClear, { color: palette.copperText }]}>
                   Clear search
                 </Text>
               </Pressable>
             </View>
           ) : (
-            catalogList.map((ex) => (
+            catalogList.map((ex, idx) => (
               <Pressable
                 key={ex.id}
                 onPress={() => {
@@ -450,7 +471,8 @@ export function WorkoutSwapSheetBody({
                 }}
                 style={[
                   styles.pickRow,
-                  { backgroundColor: palette.surface, borderColor: palette.border },
+                  idx < catalogList.length - 1 && styles.rowHairlineBottom,
+                  { borderBottomColor: palette.borderSubtle },
                 ]}
               >
                 <View style={styles.pickMain}>
@@ -585,13 +607,14 @@ export function WorkoutAddExerciseSheetBody({
             </Pressable>
           </View>
         ) : (
-          items.map((ex) => (
+          items.map((ex, idx) => (
             <Pressable
               key={ex.id}
               onPress={() => void handlePick(ex.id)}
               style={[
                 styles.pickRow,
-                { backgroundColor: palette.surface, borderColor: palette.border },
+                idx < items.length - 1 && styles.rowHairlineBottom,
+                { borderBottomColor: palette.borderSubtle },
               ]}
             >
               <View style={styles.pickMain}>
@@ -866,9 +889,9 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 8,
     paddingBottom: 20,
-    gap: 10,
+    gap: 6,
   },
   optionsContent: {
     paddingHorizontal: 20,
@@ -877,22 +900,25 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   subSection: {
-    gap: 8,
+    gap: 6,
   },
   eyebrow: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
     fontSize: 10.5,
     letterSpacing: 0.9,
   },
+  groupedCard: {
+    borderRadius: 15,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+  },
   queueCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingLeft: 14,
-    paddingRight: 8,
-    paddingVertical: 10,
+    paddingLeft: 4,
+    paddingRight: 2,
+    paddingVertical: 12,
     gap: 8,
   },
   queueMainPress: {
@@ -937,10 +963,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: 2,
+    paddingVertical: 13,
+  },
+  pickRowGrouped: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingVertical: 13,
+  },
+  rowHairlineBottom: {
+    borderBottomWidth: 1,
   },
   pickMain: {
     flex: 1,

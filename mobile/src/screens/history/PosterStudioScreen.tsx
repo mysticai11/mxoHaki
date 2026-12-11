@@ -265,7 +265,7 @@ export function PosterStudioScreen({
       });
       if (!mountedRef.current) return;
       if (shareRes.status === 'shared') {
-        tactile.setLatch(0.85, true);
+        tactile.setLatch(0.6, false);
         setNotice({ tone: 'ok', text: 'Poster exported and ready to share.' });
       } else {
         tactile.validationReject();
@@ -474,12 +474,16 @@ export function PosterStudioScreen({
 
                 {/* Tier Body */}
                 {target.scope === 'day' && dayDetails ? (
-                  <View style={styles.posterBody}>
+                  <View style={[styles.posterBody, !photoUri && styles.posterBodyEditorial]}>
                     <View style={styles.headlineBlock}>
                       <Text
                         numberOfLines={2}
                         maxFontSizeMultiplier={POSTER_FONT_CAP}
-                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                        style={[
+                          styles.posterTitle,
+                          !photoUri && styles.posterTitleEditorial,
+                          { color: cardColors.textPrimary },
+                        ]}
                       >
                         {dayDetails.workout.name}
                       </Text>
@@ -616,11 +620,15 @@ export function PosterStudioScreen({
                 ) : null}
 
                 {target.scope === 'week' ? (
-                  <View style={styles.posterBody}>
+                  <View style={[styles.posterBody, !photoUri && styles.posterBodyEditorial]}>
                     <View style={styles.headlineBlock}>
                       <Text
                         maxFontSizeMultiplier={POSTER_FONT_CAP}
-                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                        style={[
+                          styles.posterTitle,
+                          !photoUri && styles.posterTitleEditorial,
+                          { color: cardColors.textPrimary },
+                        ]}
                       >
                         Weekly Recap
                       </Text>
@@ -704,7 +712,7 @@ export function PosterStudioScreen({
                       </View>
                     </View>
 
-                    <View style={styles.barChartRow}>
+                    <View style={[styles.barChartRow, !photoUri && styles.barChartRowEditorial]}>
                       {target.block.dayCells.map((cell) => (
                         <View key={cell.dateKey} style={styles.barCol}>
                           <View
@@ -773,11 +781,15 @@ export function PosterStudioScreen({
                 ) : null}
 
                 {target.scope === 'month' ? (
-                  <View style={styles.posterBody}>
+                  <View style={[styles.posterBody, !photoUri && styles.posterBodyEditorial]}>
                     <View style={styles.headlineBlock}>
                       <Text
                         maxFontSizeMultiplier={POSTER_FONT_CAP}
-                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                        style={[
+                          styles.posterTitle,
+                          !photoUri && styles.posterTitleEditorial,
+                          { color: cardColors.textPrimary },
+                        ]}
                       >
                         {target.block.monthLabel}
                       </Text>
@@ -860,7 +872,7 @@ export function PosterStudioScreen({
                       </View>
                     </View>
 
-                    <View style={styles.barChartRow}>
+                    <View style={[styles.barChartRow, !photoUri && styles.barChartRowEditorial]}>
                       {target.block.weeklyBreakdown.map((w) => (
                         <View key={w.weekLabel} style={styles.barCol}>
                           <View
@@ -922,11 +934,15 @@ export function PosterStudioScreen({
                 ) : null}
 
                 {target.scope === 'quarter' ? (
-                  <View style={styles.posterBody}>
+                  <View style={[styles.posterBody, !photoUri && styles.posterBodyEditorial]}>
                     <View style={styles.headlineBlock}>
                       <Text
                         maxFontSizeMultiplier={POSTER_FONT_CAP}
-                        style={[styles.posterTitle, { color: cardColors.textPrimary }]}
+                        style={[
+                          styles.posterTitle,
+                          !photoUri && styles.posterTitleEditorial,
+                          { color: cardColors.textPrimary },
+                        ]}
                       >
                         {target.block.title}
                       </Text>
@@ -1010,7 +1026,7 @@ export function PosterStudioScreen({
                       </View>
                     </View>
 
-                    <View style={styles.barChartRow}>
+                    <View style={[styles.barChartRow, !photoUri && styles.barChartRowEditorial]}>
                       {target.block.monthSlices.map((m) => (
                         <View key={m.monthPrefix} style={styles.barCol}>
                           <View
@@ -1114,22 +1130,22 @@ export function PosterStudioScreen({
                       key={opt.id}
                       onPress={() => {
                         setAspect(opt.id);
-                        tactile.scrubDetent(0.45, 1);
+                        tactile.navTap();
                       }}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active }}
                       style={[
                         styles.segmentBtn,
                         {
-                          backgroundColor: active ? palette.accent : palette.well,
-                          borderColor: active ? palette.accent : palette.hairline,
+                          backgroundColor: active ? palette.textPrimary : palette.well,
+                          borderColor: active ? palette.textPrimary : palette.borderSubtle,
                         },
                       ]}
                     >
                       <Text
                         style={[
                           styles.segmentText,
-                          { color: active ? palette.accentInk : palette.textPrimary },
+                          { color: active ? palette.bg : palette.textPrimary },
                         ]}
                       >
                         {opt.label}
@@ -1156,22 +1172,22 @@ export function PosterStudioScreen({
                       disabled={hasFullPhoto}
                       onPress={() => {
                         setCardTheme(opt.id);
-                        tactile.scrubDetent(0.45, 1);
+                        tactile.navTap();
                       }}
                       accessibilityRole="button"
                       accessibilityState={{ selected: active, disabled: hasFullPhoto }}
                       style={[
                         styles.segmentBtn,
                         {
-                          backgroundColor: active ? palette.accent : palette.well,
-                          borderColor: active ? palette.accent : palette.hairline,
+                          backgroundColor: active ? palette.textPrimary : palette.well,
+                          borderColor: active ? palette.textPrimary : palette.borderSubtle,
                         },
                       ]}
                     >
                       <Text
                         style={[
                           styles.segmentText,
-                          { color: active ? palette.accentInk : palette.textPrimary },
+                          { color: active ? palette.bg : palette.textPrimary },
                         ]}
                       >
                         {opt.label}
@@ -1201,14 +1217,14 @@ export function PosterStudioScreen({
                     styles.photoBtn,
                     {
                       backgroundColor: palette.well,
-                      borderColor: palette.hairline,
+                      borderColor: palette.borderSubtle,
                     },
                   ]}
                 >
                   {photoUri ? (
-                    <ImageIcon size={16} color={palette.accentBright} strokeWidth={2} />
+                    <ImageIcon size={16} color={palette.textSecondary} strokeWidth={2} />
                   ) : (
-                    <Camera size={16} color={palette.accentBright} strokeWidth={2} />
+                    <Camera size={16} color={palette.textSecondary} strokeWidth={2} />
                   )}
                   <Text style={[styles.photoBtnText, { color: palette.textPrimary }]}>
                     {photoUri ? 'Replace Photo' : 'Add Photo'}
@@ -1254,22 +1270,22 @@ export function PosterStudioScreen({
                             key={opt.id}
                             onPress={() => {
                               setFraming(opt.id);
-                              tactile.scrubDetent(0.45, 1);
+                              tactile.navTap();
                             }}
                             accessibilityRole="button"
                             accessibilityState={{ selected: active }}
                             style={[
                               styles.segmentBtn,
                               {
-                                backgroundColor: active ? palette.accent : palette.elevated,
-                                borderColor: active ? palette.accent : palette.hairline,
+                                backgroundColor: active ? palette.textPrimary : palette.elevated,
+                                borderColor: active ? palette.textPrimary : palette.borderSubtle,
                               },
                             ]}
                           >
                             <Text
                               style={[
                                 styles.segmentText,
-                                { color: active ? palette.accentInk : palette.textPrimary },
+                                { color: active ? palette.bg : palette.textPrimary },
                               ]}
                             >
                               {opt.label}
@@ -1300,22 +1316,22 @@ export function PosterStudioScreen({
                                 key={opt.id}
                                 onPress={() => {
                                   setFocal(opt.id);
-                                  tactile.scrubDetent(0.45, 1);
+                                  tactile.navTap();
                                 }}
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: active }}
                                 style={[
                                   styles.segmentBtn,
                                   {
-                                    backgroundColor: active ? palette.accent : palette.elevated,
-                                    borderColor: active ? palette.accent : palette.hairline,
+                                    backgroundColor: active ? palette.textPrimary : palette.elevated,
+                                    borderColor: active ? palette.textPrimary : palette.borderSubtle,
                                   },
                                 ]}
                               >
                                 <Text
                                   style={[
                                     styles.segmentText,
-                                    { color: active ? palette.accentInk : palette.textPrimary },
+                                    { color: active ? palette.bg : palette.textPrimary },
                                   ]}
                                 >
                                   {opt.label}
@@ -1343,22 +1359,22 @@ export function PosterStudioScreen({
                                 key={opt.id}
                                 onPress={() => {
                                   setScrim(opt.id);
-                                  tactile.scrubDetent(0.45, 1);
+                                  tactile.navTap();
                                 }}
                                 accessibilityRole="button"
                                 accessibilityState={{ selected: active }}
                                 style={[
                                   styles.segmentBtn,
                                   {
-                                    backgroundColor: active ? palette.accent : palette.elevated,
-                                    borderColor: active ? palette.accent : palette.hairline,
+                                    backgroundColor: active ? palette.textPrimary : palette.elevated,
+                                    borderColor: active ? palette.textPrimary : palette.borderSubtle,
                                   },
                                 ]}
                               >
                                 <Text
                                   style={[
                                     styles.segmentText,
-                                    { color: active ? palette.accentInk : palette.textPrimary },
+                                    { color: active ? palette.bg : palette.textPrimary },
                                   ]}
                                 >
                                   {opt.label}
@@ -1374,11 +1390,11 @@ export function PosterStudioScreen({
               </RecessedWell>
             ) : null}
 
-            {/* Author Badge Toggle */}
+            {/* Author Badge Toggle — clean hairline row, no nested box */}
             <Pressable
               onPress={() => {
                 setShowAuthor((v) => !v);
-                tactile.scrubDetent(0.45, 0);
+                tactile.navTap();
               }}
               accessibilityRole="switch"
               accessibilityState={{ checked: showAuthor }}
@@ -1386,13 +1402,12 @@ export function PosterStudioScreen({
               style={[
                 styles.toggleRow,
                 {
-                  backgroundColor: palette.well,
-                  borderColor: palette.hairline,
+                  borderTopColor: palette.borderSubtle,
                 },
               ]}
             >
               <View style={styles.toggleRowLeft}>
-                <Sparkles size={16} color={palette.accentBright} strokeWidth={2} />
+                <Sparkles size={15} color={palette.textSecondary} strokeWidth={2} />
                 <Text style={[styles.toggleRowLabel, { color: palette.textPrimary }]}>
                   Show Author Badge
                 </Text>
@@ -1435,7 +1450,7 @@ export function PosterStudioScreen({
             {notice.permissionDenied ? (
               <Pressable
                 onPress={() => {
-                  tactile.glide(true);
+                  tactile.navTap();
                   void Linking.openSettings();
                 }}
                 accessibilityRole="button"
@@ -1586,6 +1601,11 @@ const styles = StyleSheet.create({
   posterBody: {
     gap: 9,
   },
+  posterBodyEditorial: {
+    flex: 1,
+    justifyContent: 'center',
+    gap: 14,
+  },
   headlineBlock: {
     gap: 3,
   },
@@ -1593,6 +1613,10 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
     fontSize: 21,
     lineHeight: 25,
+  },
+  posterTitleEditorial: {
+    fontSize: 24,
+    lineHeight: 29,
   },
   posterSubline: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
@@ -1663,6 +1687,9 @@ const styles = StyleSheet.create({
     gap: 8,
     height: 64,
     paddingTop: 4,
+  },
+  barChartRowEditorial: {
+    height: 84,
   },
   barCol: {
     flex: 1,
@@ -1785,9 +1812,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     minHeight: 44,
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 12,
+    borderTopWidth: 1,
+    paddingTop: 12,
+    paddingHorizontal: 2,
   },
   toggleRowLeft: {
     flexDirection: 'row',

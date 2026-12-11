@@ -71,9 +71,11 @@ const TABS: readonly {
   { id: 'history', label: 'History' },
 ] as const;
 
-const DOCK_OUTER_RADIUS = RADII.dock; // 22
-const DOCK_INNER_PAD = 5;
-const PILL_RADIUS = concentricRadius(DOCK_OUTER_RADIUS, DOCK_INNER_PAD); // 17
+const DOCK_OUTER_RADIUS = 29;
+const DOCK_INNER_PAD = 4;
+const PILL_RADIUS = concentricRadius(DOCK_OUTER_RADIUS, DOCK_INNER_PAD); // 25
+const LIGHT_DOCK_SHADOW =
+  '0px 8px 24px -6px rgba(38, 32, 24, 0.12), 0px 2px 6px -1px rgba(38, 32, 24, 0.06)';
 
 /** Leaf-isolated 1 Hz Mini-Bar subtitle so live clock ticks never re-render AppNavigator. */
 function MiniBarLiveSubtitle(): React.ReactElement | null {
@@ -117,7 +119,7 @@ function MiniBarLiveSubtitle(): React.ReactElement | null {
 }
 
 export function AppNavigator(): React.ReactElement {
-  const { palette } = useTheme();
+  const { palette, isDark } = useTheme();
   const insets = useSafeAreaInsets();
   const motionDepth = useMotionDepth();
   const {
@@ -164,7 +166,7 @@ export function AppNavigator(): React.ReactElement {
   useEffect(() => {
     registerTabBackHandler(() => {
       if (activeTab !== 'train') {
-        tactile.glide(false);
+        tactile.navTap();
         setActiveTab('train');
         return true;
       }
@@ -181,7 +183,7 @@ export function AppNavigator(): React.ReactElement {
   const handleSelectTab = useCallback(
     (nextTab: MainTabId) => {
       if (nextTab === activeTab) return;
-      tactile.glide(true);
+      tactile.navTap();
       setActiveTab(nextTab);
     },
     [activeTab]
@@ -238,14 +240,13 @@ export function AppNavigator(): React.ReactElement {
         </View>
       </View>
 
-      {/* Bottom Dock Assembly — Opaque L0/L1 Backing + Flush Mini-Bar Slot */}
+      {/* Bottom Dock Assembly — Clean Floating 58dp Capsule + Flush Mini-Bar Slot */}
       {!showFullWorkout && !activeOverlay && !showFirstBootOnboarding ? (
         <View
           style={[
             styles.dockAnchor,
             {
               backgroundColor: palette.bg,
-              borderTopColor: palette.hairline,
               paddingBottom: Math.max(insets.bottom, 10),
             },
           ]}
@@ -254,7 +255,7 @@ export function AppNavigator(): React.ReactElement {
           {showMiniBar && liveActiveSession ? (
             <Pressable
               onPress={() => {
-                tactile.glide(true);
+                tactile.navTap();
                 expandWorkout();
               }}
               accessibilityRole="button"
@@ -284,7 +285,7 @@ export function AppNavigator(): React.ReactElement {
             </Pressable>
           ) : null}
 
-          {/* Machined 3-Tab Dock with Concentric Gliding Indicator Pill */}
+          {/* Sleek 58dp Capsule 3-Tab Dock with Concentric Gliding Indicator */}
           <View
             style={[
               styles.dockHousing,
@@ -293,6 +294,7 @@ export function AppNavigator(): React.ReactElement {
                 backgroundColor: palette.surface,
                 borderColor: palette.border,
                 padding: DOCK_INNER_PAD,
+                boxShadow: isDark ? undefined : LIGHT_DOCK_SHADOW,
               },
             ]}
           >
@@ -309,7 +311,7 @@ export function AppNavigator(): React.ReactElement {
             />
 
             <View style={styles.dockTrack} onLayout={handleTrackLayout}>
-              {/* Concentric Gliding Active Pill */}
+              {/* Concentric Gliding Active Pill (zero heavy double border) */}
               {segWidth > 0 ? (
                 <Animated.View
                   pointerEvents="none"
@@ -319,7 +321,6 @@ export function AppNavigator(): React.ReactElement {
                       width: segWidth,
                       borderRadius: PILL_RADIUS,
                       backgroundColor: palette.elevated,
-                      borderColor: palette.borderStrong,
                     },
                     pillAnimatedStyle,
                   ]}
@@ -493,9 +494,8 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     zIndex: 30,
-    elevation: 30,
-    borderTopWidth: 1,
-    paddingTop: 8,
+    elevation: 0,
+    paddingTop: 6,
     paddingHorizontal: SPACING.screenHorizontal,
     gap: 8,
   },
@@ -532,12 +532,13 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     overflow: 'hidden',
     position: 'relative',
+    elevation: 0,
   },
   dockTopLip: {
     position: 'absolute',
     top: 0,
-    left: 16,
-    right: 16,
+    left: 24,
+    right: 24,
     height: 1,
     zIndex: 2,
   },
@@ -551,25 +552,24 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     left: 0,
-    borderWidth: 1,
     overflow: 'hidden',
   },
   pillTopLip: {
     position: 'absolute',
     top: 0,
-    left: 10,
-    right: 10,
+    left: 14,
+    right: 14,
     height: 1,
   },
   tabButton: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 3,
-    minHeight: 48,
+    gap: 2,
+    minHeight: 46,
   },
   tabLabel: {
-    fontSize: 11,
+    fontSize: 10.5,
     letterSpacing: 0.1,
   },
 });

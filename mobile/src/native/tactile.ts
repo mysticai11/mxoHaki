@@ -21,8 +21,8 @@ export type { SoundLevel };
 
 export const TACTILE_SOUND_LEVEL_GAIN: Readonly<Record<SoundLevel, number>> = {
   off: 0.0,
-  subtle: 0.62,
-  crisp: 1.0,
+  subtle: 0.45,
+  crisp: 0.78,
 };
 
 export const TACTILE_HAPTIC_GLOBAL_COOLDOWN_MS = 70;
@@ -202,6 +202,7 @@ const playerInFlight = new WeakSet<TactilePlayerLike>();
 
 let lastStandardHapticMs = -Infinity;
 let lastSpinHapticMs = -Infinity;
+let restSecondPulseTimer: ReturnType<typeof setTimeout> | null = null;
 
 let configOverride: TactileConfigOptions | null = null;
 
@@ -369,6 +370,11 @@ function safeRemove(player: TactilePlayerLike | null): void {
 }
 
 export function disposeTactile(): void {
+  if (restSecondPulseTimer !== null) {
+    clearTimeout(restSecondPulseTimer);
+    restSecondPulseTimer = null;
+  }
+
   for (const p of tickPool) {
     safeRemove(p);
   }
@@ -441,39 +447,70 @@ export const tactile = {
     configOverride = options ? { ...options } : null;
   },
 
-  scrubDetent(massFactor = 1.0, direction = 0): void {
+  scrubDetent(
+    massFactor = 1.0,
+    direction = 0,
+    options?: { readonly silentAudio?: boolean }
+  ): void {
     triggerHaptic('spin');
-    if (!isPreloaded) return;
+    if (!isPreloaded || options?.silentAudio) return;
     const rate = resolveTactileRate(massFactor, direction);
-    void triggerPlayer(nextTickPlayer(), 0.78, rate);
+    void triggerPlayer(nextTickPlayer(), 0.72, rate);
+  },
+
+  /** Whisper-light haptic-only cue for tabs, onboarding steps, overlays, and non-logging UI navigation. */
+  navTap(): void {
+    triggerHaptic('selection');
   },
 
   magneticSnap(): void {
     triggerHaptic('medium');
     if (!isPreloaded) return;
-    void triggerPlayer(nextTickPlayer(), 0.92, 1.06);
+    void triggerPlayer(nextTickPlayer(), 0.85, 1.06);
   },
 
-  glide(opening = true): void {
+  /** Muted sheet/overlay transition: soft haptic only (zero air_glide audio chatter). */
+  glide(_opening = true): void {
     triggerHaptic('light');
-    if (!isPreloaded) return;
-    void triggerPlayer(glidePlayer, 0.72, opening ? 1.04 : 0.92);
   },
 
   setLatch(massFactor = 1.0, isPR = false): void {
     triggerHaptic(isPR ? 'success' : 'heavy');
     if (!isPreloaded) return;
     const rate = resolveTactileRate(massFactor, 0);
-    void triggerPlayer(latchPlayer, 1.0, rate);
+    void triggerPlayer(latchPlayer, 0.92, rate);
     if (isPR) {
-      void triggerPlayer(chimePlayer, 0.95, 1.0);
+      void triggerPlayer(chimePlayer, 0.9, 1.0);
     }
   },
 
+  /** Dedicated rest timer natural 0:00 expiration: double-haptic + gentle detent tick (never pr_chime). */
+  restComplete(): void {
+    triggerHaptic('light');
+    if (restSecondPulseTimer !== null) {
+      clearTimeout(restSecondPulseTimer);
+      restSecondPulseTimer = null;
+    }
+    const { hapticsEnabled } = getEffectivePrefs();
+    if (hapticsEnabled) {
+      restSecondPulseTimer = setTimeout(() => {
+        restSecondPulseTimer = null;
+        if (!getEffectivePrefs().hapticsEnabled) return;
+        try {
+          const driver = overrideHapticDriver ?? getDefaultHapticDriver();
+          fireHapticSafe(driver.impactMedium);
+        } catch {
+          // Silent degradation on unsupported devices
+        }
+      }, 95);
+    }
+    if (!isPreloaded) return;
+    void triggerPlayer(nextTickPlayer(), 0.55, 1.04);
+  },
+
+  /** Muted release/undo transition: soft haptic only (zero air_glide audio chatter). */
   hydraulicRelease(): void {
     triggerHaptic('light');
-    if (!isPreloaded) return;
-    void triggerPlayer(glidePlayer, 0.68, 0.86);
   },
 
   calibrationStep(step: 0 | 1 | 2): void {

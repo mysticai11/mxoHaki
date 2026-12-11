@@ -129,7 +129,7 @@ export function PhysicsSheetPortal({
       if (!isPhase5SheetCurrentlyOpen()) {
         motionDepth.sheetProgress.value = withSpring(0, SPRING_PRESETS.settle);
       }
-      translateYSV.value = withSpring(offscreenY, SPRING_PRESETS.settle, (finished) => {
+      translateYSV.value = withTiming(offscreenY, { duration: 220 }, (finished) => {
         'worklet';
         if (finished) {
           scheduleOnRN(finalizeUnmount);

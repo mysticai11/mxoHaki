@@ -65,16 +65,32 @@ function detectSetType(text: string): SetType {
 }
 
 function detectRir(text: string, setType: SetType): number | null {
-  // Prefix RIR: "rir 2", "rir: 1.5", "rir=2"
-  const rirPrefix = /\brir\s*[:=]?\s*(\d+(?:[.,]\d+)?)\+?\b/i.exec(text);
-  if (rirPrefix) {
-    const v = parseDecimal(rirPrefix[1]!);
-    if (v !== null) return Math.max(0, Math.min(4, Math.round(v)));
+  // 1. Suffix or range RIR/RRI FIRST ("1-2rir", "3 rir", "2+ rir", "1 rri")
+  //    Evaluated before prefix RIR so "3 rir 2 sets" NEVER steals "2" from "2 sets".
+  const rirRangeSuffix =
+    /(?:^|[\s,(])(\d+(?:[.,]\d+)?)\s*[-–]\s*(\d+(?:[.,]\d+)?)\s*\+?\s*(?:rir|rri)\b/i.exec(text);
+  if (rirRangeSuffix) {
+    const hi = parseDecimal(rirRangeSuffix[2]!);
+    if (hi !== null) return Math.max(0, Math.min(4, Math.round(hi)));
   }
-  // Suffix RIR: "2+rir", "2+ rir", "1rir", "2 rir", "3 rir"
-  const rirSuffix = /(?:^|[\s,(])(\d+(?:[.,]\d+)?)\s*\+?\s*rir\b/i.exec(text);
+  const rirSuffix = /(?:^|[\s,(])(\d+(?:[.,]\d+)?)\s*\+?\s*(?:rir|rri)\b/i.exec(text);
   if (rirSuffix) {
     const v = parseDecimal(rirSuffix[1]!);
+    if (v !== null) return Math.max(0, Math.min(4, Math.round(v)));
+  }
+  // 2. Prefix RIR/RRI ("rir 2", "rir: 1.5", "rir=2", "rir 1-2") with negative lookahead
+  //    so "rir" NEVER steals an integer that immediately precedes "set"/"sets".
+  const rirRangePrefix =
+    /\b(?:rir|rri)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*[-–]\s*(\d+(?:[.,]\d+)?)(?!\s*sets?\b)\b/i.exec(
+      text,
+    );
+  if (rirRangePrefix) {
+    const hi = parseDecimal(rirRangePrefix[2]!);
+    if (hi !== null) return Math.max(0, Math.min(4, Math.round(hi)));
+  }
+  const rirPrefix = /\b(?:rir|rri)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\+?(?!\s*sets?\b)\b/i.exec(text);
+  if (rirPrefix) {
+    const v = parseDecimal(rirPrefix[1]!);
     if (v !== null) return Math.max(0, Math.min(4, Math.round(v)));
   }
   const rpeMatch = /\brpe\s*[:=]?\s*(\d+(?:[.,]\d+)?)\b/i.exec(text);
@@ -91,11 +107,33 @@ function detectRir(text: string, setType: SetType): number | null {
 function stripEffortAndTags(text: string): string {
   return text
     .replace(/\b(?:warm[\s-]?up|wu|drop[\s-]?set|drop|to\s+failure|fail(?:ure)?|amrap)\b/gi, ' ')
-    .replace(/\brir\s*[:=]?\s*\d+(?:[.,]\d+)?\+?/gi, ' ')
-    .replace(/(?:^|[\s,(])\d+(?:[.,]\d+)?\s*\+?\s*rir\b/gi, ' ')
+    // Strip suffix/range RIR/RRI BEFORE prefix RIR so "3 rir 2 sets" -> "2 sets" (never "3 sets")
+    .replace(/(?:^|[\s,(])(?:\d+(?:[.,]\d+)?\s*[-–]\s*)?\d+(?:[.,]\d+)?\s*\+?\s*(?:rir|rri)\b/gi, ' ')
+    .replace(/\b(?:rir|rri)\s*[:=]?\s*(?:\d+(?:[.,]\d+)?\s*[-–]\s*)?\d+(?:[.,]\d+)?\+?(?!\s*sets?\b)/gi, ' ')
     .replace(/\brpe\s*[:=]?\s*\d+(?:[.,]\d+)?\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Normalizes European decimal commas ("72,5 kg", "32,5kg") into dots without
+ * corrupting comma-separated rep lists like "15,13,10 reps" or "12,10 reps".
+ */
+function normalizeDecimalCommas(input: string): string {
+  return input.replace(
+    /(\d),(\d+)(?=\s*(?:kgs?|kilos?|kilograms?|lbs?|pounds?|x|×|\bfor\b|@|\s|$))/gi,
+    (match, whole: string, frac: string, offset: number, full: string) => {
+      const after = full.slice(offset + match.length);
+      const before = full.slice(0, offset);
+      if (/^\s*,\s*\d/.test(after) || /\d\s*,\s*$/.test(before)) {
+        return match;
+      }
+      if (/^\s*reps?\b/i.test(after)) {
+        return match;
+      }
+      return `${whole}.${frac}`;
+    },
+  );
 }
 
 function makeSet(params: {
@@ -143,8 +181,8 @@ export function parseSetLine(
   const unit = detectUnit(trimmed, defaultUnit);
   const setType = detectSetType(trimmed);
   const rir = detectRir(trimmed, setType);
-  // Normalize European decimal commas strictly between digits ("72,5" -> "72.5") without breaking ", " separators
-  const normalized = stripEffortAndTags(trimmed).replace(/(\d),(\d)/g, '$1.$2');
+  // Normalize European decimal commas without breaking comma-separated rep lists like "15,13,10 reps"
+  const normalized = normalizeDecimalCommas(stripEffortAndTags(trimmed));
   if (!normalized) return [];
 
   let seq = 1;
@@ -307,9 +345,9 @@ export function parseSetLine(
     }
   }
 
-  // 6. "3 sets of 10 at 60kg" / "3 sets of 8-10 @ 60"
+  // 6. "3 sets of 10 at 60kg" / "3 sets of 8-10 @ 60" / "2 sets 10 reps 30 kg"
   const verboseMatch =
-    /(\d+)\s+sets?\s+(?:of\s+)?(\d+)(?:\s*[-–]\s*\d+)?\s*(?:reps?)?\s*(?:@|at|with)?\s*(\d+(?:\.\d+)?)\s*(?:kgs?|lbs?)?/i.exec(
+    /(\d+)\s*sets?\s+(?:of\s+)?(\d+)(?:\s*[-–]\s*\d+)?\s*(?:reps?)?\s*(?:@|at|with)?\s*(\d+(?:\.\d+)?)\s*(?:kgs?|lbs?)?/i.exec(
       normalized,
     );
   if (verboseMatch) {
@@ -432,6 +470,167 @@ export function parseSetLine(
           id: nextId(),
           displayWeight: disp,
           unit,
+          reps,
+          setType,
+          loadMode: null,
+          rir,
+          rawText: trimmed,
+        }),
+      );
+    }
+  }
+
+  return [];
+}
+
+export interface CarriedLoadSpec {
+  readonly displayWeight: number;
+  readonly weightKg: number;
+  readonly unit: WeightUnit;
+}
+
+/**
+ * Parses a standalone load/bar-arithmetic line bound to the active exercise, e.g.:
+ * - "5 kg (2.5kg plate each side)" -> 5 kg
+ * - "Rod + 2.5kg each side" (on EZ-bar curl) -> 10 kg + 5 kg = 15 kg
+ * - "bar + 10kg each side" (on barbell lift) -> 20 kg + 20 kg = 40 kg
+ */
+export function parseCarriedLoadLine(
+  rawLine: string,
+  defaultUnit: WeightUnit = 'kg',
+  activeExerciseContext = '',
+): CarriedLoadSpec | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed || /\b(?:nan|infinity|reps?)\b/i.test(trimmed)) return null;
+
+  const normalized = normalizeDecimalCommas(trimmed);
+  const unit = detectUnit(normalized, defaultUnit);
+
+  // 1. Bar / Rod arithmetic: "Rod + 2.5kg each side", "bar + 10 each side", "ez bar + 5kg"
+  const barMath =
+    /^(?:(?:curled\s+)?(?:ez|z)[\s-]?bar|barbell|bar|rod)\s*\+\s*(\d+(?:\.\d+)?)\s*(?:kgs?|kilos?|kilograms?|lbs?|pounds?)?(?:\s*(?:plates?)?\s*(each\s*side|per\s*side|\/\s*side|each))?(?:\s*\([^)]*\))?\s*$/i.exec(
+      normalized,
+    );
+  if (barMath) {
+    const plateVal = parseDecimal(barMath[1]!);
+    if (plateVal !== null && plateVal >= 0) {
+      const isEachSide = Boolean(barMath[2]) || /\b(?:each\s*side|per\s*side|\/\s*side)\b/i.test(normalized);
+      const isEzContext =
+        /\b(?:ez|z)[\s-]?bar|curled\s+z|preacher|skull\s*crusher|bicep|curl\b/i.test(
+          `${activeExerciseContext} ${normalized}`,
+        );
+      const baseBarDisplay = isEzContext
+        ? unit === 'lb'
+          ? 25
+          : 10
+        : unit === 'lb'
+          ? 45
+          : 20;
+      const totalDisplay =
+        Math.round((baseBarDisplay + (isEachSide ? plateVal * 2 : plateVal)) * 100) / 100;
+      const weightKg = clampWeightKg(toKg(totalDisplay, unit));
+      if (weightKg !== null) {
+        return { displayWeight: totalDisplay, weightKg, unit };
+      }
+    }
+  }
+
+  // 2. Standalone explicit weight with optional parenthetical breakdown:
+  //    "5 kg (2.5kg plate each side)", "40kg", "Weight: 25 lb"
+  const standaloneWeight =
+    /^(?:weight|load)?\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:kgs?|kilos?|kilograms?|lbs?|pounds?)(?:\s*\([^)]*\))?\s*$/i.exec(
+      normalized,
+    );
+  if (standaloneWeight) {
+    const disp = parseDecimal(standaloneWeight[1]!);
+    if (disp !== null && disp >= 0) {
+      const safeDisplay = Math.round(Math.min(unit === 'lb' ? 2204 : 1000, disp) * 100) / 100;
+      const weightKg = clampWeightKg(toKg(safeDisplay, unit));
+      if (weightKg !== null) {
+        return { displayWeight: safeDisplay, weightKg, unit };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Parses a standalone set-count directive line like "1 set", "2 sets", "3sets".
+ */
+export function parseStandaloneSetCountLine(rawLine: string): number | null {
+  const m = /^(\d+)\s*sets?$/i.exec(rawLine.trim());
+  if (!m) return null;
+  return clampSetCount(Number(m[1]));
+}
+
+/**
+ * Parses a rep-only line using a carried load from an earlier line of the active exercise:
+ * - "15,13,10 reps 1-2rir 3sets" -> 3 sets (15, 13, 10 reps) at carriedLoad
+ * - "11 reps 2 rir" -> 1 set (11 reps, rir 2) at carriedLoad
+ * - "12 rep 1 rri" -> 1 set (12 reps, rir 1) at carriedLoad
+ * - "10 rep failure" -> 1 failure set (10 reps, rir 0) at carriedLoad
+ */
+export function parseRepOnlyLineWithCarriedLoad(
+  rawLine: string,
+  carriedLoad: CarriedLoadSpec,
+  pendingSetCount: number | null = null,
+  idPrefix = 'ps',
+): ParsedSet[] {
+  const trimmed = rawLine.trim();
+  if (!trimmed || /\b(?:nan|infinity)\b/i.test(trimmed)) return [];
+
+  const setType = detectSetType(trimmed);
+  const rir = detectRir(trimmed, setType);
+  const normalized = normalizeDecimalCommas(stripEffortAndTags(trimmed));
+  if (!normalized) return [];
+
+  let seq = 1;
+  const nextId = () => `${idPrefix}_${seq++}`;
+
+  // 1. Comma/slash-separated rep list: "15,13,10 reps 3sets" or "15, 13, 10 reps"
+  const multiRepMatch =
+    /^(\d+(?:\s*[,/]\s*\d+)+)\s*reps?\b(.*)$/i.exec(normalized);
+  if (multiRepMatch) {
+    const repsList = multiRepMatch[1]!
+      .split(/[,/]/)
+      .map((r) => parseDecimal(r))
+      .filter((n): n is number => n !== null && n > 0);
+    if (repsList.length > 0) {
+      return repsList.slice(0, MAX_SETS_PER_LINE).map((reps) =>
+        makeSet({
+          id: nextId(),
+          displayWeight: carriedLoad.displayWeight,
+          unit: carriedLoad.unit,
+          reps,
+          setType,
+          loadMode: null,
+          rir,
+          rawText: trimmed,
+        }),
+      );
+    }
+  }
+
+  // 2. Single rep line with optional set count: "11 reps", "12 rep", "10 reps 2 sets", "10 reps 2sets"
+  const singleRepMatch =
+    /^(\d+)(?:\s*[-–]\s*\d+)?\s*reps?\b(.*)$/i.exec(normalized);
+  if (singleRepMatch) {
+    const reps = Number(singleRepMatch[1]);
+    const tail = (singleRepMatch[2] ?? '').trim();
+    const inlineSetMatch =
+      /(?:(?:^|[\s,;(])(?:x|×)?\s*(\d+)\s*sets?\b|\bsets?\s*[:=]?\s*(\d+)\b)/i.exec(tail);
+    const setCount = inlineSetMatch
+      ? clampSetCount(Number(inlineSetMatch[1] ?? inlineSetMatch[2] ?? 1))
+      : pendingSetCount !== null
+        ? clampSetCount(pendingSetCount)
+        : 1;
+    if (reps > 0) {
+      return Array.from({ length: setCount }, () =>
+        makeSet({
+          id: nextId(),
+          displayWeight: carriedLoad.displayWeight,
+          unit: carriedLoad.unit,
           reps,
           setType,
           loadMode: null,

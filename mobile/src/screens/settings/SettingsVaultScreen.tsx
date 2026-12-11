@@ -229,7 +229,7 @@ export function SettingsVaultScreen({
 
   const handleBackPress = useCallback(() => {
     void handleCommitName();
-    tactile.glide(false);
+    tactile.navTap();
     onBack();
   }, [handleCommitName, onBack]);
 
@@ -351,7 +351,7 @@ export function SettingsVaultScreen({
         plan,
         summary,
       });
-      tactile.glide(true);
+      tactile.navTap();
     } catch (err) {
       tactile.validationReject();
       setNotice({
@@ -471,7 +471,7 @@ export function SettingsVaultScreen({
 
   const handleConfirmRerunSetup = useCallback(() => {
     void handleCommitName();
-    tactile.glide(true);
+    tactile.navTap();
     setConfirmRerunSetup(false);
     openFullscreenOverlay({ id: 'onboarding', allowDismiss: true });
   }, [handleCommitName, openFullscreenOverlay]);
@@ -532,7 +532,7 @@ export function SettingsVaultScreen({
 
       <KeyboardAvoidingView
         style={styles.scroll}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
           style={styles.scroll}
@@ -665,37 +665,41 @@ export function SettingsVaultScreen({
                 <Text style={[styles.subLabel, { color: palette.textMuted }]}>
                   TRAINING FOCUS
                 </Text>
-                <View style={styles.chipRowWrap}>
-                  {GOAL_OPTIONS.map((g) => {
-                    const active = profileGoal === g;
-                    return (
-                      <Pressable
-                        key={g}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected: active, checked: active }}
-                        onPress={() => {
-                          void setProfileGoal(g);
-                          tactile.scrubDetent(1.0, 0);
-                        }}
-                        style={[
-                          styles.wrapChip,
-                          {
-                            backgroundColor: active ? palette.accent : palette.well,
-                            borderColor: active ? palette.accent : palette.hairline,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.chipText,
-                            { color: active ? palette.accentInk : palette.textPrimary },
-                          ]}
-                        >
-                          {g}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                <View style={styles.goalGrid}>
+                  {[GOAL_OPTIONS.slice(0, 2), GOAL_OPTIONS.slice(2, 4)].map((pair, rowIdx) => (
+                    <View key={`goal_row_${rowIdx}`} style={styles.goalGridRow}>
+                      {pair.map((g) => {
+                        const active = profileGoal === g;
+                        return (
+                          <Pressable
+                            key={g}
+                            accessibilityRole="radio"
+                            accessibilityState={{ selected: active, checked: active }}
+                            onPress={() => {
+                              void setProfileGoal(g);
+                              tactile.navTap();
+                            }}
+                            style={[
+                              styles.goalChip,
+                              {
+                                backgroundColor: active ? palette.textPrimary : palette.well,
+                                borderColor: active ? palette.textPrimary : palette.borderSubtle,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.chipText,
+                                { color: active ? palette.bg : palette.textPrimary },
+                              ]}
+                            >
+                              {g}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ))}
                 </View>
               </View>
             </View>
@@ -715,7 +719,7 @@ export function SettingsVaultScreen({
                       accessibilityState={{ selected: active, checked: active }}
                       accessibilityLabel={`${opt.label} theme`}
                       onPress={(e) => {
-                        tactile.glide(true);
+                        tactile.navTap();
                         applyThemeWavefront(opt.id, {
                           x: e.nativeEvent.pageX,
                           y: e.nativeEvent.pageY,
@@ -724,8 +728,8 @@ export function SettingsVaultScreen({
                       style={[
                         styles.themeCard,
                         {
-                          backgroundColor: palette.well,
-                          borderColor: active ? palette.accent : palette.hairline,
+                          backgroundColor: active ? palette.copperSoft : palette.well,
+                          borderColor: active ? palette.copper : palette.borderSubtle,
                           borderWidth: active ? 1.5 : 1,
                         },
                       ]}
@@ -769,7 +773,7 @@ export function SettingsVaultScreen({
 
               <View style={styles.subSection}>
                 <View style={styles.inlineLabelRow}>
-                  <Volume2 size={14} color={palette.accentBright} strokeWidth={2} />
+                  <Volume2 size={14} color={palette.textSecondary} strokeWidth={2} />
                   <Text style={[styles.subLabel, { color: palette.textMuted }]}>
                     MECHANICAL SOUND CUES
                   </Text>
@@ -794,7 +798,10 @@ export function SettingsVaultScreen({
                 }}
                 style={[
                   styles.toggleRow,
-                  { backgroundColor: palette.well, borderColor: palette.hairline },
+                  {
+                    borderTopColor: palette.borderSubtle,
+                    borderBottomColor: palette.borderSubtle,
+                  },
                 ]}
               >
                 <View style={styles.toggleTextCol}>
@@ -841,15 +848,15 @@ export function SettingsVaultScreen({
                         style={[
                           styles.wrapChip,
                           {
-                            backgroundColor: active ? palette.accent : palette.well,
-                            borderColor: active ? palette.accent : palette.hairline,
+                            backgroundColor: active ? palette.textPrimary : palette.well,
+                            borderColor: active ? palette.textPrimary : palette.borderSubtle,
                           },
                         ]}
                       >
                         <Text
                           style={[
                             styles.chipText,
-                            { color: active ? palette.accentInk : palette.textPrimary },
+                            { color: active ? palette.bg : palette.textPrimary },
                           ]}
                         >
                           {opt.label}
@@ -910,20 +917,20 @@ export function SettingsVaultScreen({
                         accessibilityState={{ selected: active, checked: active }}
                         onPress={() => {
                           void setGymSetup(opt.id);
-                          tactile.scrubDetent(1.0, 0);
+                          tactile.navTap();
                         }}
                         style={[
                           styles.wrapChip,
                           {
-                            backgroundColor: active ? palette.accent : palette.well,
-                            borderColor: active ? palette.accent : palette.hairline,
+                            backgroundColor: active ? palette.textPrimary : palette.well,
+                            borderColor: active ? palette.textPrimary : palette.borderSubtle,
                           },
                         ]}
                       >
                         <Text
                           style={[
                             styles.chipText,
-                            { color: active ? palette.accentInk : palette.textPrimary },
+                            { color: active ? palette.bg : palette.textPrimary },
                           ]}
                         >
                           {opt.label}
@@ -948,13 +955,13 @@ export function SettingsVaultScreen({
                         accessibilityState={{ selected: active, checked: active }}
                         onPress={() => {
                           void updateProfile({ defaultRestSeconds: opt.sec });
-                          tactile.scrubDetent(1.0, 0);
+                          tactile.navTap();
                         }}
                         style={[
                           styles.wrapChipCompact,
                           {
-                            backgroundColor: active ? palette.accent : palette.well,
-                            borderColor: active ? palette.accent : palette.hairline,
+                            backgroundColor: active ? palette.textPrimary : palette.well,
+                            borderColor: active ? palette.textPrimary : palette.borderSubtle,
                           },
                         ]}
                       >
@@ -962,7 +969,7 @@ export function SettingsVaultScreen({
                           style={[
                             styles.chipText,
                             TABULAR_NUMS_STYLE,
-                            { color: active ? palette.accentInk : palette.textPrimary },
+                            { color: active ? palette.bg : palette.textPrimary },
                           ]}
                         >
                           {opt.label}
@@ -987,20 +994,20 @@ export function SettingsVaultScreen({
                         accessibilityState={{ selected: active, checked: active }}
                         onPress={() => {
                           void setVolumeLandmarkPreset(opt.id);
-                          tactile.scrubDetent(1.0, 0);
+                          tactile.navTap();
                         }}
                         style={[
                           styles.wrapChip,
                           {
-                            backgroundColor: active ? palette.accent : palette.well,
-                            borderColor: active ? palette.accent : palette.hairline,
+                            backgroundColor: active ? palette.textPrimary : palette.well,
+                            borderColor: active ? palette.textPrimary : palette.borderSubtle,
                           },
                         ]}
                       >
                         <Text
                           style={[
                             styles.chipText,
-                            { color: active ? palette.accentInk : palette.textPrimary },
+                            { color: active ? palette.bg : palette.textPrimary },
                           ]}
                         >
                           {opt.label}
@@ -1023,17 +1030,17 @@ export function SettingsVaultScreen({
               <Pressable
                 onPress={() => {
                   void handleCommitName();
-                  tactile.glide(true);
+                  tactile.navTap();
                   onOpenSmartImport();
                 }}
                 accessibilityRole="button"
                 style={[
-                  styles.navRow,
-                  { backgroundColor: palette.well, borderColor: palette.hairline },
+                  styles.navRowHairline,
+                  { borderBottomColor: palette.borderSubtle },
                 ]}
               >
                 <View style={styles.navRowLeft}>
-                  <FileText size={17} color={palette.accentBright} strokeWidth={2} />
+                  <FileText size={17} color={palette.textSecondary} strokeWidth={2} />
                   <View style={styles.navRowTextCol}>
                     <Text style={[styles.navRowTitle, { color: palette.textPrimary }]}>
                       Import Notes or CSV
@@ -1103,15 +1110,15 @@ export function SettingsVaultScreen({
                             style={[
                               styles.wrapChip,
                               {
-                                backgroundColor: active ? palette.accent : palette.elevated,
-                                borderColor: active ? palette.accent : palette.hairline,
+                                backgroundColor: active ? palette.textPrimary : palette.elevated,
+                                borderColor: active ? palette.textPrimary : palette.borderSubtle,
                               },
                             ]}
                           >
                             <Text
                               style={[
                                 styles.chipText,
-                                { color: active ? palette.accentInk : palette.textPrimary },
+                                { color: active ? palette.bg : palette.textPrimary },
                               ]}
                             >
                               {m.label}
@@ -1149,18 +1156,22 @@ export function SettingsVaultScreen({
                 <>
                   <Pressable
                     onPress={() => {
-                      tactile.scrubDetent(0.45, 1);
+                      tactile.navTap();
                       setConfirmingRollback((v) => !v);
                     }}
                     accessibilityRole="button"
                     accessibilityLabel="Restore Previous Safety Snapshot"
                     style={[
-                      styles.navRow,
-                      { backgroundColor: palette.well, borderColor: palette.hairline },
+                      styles.navRowHairline,
+                      styles.navRowHairlineTop,
+                      {
+                        borderTopColor: palette.borderSubtle,
+                        borderBottomColor: palette.borderSubtle,
+                      },
                     ]}
                   >
                     <View style={styles.navRowLeft}>
-                      <RotateCcw size={16} color={palette.accentBright} strokeWidth={2} />
+                      <RotateCcw size={16} color={palette.copperText} strokeWidth={2} />
                       <View style={styles.navRowTextCol}>
                         <Text style={[styles.navRowTitle, { color: palette.textPrimary }]}>
                           Restore Previous Safety Snapshot
@@ -1222,8 +1233,9 @@ export function SettingsVaultScreen({
                 onPress={handleRequestRerunSetup}
                 accessibilityRole="button"
                 style={[
-                  styles.navRow,
-                  { backgroundColor: palette.well, borderColor: palette.hairline },
+                  styles.navRowHairlineLast,
+                  !safetySnapshot && styles.navRowHairlineTop,
+                  { borderTopColor: palette.borderSubtle },
                 ]}
               >
                 <View style={styles.navRowLeft}>
@@ -1492,6 +1504,24 @@ const styles = StyleSheet.create({
     fontSize: 10,
     letterSpacing: 0.7,
   },
+  goalGrid: {
+    gap: 8,
+  },
+  goalGridRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  goalChip: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 40,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
   chipRowWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -1560,9 +1590,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    padding: 12,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    paddingVertical: 13,
+    paddingHorizontal: 2,
   },
   toggleTextCol: {
     flex: 1,
@@ -1605,14 +1636,26 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
     fontSize: 11,
   },
-  navRow: {
+  navRowHairline: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    borderRadius: 13,
-    borderWidth: 1,
-    padding: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 2,
+    borderBottomWidth: 1,
+  },
+  navRowHairlineTop: {
+    borderTopWidth: 1,
+  },
+  navRowHairlineLast: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingTop: 13,
+    paddingBottom: 4,
+    paddingHorizontal: 2,
   },
   navRowLeft: {
     flex: 1,

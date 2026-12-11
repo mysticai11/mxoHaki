@@ -50,6 +50,9 @@ export const PHRASE_SYNONYMS: readonly [RegExp, string][] = [
   [/\bcable\s+rows?\b/g, 'seated cable row'],
   [/\bpreacher\s+curls?\b/g, 'preacher curl'],
   [/\bhammer\s+curls?\b/g, 'dumbbell hammer curl'],
+  [/\bcurled\s+z[\s-]?bar\s+biceps?\s+curls?\b/g, 'ez bar curl'],
+  [/\b(?:curled\s+)?z[\s-]?bar\b/g, 'ez bar'],
+  [/\boverhead\s+tri(?:ceps?)?\s+ext(?:ensions?)?\b/g, 'overhead triceps extension'],
 ];
 
 export const TOKEN_EXPANSIONS: Readonly<Record<string, string>> = {
@@ -110,7 +113,7 @@ export interface EquipmentHint {
 export function extractEquipmentHint(raw: string): EquipmentHint {
   const lower = raw.toLowerCase();
   const isSmith = /\bsmith\b/.test(lower);
-  const isEz = /\bez[- ]?bar\b|\bez\b/.test(lower);
+  const isEz = /\b(?:ez|z)[\s-]?bar\b|\bez\b|\bcurled\s+z\b/.test(lower);
 
   if (/\b(dumbbell|dumbbells|dumbell|dumbells|db|dbs)\b/.test(lower)) {
     return { equipment: 'dumbbell', isSmith, isEz };

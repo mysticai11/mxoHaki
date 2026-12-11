@@ -1,23 +1,34 @@
 /**
- * HAKI OdometerNumber — Per-Changed-Digit Vertical Rolling Tabular Counter
+ * HAKI OdometerNumber — Per-Changed-Digit Vertical Rolling Tabular Counter (Round B — B2.1)
  *
  * Guarantees:
  * - Right-aligned per-digit columns so numeric magnitude changes never shift decimal/ones places.
- * - Uses `JetBrainsMono` + `fontVariant: ['tabular-nums']` for zero horizontal jitter.
- * - Rolls ONLY digits that changed via `SPRING_PRESETS.drum`; static punctuation (`.`, `,`, `-`)
- *   and unchanged digits stay rock-steady.
+ * - Uses `JetBrainsMono` + `fontVariant: ['tabular-nums']` + `includeFontPadding: false` on Android.
+ * - Strict integer `cellHeight === lineHeight` with `overflow: 'hidden'` so adjacent digits
+ *   NEVER bleed or clip vertically on real Android devices.
+ * - Cancels prior animations and snaps cleanly during rapid stepping bursts (`< 130 ms`) so
+ *   half-digits NEVER overlap or garble.
  * - Strict Split-Node Rule: outer clipped slot `<View>` holds dimensions; inner `<Animated.View>`
  *   exclusively runs `useAnimatedStyle` `translateY`.
  */
 
-import React, { useEffect, useMemo } from 'react';
-import { StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import React, { useEffect, useMemo, useRef } from 'react';
+import {
+  StyleSheet,
+  Text,
+  View,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
 import Animated, {
+  cancelAnimation,
+  Easing,
+  ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
-  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
-import { SPRING_PRESETS } from '../motion/tokens';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../theme';
 
 const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
@@ -37,27 +48,58 @@ export interface OdometerNumberProps {
 
 interface DigitDrumProps {
   readonly digit: number;
-  readonly lineHeight: number;
+  readonly cellHeight: number;
   readonly textStyle: StyleProp<TextStyle>;
 }
 
-function DigitDrum({ digit, lineHeight, textStyle }: DigitDrumProps): React.ReactElement {
-  const offsetY = useSharedValue(-digit * lineHeight);
+const DigitDrum = React.memo(function DigitDrum({
+  digit,
+  cellHeight,
+  textStyle,
+}: DigitDrumProps): React.ReactElement {
+  const offsetY = useSharedValue(-digit * cellHeight);
+  const lastChangeMsRef = useRef<number>(0);
+  const prevDigitRef = useRef<number>(digit);
 
   useEffect(() => {
-    offsetY.value = withSpring(-digit * lineHeight, SPRING_PRESETS.drum);
-  }, [digit, lineHeight, offsetY]);
+    const targetY = -digit * cellHeight;
+    if (prevDigitRef.current === digit) {
+      cancelAnimation(offsetY);
+      offsetY.value = targetY;
+      return;
+    }
+    prevDigitRef.current = digit;
+    const now = Date.now();
+    const isRapidBurst = now - lastChangeMsRef.current < 130;
+    lastChangeMsRef.current = now;
+
+    cancelAnimation(offsetY);
+    if (isRapidBurst) {
+      // Snap cleanly on rapid stepping bursts so two digits never smear or overlap
+      offsetY.value = withTiming(targetY, {
+        duration: 55,
+        easing: Easing.out(Easing.quad),
+        reduceMotion: ReduceMotion.System,
+      });
+    } else {
+      offsetY.value = withTiming(targetY, {
+        duration: 145,
+        easing: Easing.out(Easing.cubic),
+        reduceMotion: ReduceMotion.System,
+      });
+    }
+  }, [digit, cellHeight, offsetY]);
 
   const drumAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: offsetY.value }],
   }));
 
   return (
-    <View style={[styles.digitViewport, { height: lineHeight }]}>
+    <View style={[styles.digitViewport, { height: cellHeight }]}>
       <Animated.View style={drumAnimatedStyle}>
         {DIGITS.map((d) => (
-          <View key={d} style={[styles.digitCell, { height: lineHeight }]}>
-            <Text style={textStyle} allowFontScaling={false}>
+          <View key={d} style={[styles.digitCell, { height: cellHeight }]}>
+            <Text style={textStyle} allowFontScaling={false} numberOfLines={1}>
               {d}
             </Text>
           </View>
@@ -65,15 +107,13 @@ function DigitDrum({ digit, lineHeight, textStyle }: DigitDrumProps): React.Reac
       </Animated.View>
     </View>
   );
-}
+});
 
 export function formatOdometerString(value: number, decimals: number): string {
   if (!Number.isFinite(value)) return '0';
   const safeDecimals = Math.max(0, Math.min(3, Math.round(decimals)));
   if (safeDecimals === 0) return String(Math.round(value));
-  const fixed = value.toFixed(safeDecimals);
-  // Trim trailing insignificant zeroes only when decimals is auto-compact? No: keep fixed for stable drum width
-  return fixed;
+  return value.toFixed(safeDecimals);
 }
 
 export function OdometerNumber({
@@ -82,13 +122,14 @@ export function OdometerNumber({
   suffix,
   prefix,
   fontSize = 30,
-  lineHeight = Math.round(fontSize * 1.18),
+  lineHeight,
   color,
   style,
   textStyle,
   testID,
 }: OdometerNumberProps): React.ReactElement {
   const { palette } = useTheme();
+  const cellHeight = Math.round(lineHeight ?? Math.ceil(fontSize * 1.24));
   const formatted = useMemo(() => formatOdometerString(value, decimals), [decimals, value]);
   const chars = useMemo(() => formatted.split(''), [formatted]);
 
@@ -98,20 +139,23 @@ export function OdometerNumber({
       TABULAR_NUMS_STYLE,
       {
         fontSize,
-        lineHeight,
+        lineHeight: cellHeight,
+        height: cellHeight,
         color: color ?? palette.textPrimary,
       },
       textStyle,
     ],
-    [color, fontSize, lineHeight, palette.textPrimary, textStyle]
+    [cellHeight, color, fontSize, palette.textPrimary, textStyle]
   );
 
   return (
     <View style={[styles.row, style]} testID={testID}>
       {prefix ? (
-        <Text style={[resolvedTextStyle, styles.affix]} allowFontScaling={false}>
-          {prefix}
-        </Text>
+        <View style={[styles.digitCell, { height: cellHeight }]}>
+          <Text style={[resolvedTextStyle, styles.affix]} allowFontScaling={false} numberOfLines={1}>
+            {prefix}
+          </Text>
+        </View>
       ) : null}
 
       {chars.map((char, idx) => {
@@ -123,14 +167,14 @@ export function OdometerNumber({
             <DigitDrum
               key={rightSlotKey}
               digit={parsed}
-              lineHeight={lineHeight}
+              cellHeight={cellHeight}
               textStyle={resolvedTextStyle}
             />
           );
         }
         return (
-          <View key={rightSlotKey} style={[styles.digitCell, { height: lineHeight }]}>
-            <Text style={resolvedTextStyle} allowFontScaling={false}>
+          <View key={rightSlotKey} style={[styles.digitCell, { height: cellHeight }]}>
+            <Text style={resolvedTextStyle} allowFontScaling={false} numberOfLines={1}>
               {char}
             </Text>
           </View>
@@ -144,10 +188,11 @@ export function OdometerNumber({
             {
               color: palette.textMuted,
               fontSize: Math.max(12, Math.round(fontSize * 0.44)),
-              lineHeight,
+              lineHeight: cellHeight,
             },
           ]}
           allowFontScaling={false}
+          numberOfLines={1}
         >
           {suffix}
         </Text>
@@ -168,10 +213,13 @@ const styles = StyleSheet.create({
   digitCell: {
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   monoText: {
     fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
     letterSpacing: -0.5,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
   },
   affix: {
     marginRight: 2,
@@ -179,6 +227,7 @@ const styles = StyleSheet.create({
   suffixText: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
     marginLeft: 5,
-    paddingTop: 4,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
   },
 });

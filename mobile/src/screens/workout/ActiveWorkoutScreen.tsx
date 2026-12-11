@@ -80,6 +80,7 @@ import {
   kgToUnit,
   unitToKg,
 } from '../../domain';
+import { classifyExerciseRig } from '../../domain/equipmentRig';
 import { KineticEquipmentRig } from '../../instruments';
 import {
   DepthCard,
@@ -119,7 +120,7 @@ function WorkoutWakeLock(): null {
  * Leaf-Isolated 1 Hz Session Elapsed Clock (Tap to Pause/Resume)
  * ─────────────────────────────────────────────────────────────────────────── */
 
-function ActiveElapsedClock(): React.ReactElement | null {
+const ActiveElapsedClock = React.memo(function ActiveElapsedClock(): React.ReactElement | null {
   const { palette } = useTheme();
   const activeSession = useActiveSessionStore((s) => s.activeSession);
   const pauseSession = useActiveSessionStore((s) => s.pauseSession);
@@ -139,7 +140,7 @@ function ActiveElapsedClock(): React.ReactElement | null {
   return (
     <Pressable
       onPress={() => {
-        tactile.scrubDetent(0.45, 1);
+        tactile.navTap();
         if (activeSession.isPaused) {
           void resumeSession(Date.now());
         } else {
@@ -172,7 +173,7 @@ function ActiveElapsedClock(): React.ReactElement | null {
       </Text>
     </Pressable>
   );
-}
+});
 
 /* ───────────────────────────────────────────────────────────────────────────
  * True-Black OLED Pocket Guard Overlay (R3.4 + UX-004 BackHandler Lock)
@@ -248,7 +249,18 @@ function PocketGuardOverlay({
           {exerciseName} · Set {setNumber}
         </Text>
 
-        <View style={[styles.slideTrack, { width: SLIDE_TRACK_WIDTH }]}>
+        <View
+          style={[styles.slideTrack, { width: SLIDE_TRACK_WIDTH }]}
+          accessible
+          accessibilityRole="adjustable"
+          accessibilityLabel="Slide to unlock Pocket Guard"
+          accessibilityHint="Swipe right across the track to unlock"
+          accessibilityActions={[{ name: 'activate', label: 'Unlock Pocket Guard' }]}
+          onAccessibilityAction={(ev) => {
+            if (ev.nativeEvent.actionName === 'activate') finishUnlock();
+          }}
+          onAccessibilityTap={finishUnlock}
+        >
           <Text style={styles.slidePrompt}>Slide to unlock</Text>
           <GestureDetector gesture={slideGesture}>
             <Animated.View style={[styles.slideThumb, thumbStyle]}>
@@ -257,15 +269,7 @@ function PocketGuardOverlay({
           </GestureDetector>
         </View>
 
-        <Pressable
-          onPress={finishUnlock}
-          hitSlop={12}
-          accessibilityRole="button"
-          accessibilityLabel="Unlock Pocket Guard"
-          style={styles.pocketFallbackBtn}
-        >
-          <Text style={styles.pocketFallbackText}>Tap here to unlock</Text>
-        </Pressable>
+        <Text style={styles.pocketQuietCaption}>Swipe right across the bar to unlock</Text>
       </View>
     </View>
   );
@@ -658,12 +662,21 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   const [logPulseKey, setLogPulseKey] = useState<number>(0);
   const [undoVisible, setUndoVisible] = useState<boolean>(false);
   const [zeroLoadHint, setZeroLoadHint] = useState<string | null>(null);
+  const [optimisticWeightDisplay, setOptimisticWeightDisplay] = useState<number | null>(null);
+  const [optimisticReps, setOptimisticReps] = useState<number | null>(null);
 
   const undoTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zeroHintTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loggingRef = useRef<boolean>(false);
   const holdTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const lastNudgeAudioMsRef = useRef<number>(0);
+  const pendingWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSetWriteRef = useRef<{
+    exIdx: number;
+    setIdx: number;
+    patch: { weightKg?: number | null; reps?: number };
+  } | null>(null);
 
   const cardPress = useSharedValue(0);
   const ctaShakeX = useSharedValue(0);
@@ -674,6 +687,42 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   const scrubDetentsSV = useSharedValue(0);
   const scrubAccumPxSV = useSharedValue(0);
   const scrubLastXSV = useSharedValue(0);
+
+  const flushPendingSetWrite = useCallback(() => {
+    if (pendingWriteTimerRef.current !== null) {
+      clearTimeout(pendingWriteTimerRef.current);
+      pendingWriteTimerRef.current = null;
+    }
+    const pending = pendingSetWriteRef.current;
+    if (pending) {
+      pendingSetWriteRef.current = null;
+      void updateSetValues(pending.exIdx, pending.setIdx, pending.patch);
+    }
+  }, [updateSetValues]);
+
+  const scheduleSetWrite = useCallback(
+    (exIdx: number, setIdx: number, patch: { weightKg?: number | null; reps?: number }) => {
+      const existing = pendingSetWriteRef.current;
+      if (existing && (existing.exIdx !== exIdx || existing.setIdx !== setIdx)) {
+        flushPendingSetWrite();
+      }
+      pendingSetWriteRef.current = {
+        exIdx,
+        setIdx,
+        patch: {
+          ...(pendingSetWriteRef.current?.patch ?? {}),
+          ...patch,
+        },
+      };
+      if (pendingWriteTimerRef.current !== null) {
+        clearTimeout(pendingWriteTimerRef.current);
+      }
+      pendingWriteTimerRef.current = setTimeout(() => {
+        flushPendingSetWrite();
+      }, 70);
+    },
+    [flushPendingSetWrite]
+  );
 
   const stopHoldRepeat = useCallback(() => {
     if (holdTimeoutRef.current !== null) {
@@ -690,10 +739,11 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     return () => {
       if (undoTimeoutRef.current !== null) clearTimeout(undoTimeoutRef.current);
       if (zeroHintTimeoutRef.current !== null) clearTimeout(zeroHintTimeoutRef.current);
+      flushPendingSetWrite();
       stopHoldRepeat();
       setPocketGuardLocked(false);
     };
-  }, [setPocketGuardLocked, stopHoldRepeat]);
+  }, [flushPendingSetWrite, setPocketGuardLocked, stopHoldRepeat]);
 
   const safeExIdx = activeSession
     ? Math.max(0, Math.min(activeSession.exercises.length - 1, focusedExerciseIndex))
@@ -733,14 +783,36 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     setNoteOpen(false);
   }, [activeExercise?.exerciseId, savedNote]);
 
+  const prevExIdxRef = useRef<number>(safeExIdx);
   useEffect(() => {
+    flushPendingSetWrite();
+    setOptimisticWeightDisplay(null);
+    setOptimisticReps(null);
     setEditingWeight(false);
     setEditingReps(false);
     setZeroLoadHint(null);
-  }, [safeExIdx, safeSetIdx]);
+  }, [flushPendingSetWrite, safeExIdx, safeSetIdx, activeSet?.id]);
+
+  // Clear stale cross-exercise Undo whisper & expired Rest Complete banner when switching exercises
+  useEffect(() => {
+    if (prevExIdxRef.current !== safeExIdx) {
+      prevExIdxRef.current = safeExIdx;
+      setUndoVisible(false);
+      clearUndoBanner();
+      if (rest.isExpired) {
+        rest.dismissRest();
+      }
+    }
+  }, [clearUndoBanner, rest, safeExIdx]);
 
   // Sync live lifted mass into VolumetricDepthProvider
-  const activeWeightKg = activeSet?.weightKg ?? 0;
+  const effectiveWeightKg =
+    optimisticWeightDisplay !== null
+      ? optimisticWeightDisplay > 0
+        ? Math.round(unitToKg(optimisticWeightDisplay, unit) * 100) / 100
+        : null
+      : (activeSet?.weightKg ?? null);
+  const activeWeightKg = effectiveWeightKg ?? 0;
   useEffect(() => {
     motionDepth.setLoadKg(activeWeightKg > 0 ? activeWeightKg : 0);
   }, [activeWeightKg, motionDepth]);
@@ -793,12 +865,15 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   const weightStep = unit === 'lb' ? weightIncrementLb : weightIncrementKg;
   const maxWeightDisplay = unit === 'lb' ? 1100 : 500;
   const hasExplicitWeight = activeSet !== null && activeSet.weightKg !== null && activeSet.weightKg > 0;
-  const displayWeight = hasExplicitWeight
+  const storeDisplayWeight = hasExplicitWeight
     ? unit === 'lb'
       ? Math.round(kgToUnit(activeSet.weightKg!, 'lb') * 2) / 2
       : Math.round(activeSet.weightKg! * 4) / 4
     : 0;
-  const repsValue = Math.max(1, Math.min(200, activeSet?.reps || 8));
+  const displayWeight =
+    optimisticWeightDisplay !== null ? optimisticWeightDisplay : storeDisplayWeight;
+  const repsValue =
+    optimisticReps !== null ? optimisticReps : Math.max(1, Math.min(200, activeSet?.reps || 8));
 
   // Detect live PR pace strictly on working sets
   const currentSetE1rmKg =
@@ -811,38 +886,83 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       currentSetE1rmKg > ghostModel.priorBestE1rmKg
   );
 
+  const smartFirstWeightDisplay = useMemo(() => {
+    if (isBodyweight || !activeExercise) return null;
+    const cls = classifyExerciseRig(
+      exerciseDef ?? {
+        id: activeExercise.exerciseId,
+        name: activeExercise.name,
+        equipment: activeExercise.equipment,
+      }
+    );
+    if (cls.rigType === 'barbell') {
+      if (cls.barVariant === 'ez_bar' || cls.barVariant === 'smith') {
+        return unit === 'lb' ? 25 : 10;
+      }
+      if (cls.barVariant === 'trap_bar') {
+        return unit === 'lb' ? 55 : 25;
+      }
+      return unit === 'lb' ? 45 : 20;
+    }
+    if (cls.rigType === 'plate_sled') {
+      return unit === 'lb' ? 90 : 40;
+    }
+    return null;
+  }, [activeExercise, exerciseDef, isBodyweight, unit]);
+
   // Refs for worklet-safe weight stepping
   const displayWeightRef = useRef(displayWeight);
   displayWeightRef.current = displayWeight;
+  const smartFirstWeightRef = useRef<number | null>(smartFirstWeightDisplay);
+  smartFirstWeightRef.current = smartFirstWeightDisplay;
   const safeExIdxRef = useRef(safeExIdx);
   safeExIdxRef.current = safeExIdx;
   const safeSetIdxRef = useRef(safeSetIdx);
   safeSetIdxRef.current = safeSetIdx;
+  const restExpiredRef = useRef(rest.isExpired);
+  restExpiredRef.current = rest.isExpired;
+  const dismissRestRef = useRef(rest.dismissRest);
+  dismissRestRef.current = rest.dismissRest;
 
   const applyWeightDisplay = useCallback(
     (nextDisplay: number, fireCue = true) => {
       const clamped = Math.max(0, Math.min(maxWeightDisplay, nextDisplay));
-      const snapped =
-        Math.round(clamped / weightStep) * weightStep;
+      const snapped = Math.round(clamped / weightStep) * weightStep;
       const clean = Number(snapped.toFixed(2));
       const prev = displayWeightRef.current;
       const nextKg = clean > 0 ? Math.round(unitToKg(clean, unit) * 100) / 100 : 0;
       displayWeightRef.current = clean;
+      setOptimisticWeightDisplay(clean);
+      if (restExpiredRef.current) {
+        dismissRestRef.current();
+      }
       if (fireCue && clean !== prev) {
-        tactile.scrubDetent(computeMassFactor(nextKg), clean > prev ? 1 : -1);
+        const now = Date.now();
+        const isRapidBurst = now - lastNudgeAudioMsRef.current < 110;
+        if (!isRapidBurst) {
+          lastNudgeAudioMsRef.current = now;
+        }
+        tactile.scrubDetent(computeMassFactor(nextKg), clean > prev ? 1 : -1, {
+          silentAudio: isRapidBurst,
+        });
       }
       setZeroLoadHint(null);
-      void updateSetValues(safeExIdxRef.current, safeSetIdxRef.current, {
+      scheduleSetWrite(safeExIdxRef.current, safeSetIdxRef.current, {
         weightKg: clean > 0 ? nextKg : null,
       });
     },
-    [maxWeightDisplay, unit, updateSetValues, weightStep]
+    [maxWeightDisplay, scheduleSetWrite, unit, weightStep]
   );
 
   const stepWeightByDetents = useCallback(
     (detents: number) => {
       if (detents === 0) return;
-      applyWeightDisplay(displayWeightRef.current + detents * weightStep, true);
+      const current = displayWeightRef.current;
+      if (current <= 0 && detents > 0 && smartFirstWeightRef.current !== null) {
+        applyWeightDisplay(smartFirstWeightRef.current + (detents - 1) * weightStep, true);
+        return;
+      }
+      applyWeightDisplay(current + detents * weightStep, true);
     },
     [applyWeightDisplay, weightStep]
   );
@@ -854,8 +974,8 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       holdTimeoutRef.current = setTimeout(() => {
         holdIntervalRef.current = setInterval(() => {
           stepWeightByDetents(dir);
-        }, MOTION_DURATIONS.holdRepeatIntervalMs);
-      }, MOTION_DURATIONS.holdRepeatInitialMs);
+        }, 75);
+      }, 320);
     },
     [stepWeightByDetents, stopHoldRepeat]
   );
@@ -870,6 +990,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     const cleaned = weightDraft.replace(',', '.').trim();
     if (cleaned.length === 0) {
       applyWeightDisplay(0, false);
+      flushPendingSetWrite();
     } else {
       const parsed = Number(cleaned);
       if (Number.isFinite(parsed) && parsed >= 0) {
@@ -877,19 +998,25 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         const nextKg = clamped > 0 ? Math.round(unitToKg(clamped, unit) * 100) / 100 : 0;
         tactile.magneticSnap();
         setZeroLoadHint(null);
+        setOptimisticWeightDisplay(clamped);
+        if (pendingWriteTimerRef.current !== null) {
+          clearTimeout(pendingWriteTimerRef.current);
+          pendingWriteTimerRef.current = null;
+        }
+        pendingSetWriteRef.current = null;
         void updateSetValues(safeExIdxRef.current, safeSetIdxRef.current, {
           weightKg: clamped > 0 ? nextKg : null,
         });
       }
     }
     setEditingWeight(false);
-  }, [applyWeightDisplay, maxWeightDisplay, unit, updateSetValues, weightDraft]);
+  }, [applyWeightDisplay, flushPendingSetWrite, maxWeightDisplay, unit, updateSetValues, weightDraft]);
 
   const weightScrubGesture = useMemo(() => {
-    return Gesture.Pan()
+    const pan = Gesture.Pan()
       .enabled(!editingWeight)
-      .minDistance(0)
-      .failOffsetY([-18, 18])
+      .activeOffsetX([-6, 6])
+      .failOffsetY([-14, 14])
       .onBegin(() => {
         'worklet';
         scrubStartMsSV.value = Date.now();
@@ -904,24 +1031,26 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         scrubLastXSV.value = e.translationX;
         scrubTravelSV.value = scrubTravelSV.value + Math.abs(dx);
         scrubAccumPxSV.value = scrubAccumPxSV.value + dx;
-        const detents = Math.trunc(scrubAccumPxSV.value / 16);
+        const detents = Math.trunc(scrubAccumPxSV.value / 14);
         if (detents !== 0) {
-          scrubAccumPxSV.value = scrubAccumPxSV.value - detents * 16;
+          scrubAccumPxSV.value = scrubAccumPxSV.value - detents * 14;
           scrubDetentsSV.value = scrubDetentsSV.value + Math.abs(detents);
           scheduleOnRN(stepWeightByDetents, detents);
         }
-      })
-      .onEnd(() => {
+      });
+
+    const tap = Gesture.Tap()
+      .enabled(!editingWeight)
+      .maxDuration(260)
+      .maxDistance(10)
+      .onEnd((_e, success) => {
         'worklet';
-        const duration = Date.now() - scrubStartMsSV.value;
-        if (
-          scrubTravelSV.value < MOTION_THRESHOLDS.flywheelTapMaxDp &&
-          duration < MOTION_DURATIONS.flywheelTapMaxMs &&
-          scrubDetentsSV.value === 0
-        ) {
+        if (success) {
           scheduleOnRN(openDirectWeightEdit);
         }
       });
+
+    return Gesture.Exclusive(pan, tap);
   }, [
     editingWeight,
     openDirectWeightEdit,
@@ -1064,12 +1193,22 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   const allSetsDoneInWorkout = activeSession.exercises.every((ex) =>
     ex.sets.every((s) => s.isCompleted)
   );
+  const hasLoggedAnySetInSession = activeSession.exercises.some((ex) =>
+    ex.sets.some((s) => s.isCompleted)
+  );
 
   const handleRepsStep = (delta: number) => {
     const next = Math.max(1, Math.min(200, repsValue + delta));
     if (next === repsValue) return;
-    tactile.scrubDetent(0.4, delta >= 0 ? 1 : -1);
-    void updateSetValues(safeExIdx, safeSetIdx, { reps: next });
+    if (rest.isExpired) rest.dismissRest();
+    setOptimisticReps(next);
+    const now = Date.now();
+    const isRapidBurst = now - lastNudgeAudioMsRef.current < 110;
+    if (!isRapidBurst) {
+      lastNudgeAudioMsRef.current = now;
+    }
+    tactile.scrubDetent(0.4, delta >= 0 ? 1 : -1, { silentAudio: isRapidBurst });
+    scheduleSetWrite(safeExIdx, safeSetIdx, { reps: next });
   };
 
   const handleCommitRepsEdit = () => {
@@ -1077,6 +1216,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     if (Number.isFinite(parsed) && parsed >= 1) {
       const clamped = Math.max(1, Math.min(200, parsed));
       tactile.magneticSnap();
+      setOptimisticReps(clamped);
       void updateSetValues(safeExIdx, safeSetIdx, { reps: clamped });
     }
     setEditingReps(false);
@@ -1107,10 +1247,16 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     if (loggingRef.current) return;
 
     // Reject empty 0 load on weighted exercises with ±5dp shake + inline hint + a11y announce
-    if (!isBodyweight && (activeSet.weightKg === null || activeSet.weightKg <= 0)) {
+    if (!isBodyweight && (effectiveWeightKg === null || effectiveWeightKg <= 0)) {
       triggerZeroLoadRejection();
       return;
     }
+
+    if (pendingWriteTimerRef.current !== null) {
+      clearTimeout(pendingWriteTimerRef.current);
+      pendingWriteTimerRef.current = null;
+    }
+    pendingSetWriteRef.current = null;
 
     loggingRef.current = true;
     Keyboard.dismiss();
@@ -1123,13 +1269,15 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       await logSet({
         exerciseIndex: safeExIdx,
         setIndex: safeSetIdx,
-        weightKg: isBodyweight ? (activeSet.weightKg ?? 0) : activeSet.weightKg,
+        weightKg: isBodyweight ? (effectiveWeightKg ?? 0) : effectiveWeightKg,
         reps: repsValue,
         rir: currentRir,
         setType: activeSet.setType,
         nowMs: Date.now(),
         autoStartRest: !wasCompleted,
       });
+      setOptimisticWeightDisplay(null);
+      setOptimisticReps(null);
 
       // Synchronized sensory peak: DepthCard compression + VolumetricDepth bloom + Tactile latch
       cardPress.value = withSequence(
@@ -1140,24 +1288,12 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       tactile.setLatch(massFactor, isPRPace);
       setLogPulseKey((k) => k + 1);
 
-      // 6-second calm Undo whisper pill
+      // 6-second calm Undo whisper pill (floating above pinned Queue dock — zero card jump)
       if (undoTimeoutRef.current !== null) clearTimeout(undoTimeoutRef.current);
       setUndoVisible(true);
       undoTimeoutRef.current = setTimeout(() => {
         setUndoVisible(false);
       }, 6000);
-
-      // Advance focus ONLY to next unlogged set within THIS exercise (ZERO 3.2s auto-next yank!)
-      const latestSession = useActiveSessionStore.getState().activeSession;
-      const latestEx = latestSession?.exercises[safeExIdx];
-      if (latestSession && latestEx) {
-        const nextSetInEx = latestEx.sets.findIndex(
-          (s, idx) => idx > safeSetIdx && !s.isCompleted
-        );
-        if (nextSetInEx >= 0) {
-          setActiveFocusCursor(safeExIdx, nextSetInEx);
-        }
-      }
     } finally {
       loggingRef.current = false;
     }
@@ -1188,20 +1324,20 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       <WorkoutWakeLock />
 
       {/* ═══════════════════════════════════════════════════════════════════
-          ZONE 1 — WHISPER HEADER (~12% viewport, strict 320dp protection)
+          ZONE 1 — WHISPER HEADER (~40dp compact chrome + full-width exercise title)
          ═══════════════════════════════════════════════════════════════════ */}
       <View
         style={[
           styles.whisperHeader,
           {
-            paddingTop: Math.max(insets.top, 12) + 4,
+            paddingTop: Math.max(insets.top, 10) + 4,
             borderBottomColor: palette.hairline,
           },
         ]}
       >
         <Pressable
           onPress={() => {
-            tactile.glide(false);
+            tactile.navTap();
             minimizeWorkout();
           }}
           hitSlop={10}
@@ -1212,34 +1348,20 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           <ChevronDown size={20} strokeWidth={2.2} color={palette.textPrimary} />
         </Pressable>
 
-        {/* flex: 1, minWidth: 0 so title shrinks gracefully on 320dp phones */}
-        <Pressable
-          onPress={() => {
-            tactile.scrubDetent(0.45, 1);
-            openPhase5Sheet({ id: 'workout_swap', exerciseIndex: safeExIdx });
-          }}
-          accessibilityRole="button"
-          accessibilityLabel={`${activeExercise.name}, exercise ${safeExIdx + 1} of ${activeSession.exercises.length}. Tap to swap exercise`}
-          style={styles.headerCenter}
-        >
-          <Text
-            numberOfLines={1}
-            style={[styles.headerExerciseTitle, { color: palette.textPrimary }]}
-          >
-            {activeExercise.name}
-          </Text>
+        {/* Compact center session index & live 1 Hz clock */}
+        <View style={styles.headerMetaCenter}>
           <Text
             numberOfLines={1}
             style={[styles.headerExerciseSub, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}
           >
-            EX {safeExIdx + 1}/{activeSession.exercises.length} · SWAP ▾
+            EX {safeExIdx + 1}/{activeSession.exercises.length}
           </Text>
-        </Pressable>
+          <View style={[styles.headerMetaDot, { backgroundColor: palette.borderStrong }]} />
+          <ActiveElapsedClock />
+        </View>
 
         {/* flexShrink: 0 so Lock and Finish NEVER clip on 320dp screens */}
         <View style={styles.headerRightCluster}>
-          <ActiveElapsedClock />
-
           <Pressable
             onPress={openPocketGuard}
             hitSlop={8}
@@ -1255,7 +1377,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
 
           <Pressable
             onPress={() => {
-              tactile.scrubDetent(0.5, 1);
+              tactile.navTap();
               openPhase5Sheet({ id: 'finish_workout' });
             }}
             hitSlop={8}
@@ -1273,7 +1395,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         </View>
       </View>
 
-      {/* Main Scrollable Canvas: Zone 2 (Frameless Rig) + Zone 3 (DepthCard Cockpit) */}
+      {/* Main Scrollable Canvas: Full-Width Exercise Title + Frameless Rig + DepthCard Cockpit */}
       <ScrollView
         style={styles.flexOne}
         keyboardShouldPersistTaps="handled"
@@ -1281,9 +1403,29 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.bodyScrollContent,
-          { paddingBottom: Math.max(insets.bottom, 14) + 18 },
+          { paddingBottom: 62 },
         ]}
       >
+        {/* Full-Width Untruncated Exercise Title Row (Tap to Swap) */}
+        <Pressable
+          onPress={() => {
+            tactile.navTap();
+            openPhase5Sheet({ id: 'workout_swap', exerciseIndex: safeExIdx });
+          }}
+          hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={`${activeExercise.name}. Tap to swap exercise`}
+          style={styles.exerciseTitleRow}
+        >
+          <Text
+            numberOfLines={2}
+            style={[styles.exerciseHeroTitle, { color: palette.textPrimary }]}
+          >
+            {activeExercise.name}
+          </Text>
+          <ChevronDown size={16} strokeWidth={2.2} color={palette.textMuted} />
+        </Pressable>
+
         {/* ═══════════════════════════════════════════════════════════════════
             ZONE 2 — FRAMELESS 2.5D COUPLED-PHYSICS EQUIPMENT RIG (~28%)
            ═══════════════════════════════════════════════════════════════════ */}
@@ -1291,6 +1433,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           <WidgetErrorBoundary title="Equipment Rig Paused">
             <KineticEquipmentRig
               frameless
+              muteSensory
               exercise={exerciseDef ?? undefined}
               weightDisplay={displayWeight}
               unit={unit}
@@ -1530,7 +1673,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               </View>
             </View>
 
-            {/* Ghost Target & PR Pace Line + 1-Line Persisted Setup Pin */}
+            {/* Ghost Target & PR Pace Line (+ Saved Setup Pin if populated) */}
             <View style={styles.contextStrip}>
               <View style={styles.ghostRow}>
                 {isPRPace ? (
@@ -1580,33 +1723,26 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                     ]}
                   />
                 </View>
-              ) : (
+              ) : savedPin ? (
                 <Pressable
                   onPress={() => {
-                    tactile.scrubDetent(0.4, 1);
+                    tactile.navTap();
                     setEditingPin(true);
                   }}
                   hitSlop={6}
                   accessibilityRole="button"
-                  accessibilityLabel={savedPin ? `Setup pin: ${savedPin}` : 'Add setup pin'}
+                  accessibilityLabel={`Setup pin: ${savedPin}`}
                   style={styles.pinDisplayRow}
                 >
-                  <Pin
-                    size={12}
-                    strokeWidth={2}
-                    color={savedPin ? palette.accentBright : palette.textMuted}
-                  />
+                  <Pin size={12} strokeWidth={2} color={palette.accentBright} />
                   <Text
                     numberOfLines={1}
-                    style={[
-                      styles.pinDisplayText,
-                      { color: savedPin ? palette.textSecondary : palette.textMuted },
-                    ]}
+                    style={[styles.pinDisplayText, { color: palette.textSecondary }]}
                   >
-                    {savedPin || 'Add setup pin (seat, grip, notch)…'}
+                    {savedPin}
                   </Text>
                 </Pressable>
-              )}
+              ) : null}
             </View>
 
             {/* 3-Way Hero Weight Input (`48×48` ± buttons, horizontal drag-scrub, tap-to-type decimal pad) */}
@@ -1704,9 +1840,16 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                           </Text>
                         ) : null}
                       </View>
-                      <Text style={[styles.heroWeightSub, { color: palette.textMuted }]}>
-                        {isBodyweight ? 'DRAG OR TAP TO ADD LOAD' : 'DRAG TO SCRUB · TAP TO TYPE'}
-                      </Text>
+                      {!hasLoggedAnySetInSession ? (
+                        <Text
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.82}
+                          style={[styles.heroWeightSub, { color: palette.textMuted }]}
+                        >
+                          {isBodyweight ? 'DRAG OR TAP TO ADD LOAD' : 'DRAG TO SCRUB · TAP TO TYPE'}
+                        </Text>
+                      ) : null}
                     </>
                   )}
                 </View>
@@ -1841,32 +1984,92 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               </View>
             </View>
 
-            {/* Expandable Persisted `· Add set note` */}
+            {/* Quiet Combined `Pin setup · Add note` Row (expands cleanly when populated or active) */}
             <View style={styles.noteRowWrap}>
-              <Pressable
-                onPress={() => {
-                  tactile.scrubDetent(0.4, 1);
-                  setNoteOpen((v) => !v);
-                }}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityLabel={savedNote ? `Exercise note: ${savedNote}` : 'Add exercise note'}
-                style={styles.noteToggleBtn}
-              >
-                <StickyNote size={12} strokeWidth={2} color={savedNote ? palette.accentBright : palette.textMuted} />
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.noteToggleText,
-                    { color: savedNote ? palette.textSecondary : palette.textMuted },
-                  ]}
-                >
-                  {savedNote ? savedNote : '· Add set note'}
-                </Text>
-              </Pressable>
+              {!savedPin && !savedNote && !editingPin && !noteOpen ? (
+                <View style={styles.combinedQuietLinksRow}>
+                  <Pressable
+                    onPress={() => {
+                      tactile.navTap();
+                      setEditingPin(true);
+                    }}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Pin setup"
+                    style={styles.quietLinkItem}
+                  >
+                    <Pin size={11.5} strokeWidth={2} color={palette.textMuted} />
+                    <Text style={[styles.quietLinkText, { color: palette.textMuted }]}>
+                      Pin setup
+                    </Text>
+                  </Pressable>
+                  <Text style={[styles.quietLinkDot, { color: palette.textMuted }]}>·</Text>
+                  <Pressable
+                    onPress={() => {
+                      tactile.navTap();
+                      setNoteOpen(true);
+                    }}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Add set note"
+                    style={styles.quietLinkItem}
+                  >
+                    <StickyNote size={11.5} strokeWidth={2} color={palette.textMuted} />
+                    <Text style={[styles.quietLinkText, { color: palette.textMuted }]}>
+                      Add note
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={styles.populatedLinksRow}>
+                  {!savedPin && !editingPin ? (
+                    <Pressable
+                      onPress={() => {
+                        tactile.navTap();
+                        setEditingPin(true);
+                      }}
+                      hitSlop={6}
+                      accessibilityRole="button"
+                      accessibilityLabel="Pin setup"
+                      style={styles.quietLinkItem}
+                    >
+                      <Pin size={11.5} strokeWidth={2} color={palette.textMuted} />
+                      <Text style={[styles.quietLinkText, { color: palette.textMuted }]}>
+                        Pin setup
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    onPress={() => {
+                      tactile.navTap();
+                      setNoteOpen((v) => !v);
+                    }}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel={savedNote ? `Exercise note: ${savedNote}` : 'Add exercise note'}
+                    style={styles.noteToggleBtn}
+                  >
+                    <StickyNote
+                      size={12}
+                      strokeWidth={2}
+                      color={savedNote ? palette.accentBright : palette.textMuted}
+                    />
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.noteToggleText,
+                        { color: savedNote ? palette.textSecondary : palette.textMuted },
+                      ]}
+                    >
+                      {savedNote ? savedNote : 'Add note'}
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
 
               {noteOpen ? (
                 <TextInput
+                  autoFocus
                   value={noteDraft}
                   onChangeText={setNoteDraft}
                   onBlur={handleCommitNote}
@@ -1907,7 +2110,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                       ? `Log PR Set ${safeSetIdx + 1}`
                       : `Log Set ${safeSetIdx + 1}`
                 }
-                sublabel="TAP OR SLIDE RIGHT"
+                sublabel={activeSet.isCompleted ? 'TAP TO SAVE CHANGES' : 'TAP OR SLIDE RIGHT'}
                 isPR={isPRPace}
                 isCompleted={activeSet.isCompleted}
                 onCommit={() => void handleLogCurrentSet()}
@@ -1916,42 +2119,14 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           </View>
         </DepthCard>
 
-        {/* 6-Second Calm Undo Whisper Pill */}
-        {undoVisible && lastLoggedSetCursor ? (
-          <View
-            style={[
-              styles.whisperBanner,
-              { backgroundColor: palette.elevated, borderColor: palette.accentBorder },
-            ]}
-          >
-            <Text style={[styles.whisperText, { color: palette.textPrimary }]} numberOfLines={1}>
-              Set {lastLoggedSetCursor.setIndex + 1} logged
-            </Text>
-            <Pressable
-              onPress={() => {
-                tactile.hydraulicRelease();
-                setUndoVisible(false);
-                clearUndoBanner();
-                void unlogLastCompletedSet();
-              }}
-              hitSlop={10}
-              accessibilityRole="button"
-              accessibilityLabel="Undo last logged set"
-              style={styles.whisperUndoBtn}
-            >
-              <RotateCcw size={13} strokeWidth={2.2} color={palette.accentBright} />
-              <Text style={[styles.whisperUndoText, { color: palette.accentBright }]}>
-                Undo
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
-
         {/* Stationary Next-Exercise Bar (Zero 3.2s Auto-Next Yank — UX-016) */}
         {allSetsDoneInCurrentExercise && nextIncompleteExercise ? (
           <Pressable
             onPress={() => {
               tactile.magneticSnap();
+              setUndoVisible(false);
+              clearUndoBanner();
+              if (rest.isExpired) rest.dismissRest();
               const firstUnlogged = nextIncompleteExercise.sets.findIndex((s) => !s.isCompleted);
               setActiveFocusCursor(
                 nextIncompleteExerciseIdx,
@@ -2017,12 +2192,67 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
             <Check size={18} strokeWidth={2.5} color={palette.accentBright} />
           </Pressable>
         ) : null}
+      </ScrollView>
 
-        {/* Quiet Bottom Queue Strip (`≡ X/Y` + Horizontal Exercise Switcher) */}
+      {/* Floating 6-Second Calm Undo Whisper Pill (anchored above pinned Queue — ZERO vertical jump!) */}
+      {undoVisible &&
+      lastLoggedSetCursor &&
+      lastLoggedSetCursor.exerciseIndex === safeExIdx ? (
+        <View
+          pointerEvents="box-none"
+          style={[
+            styles.floatingUndoWrap,
+            { bottom: Math.max(insets.bottom, 10) + 60 },
+          ]}
+        >
+          <View
+            style={[
+              styles.floatingUndoPill,
+              {
+                backgroundColor: palette.elevated,
+                borderColor: palette.borderStrong,
+              },
+            ]}
+          >
+            <Text style={[styles.whisperText, { color: palette.textPrimary }]} numberOfLines={1}>
+              Set {lastLoggedSetCursor.setIndex + 1} logged
+            </Text>
+            <Pressable
+              onPress={() => {
+                tactile.hydraulicRelease();
+                setUndoVisible(false);
+                clearUndoBanner();
+                void unlogLastCompletedSet();
+              }}
+              hitSlop={10}
+              accessibilityRole="button"
+              accessibilityLabel="Undo last logged set"
+              style={styles.whisperUndoBtn}
+            >
+              <RotateCcw size={13} strokeWidth={2.2} color={palette.copperText} />
+              <Text style={[styles.whisperUndoText, { color: palette.copperText }]}>
+                Undo
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Pinned Bottom Quick-Lift Queue Dock (`flexShrink: 0` — NEVER pushed off-screen!) */}
+      <View
+        style={[
+          styles.pinnedQueueDock,
+          {
+            backgroundColor: palette.bg,
+            borderTopColor: palette.hairline,
+            paddingBottom: Math.max(insets.bottom, 10) + 2,
+          },
+        ]}
+      >
         <View style={styles.queueDockRow}>
           <Pressable
             onPress={() => {
-              tactile.scrubDetent(0.45, 1);
+              tactile.navTap();
               openPhase5Sheet({ id: 'workout_queue' });
             }}
             hitSlop={6}
@@ -2051,7 +2281,12 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                 <Pressable
                   key={ex.id}
                   onPress={() => {
-                    tactile.scrubDetent(0.4, 1);
+                    tactile.navTap();
+                    if (idx !== safeExIdx) {
+                      setUndoVisible(false);
+                      clearUndoBanner();
+                      if (rest.isExpired) rest.dismissRest();
+                    }
                     const firstOpen = ex.sets.findIndex((s) => !s.isCompleted);
                     setActiveFocusCursor(idx, firstOpen >= 0 ? firstOpen : 0);
                   }}
@@ -2061,17 +2296,21 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                   style={[
                     styles.queueExPill,
                     {
-                      backgroundColor: isCur ? palette.elevated : palette.surface,
+                      backgroundColor: isCur ? palette.textPrimary : palette.surface,
                       borderColor: isCur
-                        ? palette.accentBorder
+                        ? palette.textPrimary
                         : isDone
-                          ? palette.accent
+                          ? palette.accentBorder
                           : palette.border,
                     },
                   ]}
                 >
                   {isDone ? (
-                    <Check size={11} strokeWidth={2.5} color={palette.accentBright} />
+                    <Check
+                      size={11}
+                      strokeWidth={2.5}
+                      color={isCur ? palette.bg : palette.accentBright}
+                    />
                   ) : null}
                   <Text
                     numberOfLines={1}
@@ -2079,9 +2318,9 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                       styles.queueExPillText,
                       {
                         color: isCur
-                          ? palette.textPrimary
+                          ? palette.bg
                           : isDone
-                            ? palette.accentBright
+                            ? palette.textPrimary
                             : palette.textSecondary,
                       },
                     ]}
@@ -2093,7 +2332,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
             })}
           </ScrollView>
         </View>
-      </ScrollView>
+      </View>
 
       {/* True-Black OLED Pocket Guard Overlay */}
       {pocketGuardOpen ? (
@@ -2140,6 +2379,18 @@ const styles = StyleSheet.create({
     minWidth: 0,
     gap: 1,
   },
+  headerMetaCenter: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  headerMetaDot: {
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+  },
   headerExerciseTitle: {
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
     fontSize: 16.5,
@@ -2148,8 +2399,25 @@ const styles = StyleSheet.create({
   },
   headerExerciseSub: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
-    fontSize: 10.5,
+    fontSize: 11,
     letterSpacing: 0.4,
+  },
+  exerciseTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingTop: 4,
+    paddingBottom: 0,
+  },
+  exerciseHeroTitle: {
+    fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
+    fontSize: 20,
+    lineHeight: 24,
+    letterSpacing: -0.35,
+    textAlign: 'center',
+    flexShrink: 1,
   },
   headerRightCluster: {
     flexDirection: 'row',
@@ -2161,8 +2429,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 6,
+    paddingHorizontal: 4,
+    paddingVertical: 4,
   },
   clockText: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
@@ -2190,8 +2458,8 @@ const styles = StyleSheet.create({
   },
   bodyScrollContent: {
     paddingHorizontal: 16,
-    paddingTop: 6,
-    gap: 12,
+    paddingTop: 4,
+    gap: 10,
   },
   rigZone: {
     width: '100%',
@@ -2205,42 +2473,42 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   cockpitInner: {
-    padding: 15,
-    gap: 12,
+    padding: 14,
+    gap: 11,
   },
   inlineRestBar: {
+    height: 32,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 11,
+    paddingHorizontal: 10,
+    borderRadius: 10,
     borderWidth: 1,
   },
   inlineRestText: {
     fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
-    fontSize: 12.5,
+    fontSize: 12,
     flexShrink: 1,
   },
   inlineRestBtns: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     flexShrink: 0,
   },
   restStepBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 7,
+    paddingHorizontal: 7,
+    paddingVertical: 2.5,
+    borderRadius: 6,
     borderWidth: 1,
   },
   restStepText: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
-    fontSize: 11,
+    fontSize: 10.5,
   },
   restDismissBtn: {
-    padding: 4,
+    padding: 3,
   },
   setHeaderRow: {
     flexDirection: 'row',
@@ -2366,10 +2634,11 @@ const styles = StyleSheet.create({
   },
   heroWeightCenter: {
     flex: 1,
-    minHeight: 58,
+    minHeight: 72,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
+    paddingVertical: 12,
   },
   heroValueRow: {
     flexDirection: 'row',
@@ -2388,9 +2657,10 @@ const styles = StyleSheet.create({
   },
   heroWeightSub: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
-    fontSize: 9.5,
-    letterSpacing: 0.6,
-    marginTop: 2,
+    fontSize: 10,
+    letterSpacing: 0.45,
+    marginTop: 4,
+    opacity: 0.45,
   },
   heroWeightInput: {
     fontFamily: NATIVE_FONT_FAMILY.monoBold,
@@ -2476,7 +2746,35 @@ const styles = StyleSheet.create({
   noteRowWrap: {
     gap: 8,
   },
+  combinedQuietLinksRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingVertical: 2,
+  },
+  populatedLinksRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  quietLinkItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 2,
+  },
+  quietLinkText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 12,
+  },
+  quietLinkDot: {
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 12,
+    opacity: 0.55,
+  },
   noteToggleBtn: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -2499,20 +2797,25 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     textAlign: 'center',
   },
-  whisperBanner: {
-    borderRadius: 13,
+  floatingUndoWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+    zIndex: 25,
+  },
+  floatingUndoPill: {
+    borderRadius: 12,
     borderWidth: 1,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
+    gap: 14,
   },
   whisperText: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
-    fontSize: 13,
-    flex: 1,
+    fontSize: 12.5,
   },
   whisperUndoBtn: {
     flexDirection: 'row',
@@ -2527,7 +2830,7 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     borderWidth: 1,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 11,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -2543,11 +2846,16 @@ const styles = StyleSheet.create({
     fontSize: 15,
     marginTop: 2,
   },
+  pinnedQueueDock: {
+    flexShrink: 0,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+  },
   queueDockRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 2,
   },
   queueBadgeBtn: {
     height: 36,
@@ -2675,14 +2983,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pocketFallbackBtn: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-  },
-  pocketFallbackText: {
-    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
-    fontSize: 13,
-    color: '#8E94A3',
+  pocketQuietCaption: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12,
+    color: '#6B7280',
+    marginTop: 4,
   },
   summaryScreen: {
     flex: 1,

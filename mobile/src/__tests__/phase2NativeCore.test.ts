@@ -531,8 +531,8 @@ test('audio: non-interrupting audio mode, preload guard, 0.0 / 0.62 / 1.0 gain s
 
   setAudioDriverForTest(mockDriver);
   assert.equal(resolveCueGain('off'), 0.0);
-  assert.equal(resolveCueGain('subtle'), 0.62);
-  assert.equal(resolveCueGain('crisp'), 1.0);
+  assert.equal(resolveCueGain('subtle'), 0.45);
+  assert.equal(resolveCueGain('crisp'), 0.78);
 
   // Guard: calling play before preload finishes does not throw or call play prematurely
   usePreferencesStore.getState().setSoundLevel('subtle');
@@ -548,7 +548,7 @@ test('audio: non-interrupting audio mode, preload guard, 0.0 / 0.62 / 1.0 gain s
   assert.equal(capturedMode!.playsInSilentMode, false);
   assert.equal(createdPlayers.size, MECHANICAL_CUE_KEYS.length);
 
-  // Subtle plays at 0.62 and resets seekTo(0) cleanly across 100 taps
+  // Subtle plays at 0.45 and resets seekTo(0) cleanly across 100 taps
   usePreferencesStore.getState().setSoundLevel('subtle');
   for (let i = 0; i < 100; i++) {
     const ok = await audio.tick();
@@ -558,12 +558,12 @@ test('audio: non-interrupting audio mode, preload guard, 0.0 / 0.62 / 1.0 gain s
   assert.equal(tickPlayer.playCalls, 100);
   assert.equal(tickPlayer.seekCalls.length, 100);
   assert.ok(tickPlayer.seekCalls.every((s) => s === 0));
-  assert.ok(tickPlayer.volumesAtPlay.every((v) => v === 0.62));
+  assert.ok(tickPlayer.volumesAtPlay.every((v) => v === 0.45));
 
-  // Crisp plays at 1.0
+  // Crisp plays at 0.78
   usePreferencesStore.getState().setSoundLevel('crisp');
   assert.equal(await audio.heavy(), true);
-  assert.deepEqual(createdPlayers.get('heavy')!.volumesAtPlay, [1.0]);
+  assert.deepEqual(createdPlayers.get('heavy')!.volumesAtPlay, [0.78]);
 
   // Off suppresses playback completely
   usePreferencesStore.getState().setSoundLevel('off');
@@ -574,7 +574,7 @@ test('audio: non-interrupting audio mode, preload guard, 0.0 / 0.62 / 1.0 gain s
   assert.equal(await playSoundPreview('off'), false);
   assert.equal(await playSoundPreview('subtle'), true);
   assert.equal(await playSoundPreview('crisp'), true);
-  assert.deepEqual(createdPlayers.get('medium')!.volumesAtPlay, [0.62, 1.0]);
+  assert.deepEqual(createdPlayers.get('medium')!.volumesAtPlay, [0.45, 0.78]);
 
   // Clean unload frees all 5 native players
   unloadAudioCues();

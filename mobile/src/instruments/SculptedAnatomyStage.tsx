@@ -29,6 +29,7 @@ import {
 import {
   BlurMask,
   Canvas,
+  ColorMatrix,
   Group,
   Image as SkiaImage,
   Mask,
@@ -86,6 +87,18 @@ const FLIP_SPRING: WithSpringConfig = {
   mass: 0.9,
   reduceMotion: ReduceMotion.System,
 };
+
+/**
+ * Pure Rec.601 luminance desaturation matrix applied strictly to the base studio
+ * `<SkiaImage>` so baked-in PNG red/green casts are stripped before live fatigue
+ * `<Group layer={<Paint blendMode="color" />}>` composites over it.
+ */
+const MONOCHROME_SCULPTURE_MATRIX: number[] = [
+  0.299, 0.587, 0.114, 0, 0,
+  0.299, 0.587, 0.114, 0, 0,
+  0.299, 0.587, 0.114, 0, 0,
+  0, 0, 0, 1, 0,
+];
 
 /* ───────────────────────────────────────────────────────────────────────────
  * Memoized Compiled SkPath Atlas (Zero Per-Frame SVG String Parsing)
@@ -329,13 +342,14 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
     return Gesture.Exclusive(pan, tap);
   }, [dragStartDeg, flipDeg, handleCanvasTap, notifyFlipHaptic]);
 
-  // Split-Node safe: transform-only animated wrapper around Skia <Canvas>
+  // Split-Node safe: rock-solid horizontal scaleX (1 -> 0.04 -> 1) midpoint swap
+  // avoids Android Fabric + Skia 3D rotateY surface clipping into a black void.
   const flipAnimatedStyle = useAnimatedStyle(() => {
     const raw = flipDeg.value;
-    // Keep Back face un-mirrored once crossed past 90°
-    const visualDeg = raw >= 90 ? raw - 180 : raw;
+    const rad = (raw * Math.PI) / 180;
+    const sx = Math.max(0.04, Math.abs(Math.cos(rad)));
     return {
-      transform: [{ perspective: 950 }, { rotateY: `${visualDeg}deg` }],
+      transform: [{ scaleX: sx }],
     };
   });
 
@@ -437,7 +451,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
             <Canvas style={{ width: stageWidth, height: stageHeight }}>
               {activeImage ? (
                 <Group>
-                  {/* 1. Base Studio Sculpture PNG (untouched neutral sculpture on Fresh muscles) */}
+                  {/* 1. Base Studio Sculpture PNG desaturated strictly to neutral monochrome before live fatigue passes */}
                   <SkiaImage
                     image={activeImage}
                     x={imageRect.x}
@@ -445,7 +459,9 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
                     width={imageRect.width}
                     height={imageRect.height}
                     fit="contain"
-                  />
+                  >
+                    <ColorMatrix matrix={MONOCHROME_SCULPTURE_MATRIX} />
+                  </SkiaImage>
 
                   {/* 2. Masked Luminance-Preserving Color Passes (ONLY Recovering 50–84% & Fatigued < 50%) */}
                   {paintedRegions.length > 0 ? (

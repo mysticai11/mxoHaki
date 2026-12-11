@@ -3,11 +3,11 @@
  *
  * Architectural Guarantees:
  * - Mounted ONCE inside `<ThemeProvider>` (supersedes standalone `MotionFieldProvider`).
- * - ONLY location in the entire app that calls `useAnimatedSensor(SensorType.GRAVITY, { interval: 32 })`.
+ * - ONLY location in the entire app that calls `useAnimatedSensor(SensorType.GRAVITY, { interval: 64 })`.
  * - Stationary bench sleep: inside `useAnimatedReaction`, normalizes gravity -> applies EMA low-pass
- *   (`prev * 0.78 + raw * 0.22`) -> enforces `0.015` deadband against the last spring target ->
+ *   (`prev * 0.78 + raw * 0.22`) -> enforces `0.035` deadband against the last spring target ->
  *   drives `tiltX` / `tiltY` via `withSpring(..., { stiffness: 128, damping: 18, mass: Math.pow(massFactor.value, 0.35) })`.
- * - Pauses cleanly when `AppState !== 'active'` and respects `useReducedMotion()`.
+ * - Pauses cleanly when `AppState !== 'active'`, when `sheetProgress.value > 0.05`, and respects `useReducedMotion()`.
  * - Exposes flat numeric UI-thread `SharedValue<number>` channels for VolumetricDepthCanvas,
  *   DepthCard, AppNavigator, RootTouchObserver, and the Unified 3-Layer Depth Portal.
  */
@@ -86,7 +86,7 @@ export interface MotionDepthProviderProps {
 const GRAVITY_NORM = 9.81;
 const EMA_PREV = 0.78;
 const EMA_RAW = 0.22;
-const TILT_DEADBAND = 0.015;
+const TILT_DEADBAND = 0.035;
 
 export function MotionDepthProvider({
   children,
@@ -122,9 +122,9 @@ export function MotionDepthProvider({
   const wakeToken = useSharedValue(0);
   const scrollImpulse = useSharedValue(0);
 
-  // SINGLE app-wide gravity sensor subscription (32ms ~30Hz sensor -> 120Hz spring)
+  // SINGLE app-wide gravity sensor subscription (64ms ~15Hz sensor -> 120Hz spring)
   const gravitySensor = useAnimatedSensor(SensorType.GRAVITY, {
-    interval: 32,
+    interval: 64,
   });
 
   useEffect(() => {
@@ -160,7 +160,11 @@ export function MotionDepthProvider({
   useAnimatedReaction(
     () => {
       'worklet';
-      if (isAppActiveSV.value === 0 || reducedMotionSV.value === 1) {
+      if (
+        isAppActiveSV.value === 0 ||
+        reducedMotionSV.value === 1 ||
+        sheetProgress.value > 0.05
+      ) {
         return null;
       }
       const sample = gravitySensor.sensor.value;
@@ -177,7 +181,7 @@ export function MotionDepthProvider({
       emaX.value = sx;
       emaY.value = sy;
 
-      // 0.015 stationary deadband prevents bench micro-jitter and keeps CPU/GPU asleep
+      // 0.035 stationary deadband prevents bench/hand tremor micro-jitter and keeps CPU/GPU asleep
       if (
         Math.abs(sx - lastTargetX.value) < TILT_DEADBAND &&
         Math.abs(sy - lastTargetY.value) < TILT_DEADBAND

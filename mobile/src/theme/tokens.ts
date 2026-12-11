@@ -61,6 +61,7 @@ export interface HakiPalette {
 
   /** Structural hairline borders */
   readonly border: string;
+  readonly borderSubtle: string;
   readonly borderStrong: string;
   readonly hairline: string;
 
@@ -133,6 +134,7 @@ export const DARK_CARBON_PALETTE: HakiPalette = {
   pressWash: 'rgba(255,255,255,0.035)',
 
   border: 'rgba(243,241,234,0.085)',
+  borderSubtle: 'rgba(243,241,234,0.055)',
   borderStrong: 'rgba(243,241,234,0.16)',
   hairline: 'rgba(243,241,234,0.065)',
 
@@ -196,9 +198,10 @@ export const DAYLIGHT_PAPER_PALETTE: HakiPalette = {
   topSpecularLip: 'rgba(255,255,255,0.90)',
   pressWash: 'rgba(20,21,24,0.035)',
 
-  border: 'rgba(20,21,24,0.095)',
-  borderStrong: 'rgba(20,21,24,0.18)',
-  hairline: 'rgba(20,21,24,0.075)',
+  border: 'rgba(25,24,22,0.065)',
+  borderSubtle: 'rgba(25,24,22,0.045)',
+  borderStrong: 'rgba(25,24,22,0.14)',
+  hairline: 'rgba(25,24,22,0.055)',
 
   textPrimary: '#141518',
   textSecondary: 'rgba(20,21,24,0.72)',
@@ -277,7 +280,7 @@ export const SPACING = {
   xxl: 24,
   xxxl: 32,
   screenHorizontal: 16,
-  dockHeight: 62,
+  dockHeight: 58,
   miniBarHeight: 54,
 } as const;
 

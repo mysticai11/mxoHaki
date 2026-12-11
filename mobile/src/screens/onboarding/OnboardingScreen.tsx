@@ -219,7 +219,7 @@ export function OnboardingScreen({
   ]);
 
   const handleNext = useCallback(() => {
-    tactile.glide(true);
+    tactile.navTap();
     if (step === 1) setStep(2);
     else if (step === 2) setStep(3);
     else if (step === 3) setStep(4);
@@ -227,7 +227,7 @@ export function OnboardingScreen({
   }, [handleFinishSetup, step]);
 
   const handleBack = useCallback(() => {
-    tactile.glide(false);
+    tactile.navTap();
     if (step === 2) setStep(1);
     else if (step === 3) setStep(2);
     else if (step === 4) setStep(3);
@@ -237,12 +237,12 @@ export function OnboardingScreen({
   useEffect(() => {
     registerOverlayBackHandler(() => {
       if (step > 1) {
-        tactile.glide(false);
+        tactile.navTap();
         setStep((prev) => (prev > 1 ? ((prev - 1) as 1 | 2 | 3 | 4) : 1));
         return true;
       }
       if (allowDismiss && onCancel) {
-        tactile.glide(false);
+        tactile.navTap();
         onCancel();
         return true;
       }
@@ -290,7 +290,7 @@ export function OnboardingScreen({
             {allowDismiss && onCancel ? (
               <Pressable
                 onPress={() => {
-                  tactile.glide(false);
+                  tactile.navTap();
                   onCancel();
                 }}
                 hitSlop={8}
@@ -316,7 +316,7 @@ export function OnboardingScreen({
               style={[
                 styles.progressSeg,
                 {
-                  backgroundColor: idx <= step ? palette.accent : palette.hairline,
+                  backgroundColor: idx <= step ? palette.textPrimary : palette.hairline,
                 },
               ]}
             />
@@ -326,7 +326,7 @@ export function OnboardingScreen({
 
       <KeyboardAvoidingView
         style={styles.scroll}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
           style={styles.scroll}
@@ -402,15 +402,15 @@ export function OnboardingScreen({
                             style={[
                               styles.unitBtn,
                               {
-                                backgroundColor: active ? palette.accent : palette.well,
-                                borderColor: active ? palette.accent : palette.hairline,
+                                backgroundColor: active ? palette.textPrimary : palette.well,
+                                borderColor: active ? palette.textPrimary : palette.hairline,
                               },
                             ]}
                           >
                             <Text
                               style={[
                                 styles.unitBtnText,
-                                { color: active ? palette.accentInk : palette.textPrimary },
+                                { color: active ? palette.bg : palette.textPrimary },
                               ]}
                             >
                               {opt.label}
@@ -450,13 +450,13 @@ export function OnboardingScreen({
                         accessibilityState={{ selected: active, checked: active }}
                         onPress={() => {
                           setGoal(opt.id);
-                          tactile.scrubDetent(1.0, 0);
+                          tactile.navTap();
                         }}
                         style={[
                           styles.optionCard,
                           {
-                            backgroundColor: active ? palette.accentSoft : palette.elevated,
-                            borderColor: active ? palette.accent : palette.hairline,
+                            backgroundColor: active ? palette.copperSoft : palette.elevated,
+                            borderColor: active ? palette.copper : palette.border,
                           },
                         ]}
                       >
@@ -479,16 +479,16 @@ export function OnboardingScreen({
 
               <Pressable
                 onPress={() => {
-                  tactile.glide(true);
+                  tactile.navTap();
                   onOpenSmartImport();
                 }}
                 accessibilityRole="button"
                 style={[
                   styles.importJumpCard,
-                  { backgroundColor: palette.elevated, borderColor: palette.hairline },
+                  { backgroundColor: palette.elevated, borderColor: palette.border },
                 ]}
               >
-                <FileText size={16} color={palette.accentBright} strokeWidth={2} />
+                <FileText size={16} color={palette.copperText} strokeWidth={2} />
                 <Text style={[styles.importJumpText, { color: palette.textPrimary }]}>
                   Already have workout notes or Strong/Hevy CSV? Import now
                 </Text>
@@ -520,13 +520,13 @@ export function OnboardingScreen({
                         accessibilityState={{ selected: active, checked: active }}
                         onPress={() => {
                           setExperience(opt.id);
-                          tactile.scrubDetent(1.0, 0);
+                          tactile.navTap();
                         }}
                         style={[
                           styles.optionCard,
                           {
-                            backgroundColor: active ? palette.accentSoft : palette.elevated,
-                            borderColor: active ? palette.accent : palette.hairline,
+                            backgroundColor: active ? palette.copperSoft : palette.elevated,
+                            borderColor: active ? palette.copper : palette.border,
                           },
                         ]}
                       >
@@ -559,13 +559,13 @@ export function OnboardingScreen({
                         accessibilityState={{ selected: active, checked: active }}
                         onPress={() => {
                           setEquipment(opt.id);
-                          tactile.scrubDetent(1.0, 0);
+                          tactile.navTap();
                         }}
                         style={[
                           styles.optionCard,
                           {
-                            backgroundColor: active ? palette.accentSoft : palette.elevated,
-                            borderColor: active ? palette.accent : palette.hairline,
+                            backgroundColor: active ? palette.copperSoft : palette.elevated,
+                            borderColor: active ? palette.copper : palette.border,
                           },
                         ]}
                       >
@@ -610,13 +610,13 @@ export function OnboardingScreen({
                       accessibilityState={{ selected: active, checked: active }}
                       onPress={() => {
                         setTemplateId(tpl.id);
-                        tactile.scrubDetent(1.0, 0);
+                        tactile.navTap();
                       }}
                       style={[
                         styles.splitCard,
                         {
-                          backgroundColor: active ? palette.accentSoft : palette.elevated,
-                          borderColor: active ? palette.accent : palette.hairline,
+                          backgroundColor: active ? palette.copperSoft : palette.elevated,
+                          borderColor: active ? palette.copper : palette.border,
                         },
                       ]}
                     >

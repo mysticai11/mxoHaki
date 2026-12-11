@@ -28,7 +28,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
-  GripVertical,
   Minus,
   Plus,
   RotateCcw,
@@ -36,13 +35,6 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react-native';
-import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
-import { scheduleOnRN } from 'react-native-worklets';
 import {
   EXERCISE_CATALOG,
   formatLoadWithUnit,
@@ -56,7 +48,6 @@ import {
 import type { SessionDraftLift } from '../../domain/splitBalancer';
 import type { ExerciseDefinition, ProgramDay } from '../../domain/types';
 import { RecessedWell, TactileButton } from '../../kit';
-import { SPRING_PRESETS } from '../../motion/tokens';
 import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -66,8 +57,6 @@ import {
   formatExerciseDurationSummary,
   reorderArray,
 } from './workoutHelpers';
-
-const CARD_SLOT_STEP_DP = 104;
 
 export interface PreWorkoutPreviewSheetProps {
   readonly day: ProgramDay;
@@ -82,13 +71,14 @@ interface RemovedUndoState {
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
- * Reorderable 2-Row Exercise Card (Drag Handle + Quick Up/Down Buttons)
+ * Reorderable 2-Row Exercise Ledger Row (Crisp >=44dp Up/Down Reorder Buttons)
  * ─────────────────────────────────────────────────────────────────────────── */
 
 interface DraftExerciseCardProps {
   readonly lift: SessionDraftLift;
   readonly index: number;
   readonly total: number;
+  readonly isLast: boolean;
   readonly exerciseDef: ExerciseDefinition | null;
   readonly onMove: (fromIdx: number, toIdx: number) => void;
   readonly onStepSets: (index: number, delta: -1 | 1) => void;
@@ -100,6 +90,7 @@ function DraftExerciseCard({
   lift,
   index,
   total,
+  isLast,
   exerciseDef,
   onMove,
   onStepSets,
@@ -107,115 +98,60 @@ function DraftExerciseCard({
   onRemove,
 }: DraftExerciseCardProps): React.ReactElement {
   const { palette } = useTheme();
-  const dragY = useSharedValue(0);
-  const isDragging = useSharedValue(0);
-  const lastStepOffset = useSharedValue(0);
-
-  const triggerDragStartHaptic = useCallback(() => {
-    tactile.scrubDetent(1.0, 0);
-  }, []);
-
-  const triggerSwapStep = useCallback(
-    (delta: number) => {
-      const target = Math.max(0, Math.min(total - 1, index + delta));
-      if (target !== index) {
-        tactile.scrubDetent(1.0, delta > 0 ? -1 : 1);
-        onMove(index, target);
-      }
-    },
-    [index, onMove, total]
-  );
-
-  // Dedicated left drag-handle gesture (only active on the 44dp handle rail — zero scroll steal)
-  const dragGesture = useMemo(
-    () =>
-      Gesture.Pan()
-        .enabled(total > 1)
-        .activeOffsetY([-4, 4])
-        .onStart(() => {
-          'worklet';
-          isDragging.value = withSpring(1, SPRING_PRESETS.pressDown);
-          lastStepOffset.value = 0;
-          scheduleOnRN(triggerDragStartHaptic);
-        })
-        .onUpdate((e) => {
-          'worklet';
-          dragY.value = e.translationY;
-          const stepDelta = Math.trunc(e.translationY / CARD_SLOT_STEP_DP);
-          if (stepDelta !== lastStepOffset.value) {
-            const diff = stepDelta - lastStepOffset.value;
-            lastStepOffset.value = stepDelta;
-            scheduleOnRN(triggerSwapStep, diff);
-          }
-        })
-        .onFinalize(() => {
-          'worklet';
-          dragY.value = withSpring(0, SPRING_PRESETS.settle);
-          isDragging.value = withSpring(0, SPRING_PRESETS.settle);
-          lastStepOffset.value = 0;
-        }),
-    [dragY, isDragging, lastStepOffset, total, triggerDragStartHaptic, triggerSwapStep]
-  );
-
-  const animatedCardStyle = useAnimatedStyle(() => ({
-    transform: [
-      { translateY: dragY.value * 0.35 },
-      { scale: 1 + isDragging.value * 0.02 },
-    ],
-    zIndex: isDragging.value > 0.1 ? 20 : 1,
-  }));
-
   const name = exerciseDef?.name ?? lift.exerciseId;
   const muscleLabel = exerciseDef ? formatMuscleLabel(exerciseDef.primaryMuscle) : 'Full Body';
   const equipLabel = exerciseDef?.equipment ?? 'machine';
 
   return (
-    <Animated.View
+    <View
       style={[
-        styles.exerciseCard,
-        {
-          backgroundColor: palette.surface,
-          borderColor: palette.border,
+        styles.exerciseRow,
+        !isLast && {
+          borderBottomWidth: 1,
+          borderBottomColor: palette.borderSubtle,
         },
-        animatedCardStyle,
       ]}
     >
-      {/* Row 1: Drag Handle + Up/Down + 2-Line Exercise Name + Swap / Remove */}
+      {/* Row 1: Crisp Up/Down Reorder Buttons (>= 44dp hit target) + Title + Swap / Remove */}
       <View style={styles.cardRow1}>
-        <GestureDetector gesture={dragGesture}>
-          <View
-            style={styles.dragHandleRail}
-            accessibilityRole="adjustable"
-            accessibilityLabel={`Drag to reorder ${name}`}
-          >
-            <GripVertical size={16} strokeWidth={2} color={palette.textMuted} />
-          </View>
-        </GestureDetector>
-
         <View style={styles.upDownStack}>
           <Pressable
             disabled={index === 0}
             onPress={() => {
-              tactile.scrubDetent(1.0, 1);
+              tactile.navTap();
               onMove(index, index - 1);
             }}
-            hitSlop={8}
+            hitSlop={{ top: 8, bottom: 2, left: 10, right: 8 }}
             accessibilityRole="button"
             accessibilityLabel={`Move ${name} up`}
-            style={[styles.orderBtn, { opacity: index === 0 ? 0.28 : 1 }]}
+            style={[
+              styles.orderBtn,
+              {
+                backgroundColor: palette.well,
+                borderColor: palette.border,
+                opacity: index === 0 ? 0.28 : 1,
+              },
+            ]}
           >
             <ChevronUp size={15} strokeWidth={2.2} color={palette.textSecondary} />
           </Pressable>
           <Pressable
             disabled={index === total - 1}
             onPress={() => {
-              tactile.scrubDetent(1.0, -1);
+              tactile.navTap();
               onMove(index, index + 1);
             }}
-            hitSlop={8}
+            hitSlop={{ top: 2, bottom: 8, left: 10, right: 8 }}
             accessibilityRole="button"
             accessibilityLabel={`Move ${name} down`}
-            style={[styles.orderBtn, { opacity: index === total - 1 ? 0.28 : 1 }]}
+            style={[
+              styles.orderBtn,
+              {
+                backgroundColor: palette.well,
+                borderColor: palette.border,
+                opacity: index === total - 1 ? 0.28 : 1,
+              },
+            ]}
           >
             <ChevronDown size={15} strokeWidth={2.2} color={palette.textSecondary} />
           </Pressable>
@@ -233,7 +169,7 @@ function DraftExerciseCard({
         <View style={styles.cardIconActions}>
           <Pressable
             onPress={() => {
-              tactile.glide(true);
+              tactile.navTap();
               onOpenSwap(index);
             }}
             hitSlop={10}
@@ -252,7 +188,7 @@ function DraftExerciseCard({
 
           <Pressable
             onPress={() => {
-              tactile.hydraulicRelease();
+              tactile.navTap();
               onRemove(index);
             }}
             hitSlop={10}
@@ -280,7 +216,7 @@ function DraftExerciseCard({
           {lift.rationale ? (
             <Text
               numberOfLines={1}
-              style={[styles.cardRationale, { color: palette.accentBright }]}
+              style={[styles.cardRationale, { color: palette.copperText }]}
             >
               {lift.rationale}
             </Text>
@@ -335,7 +271,7 @@ function DraftExerciseCard({
           </Pressable>
         </View>
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
@@ -669,7 +605,7 @@ export function PreWorkoutPreviewSheet({
           <Pressable
             onPress={() => {
               Keyboard.dismiss();
-              tactile.glide(false);
+              tactile.navTap();
               setSubMode('list');
               setSwapIndex(null);
             }}
@@ -834,44 +770,73 @@ export function PreWorkoutPreviewSheet({
   /* ── Primary List View ── */
   return (
     <View style={styles.container}>
-      {/* Single-Row Top Utility Pills */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.utilityRow}
-        style={styles.utilityStrip}
-      >
-        <TactileButton
-          label="Balance Today's Session"
-          variant="chip"
-          size="sm"
-          leftIcon={<Sparkles size={13} strokeWidth={2} color={palette.accentBright} />}
+      {/* Single-Row Top Utility Pills (Compact fit — zero right-edge clip on 35 min) */}
+      <View style={styles.utilityRow}>
+        <Pressable
           onPress={handleBalanceToday}
-        />
-        <TactileButton
-          label="25 min"
-          variant="chip"
-          size="sm"
-          leftIcon={<Clock size={12} strokeWidth={2} color={palette.textSecondary} />}
+          accessibilityRole="button"
+          accessibilityLabel="Balance Session"
+          style={[
+            styles.utilityPill,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <Sparkles size={12} strokeWidth={2} color={palette.copperText} />
+          <Text numberOfLines={1} style={[styles.utilityPillText, { color: palette.textPrimary }]}>
+            Balance Session
+          </Text>
+        </Pressable>
+
+        <Pressable
           onPress={() => handleTrimDuration(25)}
-        />
-        <TactileButton
-          label="35 min"
-          variant="chip"
-          size="sm"
-          leftIcon={<Clock size={12} strokeWidth={2} color={palette.textSecondary} />}
+          accessibilityRole="button"
+          accessibilityLabel="Trim to 25 minutes"
+          style={[
+            styles.utilityPill,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <Clock size={11.5} strokeWidth={2} color={palette.textSecondary} />
+          <Text
+            numberOfLines={1}
+            style={[styles.utilityPillText, TABULAR_NUMS_STYLE, { color: palette.textPrimary }]}
+          >
+            25 min
+          </Text>
+        </Pressable>
+
+        <Pressable
           onPress={() => handleTrimDuration(35)}
-        />
+          accessibilityRole="button"
+          accessibilityLabel="Trim to 35 minutes"
+          style={[
+            styles.utilityPill,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          <Clock size={11.5} strokeWidth={2} color={palette.textSecondary} />
+          <Text
+            numberOfLines={1}
+            style={[styles.utilityPillText, TABULAR_NUMS_STYLE, { color: palette.textPrimary }]}
+          >
+            35 min
+          </Text>
+        </Pressable>
+
         {isModified ? (
-          <TactileButton
-            label="Reset"
-            variant="chip"
-            size="sm"
-            leftIcon={<RotateCcw size={12} strokeWidth={2} color={palette.textSecondary} />}
+          <Pressable
             onPress={handleReset}
-          />
+            accessibilityRole="button"
+            accessibilityLabel="Reset session"
+            style={[
+              styles.utilityResetBtn,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <RotateCcw size={12} strokeWidth={2} color={palette.textSecondary} />
+          </Pressable>
         ) : null}
-      </ScrollView>
+      </View>
 
       {errorMsg ? (
         <View style={styles.statusNoteWrap}>
@@ -920,26 +885,36 @@ export function PreWorkoutPreviewSheet({
         </View>
       ) : null}
 
-      {/* Exercise Cards List */}
+      {/* Grouped Hairline Exercise List (Zero Box-Inside-Box) */}
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
       >
-        {draftLifts.map((lift, idx) => (
-          <DraftExerciseCard
-            key={lift.draftId}
-            lift={lift}
-            index={idx}
-            total={draftLifts.length}
-            exerciseDef={getExerciseById(lift.exerciseId, customExercises) ?? null}
-            onMove={handleMove}
-            onStepSets={handleStepSets}
-            onOpenSwap={handleOpenSwap}
-            onRemove={handleRemove}
-          />
-        ))}
+        {draftLifts.length > 0 ? (
+          <View
+            style={[
+              styles.exerciseGroupCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            {draftLifts.map((lift, idx) => (
+              <DraftExerciseCard
+                key={lift.draftId}
+                lift={lift}
+                index={idx}
+                total={draftLifts.length}
+                isLast={idx === draftLifts.length - 1}
+                exerciseDef={getExerciseById(lift.exerciseId, customExercises) ?? null}
+                onMove={handleMove}
+                onStepSets={handleStepSets}
+                onOpenSwap={handleOpenSwap}
+                onRemove={handleRemove}
+              />
+            ))}
+          </View>
+        ) : null}
 
         <TactileButton
           label="Add Exercise"
@@ -1014,18 +989,37 @@ const styles = StyleSheet.create({
     flex: 1,
     minHeight: 0,
   },
-  utilityStrip: {
-    flexGrow: 0,
-    flexShrink: 0,
-  },
   utilityRow: {
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    gap: 8,
+    flexDirection: 'row',
     alignItems: 'center',
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    gap: 6,
+  },
+  utilityPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    height: 34,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  utilityPillText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 12,
+  },
+  utilityResetBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   statusNoteWrap: {
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     paddingBottom: 10,
   },
   statusNoteText: {
@@ -1053,45 +1047,43 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   listContent: {
-    paddingHorizontal: 20,
+    paddingHorizontal: 18,
     paddingBottom: 16,
-    gap: 10,
+    gap: 12,
   },
-  exerciseCard: {
+  exerciseGroupCard: {
     borderRadius: 16,
     borderWidth: 1,
-    paddingRight: 12,
-    paddingVertical: 10,
-    gap: 8,
+    paddingHorizontal: 12,
+    overflow: 'hidden',
+  },
+  exerciseRow: {
+    backgroundColor: 'transparent',
+    paddingVertical: 13,
+    gap: 9,
   },
   cardRow1: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-  },
-  dragHandleRail: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
+    gap: 8,
   },
   upDownStack: {
-    gap: 2,
+    gap: 4,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
   orderBtn: {
-    width: 24,
-    height: 20,
+    width: 28,
+    height: 24,
+    borderRadius: 7,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   cardTitleWrap: {
     flex: 1,
     minWidth: 0,
-    paddingHorizontal: 2,
   },
   cardExerciseName: {
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
@@ -1117,7 +1109,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    paddingLeft: 14,
+    paddingLeft: 36,
   },
   cardMetaCol: {
     flex: 1,

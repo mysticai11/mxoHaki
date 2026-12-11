@@ -1,21 +1,23 @@
 /**
- * HAKI SlideToLogBar — Flagship One-Thumb Tap-or-Slide Commit Bar (Round 3 — R3.3)
+ * HAKI SlideToLogBar — Flagship One-Thumb Tap-or-Slide Commit Bar (Round B — B1.2)
  *
  * Guarantees:
- * - Instant tap OR right-thumb slide (`74%` magnetic snap) on every set (confirmed UX).
- * - `Gesture.Race(pan, tap)` with vertical ScrollView protection (`failOffsetY([-12, 12])`).
- * - Fires `tactile.magneticSnap()` via `scheduleOnRN` at the `74%` threshold.
- * - Full VoiceOver & TalkBack support (`accessibilityRole="button"`, `onPress` fallback).
- * - Warm Copper PR border + PR indicator dot when `isPR === true`.
+ * - Instant tap OR right-thumb slide (`74%` magnetic snap) on unlogged sets.
+ * - `500 ms` double-log lock (`commitLockUntilRef`) preventing accidental double commits.
+ * - Single clean `withTiming(0, { duration: 150 })` reset in `onFinalize` (zero sticky thumb).
+ * - In Update mode (`isCompleted === true`), sliding is disabled and the bar behaves as a
+ *   clean 1-tap primary action with honest `"TAP TO SAVE CHANGES"` sublabel & check icon.
+ * - Full VoiceOver & TalkBack support (`accessibilityRole="button"`, `accessibilityActions`,
+ *   `onAccessibilityTap`) without duplicate touch `onPress` double-firing.
  * - Strict Split-Node Rule; zero `runOnJS`, zero `StyleSheet.absoluteFill*`.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Pressable,
   StyleSheet,
   Text,
   View,
+  type AccessibilityActionEvent,
   type LayoutChangeEvent,
 } from 'react-native';
 import { Check, ChevronRight } from 'lucide-react-native';
@@ -24,10 +26,9 @@ import Animated, {
   interpolate,
   useAnimatedStyle,
   useSharedValue,
-  withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { SPRING_PRESETS } from '../../motion/tokens';
 import { tactile } from '../../native/tactile';
 import { NATIVE_FONT_FAMILY, RADII, useTheme } from '../../theme';
 
@@ -44,6 +45,7 @@ export interface SlideToLogBarProps {
 const TRACK_PADDING = 4;
 const THUMB_SIZE = 46;
 const SNAP_THRESHOLD = 0.74;
+const COMMIT_LOCK_MS = 500;
 
 export function SlideToLogBar({
   label,
@@ -60,8 +62,19 @@ export function SlideToLogBar({
   const trackWidthSV = useSharedValue<number>(300);
   const dragXSV = useSharedValue<number>(0);
   const crossedSnapSV = useSharedValue<number>(0);
+  const commitLockUntilRef = useRef<number>(0);
 
   const maxTravel = Math.max(1, trackWidth - TRACK_PADDING * 2 - THUMB_SIZE);
+  const resolvedSublabel =
+    sublabel ?? (isCompleted ? 'TAP TO SAVE CHANGES' : 'TAP OR SLIDE RIGHT');
+
+  // Always snap thumb cleanly back to resting origin if mode changes to Update / disabled
+  useEffect(() => {
+    if (isCompleted || disabled) {
+      dragXSV.value = withTiming(0, { duration: 150 });
+      crossedSnapSV.value = 0;
+    }
+  }, [crossedSnapSV, disabled, dragXSV, isCompleted]);
 
   const handleLayout = useCallback(
     (e: LayoutChangeEvent) => {
@@ -80,12 +93,24 @@ export function SlideToLogBar({
 
   const fireCommit = useCallback(() => {
     if (disabled) return;
+    const now = Date.now();
+    if (now < commitLockUntilRef.current) return;
+    commitLockUntilRef.current = now + COMMIT_LOCK_MS;
     onCommit();
   }, [disabled, onCommit]);
 
+  const handleAccessibilityAction = useCallback(
+    (event: AccessibilityActionEvent) => {
+      if (event.nativeEvent.actionName === 'activate') {
+        fireCommit();
+      }
+    },
+    [fireCommit]
+  );
+
   const gesture = useMemo(() => {
     const pan = Gesture.Pan()
-      .enabled(!disabled)
+      .enabled(!disabled && !isCompleted)
       .activeOffsetX([8, 999])
       .failOffsetY([-12, 12])
       .onBegin(() => {
@@ -111,21 +136,19 @@ export function SlideToLogBar({
         const progress = dragXSV.value / maxX;
         const fastFlick = e.velocityX > 650 && progress > 0.35;
         if (progress >= SNAP_THRESHOLD || fastFlick) {
-          dragXSV.value = withSpring(0, SPRING_PRESETS.settle);
           scheduleOnRN(fireCommit);
-        } else {
-          dragXSV.value = withSpring(0, SPRING_PRESETS.recoil);
         }
       })
       .onFinalize(() => {
         'worklet';
-        dragXSV.value = withSpring(0, SPRING_PRESETS.recoil);
+        crossedSnapSV.value = 0;
+        dragXSV.value = withTiming(0, { duration: 150 });
       });
 
     const tap = Gesture.Tap()
       .enabled(!disabled)
-      .maxDuration(260)
-      .maxDistance(10)
+      .maxDuration(280)
+      .maxDistance(12)
       .onEnd((_e, success) => {
         'worklet';
         if (success) {
@@ -133,8 +156,16 @@ export function SlideToLogBar({
         }
       });
 
-    return Gesture.Race(pan, tap);
-  }, [crossedSnapSV, disabled, dragXSV, fireCommit, fireMagneticSnap, trackWidthSV]);
+    return isCompleted ? tap : Gesture.Race(pan, tap);
+  }, [
+    crossedSnapSV,
+    disabled,
+    dragXSV,
+    fireCommit,
+    fireMagneticSnap,
+    isCompleted,
+    trackWidthSV,
+  ]);
 
   const thumbAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: dragXSV.value }],
@@ -189,14 +220,18 @@ export function SlideToLogBar({
 
   return (
     <GestureDetector gesture={gesture}>
-      <Pressable
-        onPress={fireCommit}
-        disabled={disabled}
+      <View
+        accessible
         onLayout={handleLayout}
         accessibilityRole="button"
-        accessibilityLabel={sublabel ? `${label}, ${sublabel}` : label}
-        accessibilityHint="Tap or slide right to log set"
+        accessibilityLabel={resolvedSublabel ? `${label}, ${resolvedSublabel}` : label}
+        accessibilityHint={
+          isCompleted ? 'Tap to save changes to this set' : 'Tap or slide right to log set'
+        }
         accessibilityState={{ disabled }}
+        accessibilityActions={[{ name: 'activate', label }]}
+        onAccessibilityAction={handleAccessibilityAction}
+        onAccessibilityTap={fireCommit}
         testID={testID}
         style={[
           styles.track,
@@ -207,17 +242,19 @@ export function SlideToLogBar({
           },
         ]}
       >
-        {/* Sliding magnetic fill rail */}
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            styles.slideFill,
-            {
-              backgroundColor: isPR ? palette.copper : palette.accentBright,
-            },
-            fillAnimatedStyle,
-          ]}
-        />
+        {/* Sliding magnetic fill rail (unlogged sets only) */}
+        {!isCompleted ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.slideFill,
+              {
+                backgroundColor: isPR ? palette.copper : palette.accentBright,
+              },
+              fillAnimatedStyle,
+            ]}
+          />
+        ) : null}
 
         {/* Center text prompt */}
         <Animated.View pointerEvents="none" style={[styles.centerLabelWrap, labelAnimatedStyle]}>
@@ -232,20 +269,26 @@ export function SlideToLogBar({
               {label}
             </Text>
           </View>
-          {sublabel ? (
+          {resolvedSublabel ? (
             <Text
               numberOfLines={1}
               style={[
                 styles.sublabelText,
-                { color: isPR ? palette.copperText : isCompleted ? palette.textSecondary : palette.ctaText },
+                {
+                  color: isPR
+                    ? palette.copperText
+                    : isCompleted
+                      ? palette.textSecondary
+                      : palette.ctaText,
+                },
               ]}
             >
-              {sublabel}
+              {resolvedSublabel}
             </Text>
           ) : null}
         </Animated.View>
 
-        {/* Left thumb puck (slides up to maxTravel) */}
+        {/* Left thumb puck (stationary check badge in Update mode, slides on unlogged sets) */}
         <Animated.View
           pointerEvents="none"
           style={[
@@ -265,8 +308,8 @@ export function SlideToLogBar({
           )}
         </Animated.View>
 
-        {/* Subtle right chevron cue so affordance is unmistakable */}
-        {maxTravel > 80 ? (
+        {/* Subtle right chevron cue ONLY when sliding is enabled */}
+        {!isCompleted && maxTravel > 80 ? (
           <View pointerEvents="none" style={styles.rightHint}>
             <ChevronRight
               size={15}
@@ -276,7 +319,7 @@ export function SlideToLogBar({
             />
           </View>
         ) : null}
-      </Pressable>
+      </View>
     </GestureDetector>
   );
 }

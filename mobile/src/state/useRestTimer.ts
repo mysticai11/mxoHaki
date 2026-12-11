@@ -111,13 +111,13 @@ export function useRestTimer(): UseRestTimerResult {
     }
   }, [hasTimer, endsAtMs, snap.isExpired, snap.remainingSeconds, totalSeconds]);
 
-  // Fire completion chime & latch once per timer cycle (shared guard with foreground reconcile)
+  // Fire rest complete double-haptic + gentle detent tick once per natural timer cycle
   useEffect(() => {
     if (hasTimer && snap.isExpired && endsAtMs !== null) {
       reconcileRestTimerOnForeground(
         endsAtMs,
         () => {
-          tactile.setLatch(0.9, true);
+          tactile.restComplete();
         },
         nowMs
       );
@@ -133,11 +133,22 @@ export function useRestTimer(): UseRestTimerResult {
     progressFraction,
     isPreWarning,
     adjustRest: (deltaSeconds: number) => {
+      const now = Date.now();
+      // If user manually steps timer down to 0:00 or below, suppress natural expiration alert
+      if (deltaSeconds < 0 && endsAtMs !== null) {
+        const nextEndAtMs = Math.max(now, endsAtMs + deltaSeconds * 1000);
+        if (nextEndAtMs <= now) {
+          lastFiredRestEndAtMs = nextEndAtMs;
+        }
+      }
       tactile.scrubDetent(0.45, deltaSeconds >= 0 ? 1 : -1);
-      void adjustRestAction(deltaSeconds, Date.now());
+      void adjustRestAction(deltaSeconds, now);
     },
     dismissRest: () => {
-      tactile.hydraulicRelease();
+      if (endsAtMs !== null) {
+        lastFiredRestEndAtMs = endsAtMs;
+      }
+      tactile.navTap();
       void dismissRestAction();
     },
   };

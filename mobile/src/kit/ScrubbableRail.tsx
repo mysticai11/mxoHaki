@@ -1,19 +1,19 @@
 /**
- * HAKI ScrubbableRail — Recessed Concentric Segmented Rail with Velocity-Projected Snap
+ * HAKI ScrubbableRail — Recessed Concentric Segmented Rail with Velocity-Projected Snap (Round B — B2.2)
  *
  * Guarantees:
  * - Outer `RecessedWell` track (`radius: 16`, `padding: 4`) + concentric sliding thumb
  *   (`radius: concentricRadius(16, 4) = 12`).
+ * - Equal-width no-clip segments (`flex: 1`, `minWidth: 0`, `numberOfLines={1}`,
+ *   `adjustsFontSizeToFit`) so labels like `Weekly Split` never clip.
+ * - Re-syncs `thumbX` & `thumbIndexSV` cleanly on BOTH `selectedIndex` AND `trackWidth`
+ *   transitions (including hidden-tab `display: 'none'` `0 -> W` mounts).
  * - `Gesture.Pan().activeOffsetX([-8, 8]).failOffsetY([-12, 12])` so horizontal scrubbing
  *   locks cleanly while vertical ScrollView scrolling is never stolen.
- * - Hyperbolic `rubberBand` edge walls past index `0` and `N - 1`.
- * - Velocity-projected settle (`pos + vel * 0.085`).
- * - Smooth `interpolateColor` on every segment label as the thumb glides across.
- * - `haptics.tick()` + `audio.playCue('tick')` per crossed detent via `scheduleOnRN`.
  * - Commits final value inside `React.startTransition` with zero trailing flick streaks.
  */
 
-import React, { startTransition, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -100,7 +100,12 @@ function SegmentLabel({
       accessibilityState={{ selected, checked: selected, disabled }}
       style={styles.segmentCell}
     >
-      <Animated.Text numberOfLines={1} style={[styles.segmentText, animatedTextStyle]}>
+      <Animated.Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.82}
+        style={[styles.segmentText, animatedTextStyle]}
+      >
         {label}
       </Animated.Text>
     </Pressable>
@@ -124,32 +129,44 @@ export function ScrubbableRail<T extends string>({
     options.findIndex((o) => o.value === value)
   );
 
-  const [innerWidth, setInnerWidth] = useState(0);
+  const [trackWidth, setTrackWidth] = useState(0);
+  const prevTrackWidthRef = useRef<number>(0);
   const innerWidthSV = useSharedValue(0);
   const thumbX = useSharedValue(0);
   const startThumbX = useSharedValue(0);
   const thumbIndexSV = useSharedValue(selectedIndex);
   const lastDetentSV = useSharedValue(selectedIndex);
 
-  const segWidth = innerWidth > 0 ? innerWidth / count : 0;
+  const segWidth = trackWidth > 0 ? trackWidth / count : 0;
 
   useEffect(() => {
-    innerWidthSV.value = innerWidth;
-    if (innerWidth <= 0) return;
-    const sw = innerWidth / count;
+    innerWidthSV.value = trackWidth;
+    if (trackWidth <= 0) return;
+    const sw = trackWidth / count;
     const targetX = selectedIndex * sw;
-    thumbX.value = withSpring(targetX, SPRING_PRESETS.thumb);
-    thumbIndexSV.value = withSpring(selectedIndex, SPRING_PRESETS.thumb);
+    const wasHiddenOrUnmeasured = prevTrackWidthRef.current <= 0;
+    prevTrackWidthRef.current = trackWidth;
+
+    if (wasHiddenOrUnmeasured) {
+      // Snap synchronously when emerging from display:'none' / 0 width so thumb never desyncs
+      thumbX.value = targetX;
+      thumbIndexSV.value = selectedIndex;
+    } else {
+      thumbX.value = withSpring(targetX, SPRING_PRESETS.thumb);
+      thumbIndexSV.value = withSpring(selectedIndex, SPRING_PRESETS.thumb);
+    }
     lastDetentSV.value = selectedIndex;
-  }, [count, innerWidth, innerWidthSV, lastDetentSV, selectedIndex, thumbIndexSV, thumbX]);
+  }, [count, innerWidthSV, lastDetentSV, selectedIndex, thumbIndexSV, thumbX, trackWidth]);
 
   const handleInnerLayout = useCallback((event: LayoutChangeEvent) => {
-    const w = event.nativeEvent.layout.width;
-    if (w > 0) setInnerWidth(w);
+    const w = Math.round(event.nativeEvent.layout.width);
+    if (w > 0) {
+      setTrackWidth((prev) => (prev === w ? prev : w));
+    }
   }, []);
 
   const fireDetentFeedback = useCallback((direction: 1 | -1 = 1) => {
-    tactile.scrubDetent(0.5, direction);
+    tactile.scrubDetent(0.5, direction, { silentAudio: true });
   }, []);
 
   const commitSelectionIndex = useCallback(
@@ -168,13 +185,30 @@ export function ScrubbableRail<T extends string>({
     (index: number) => {
       if (disabled) return;
       const clamped = Math.max(0, Math.min(options.length - 1, index));
+      if (trackWidth > 0) {
+        const sw = trackWidth / count;
+        thumbX.value = withSpring(clamped * sw, SPRING_PRESETS.thumb);
+        thumbIndexSV.value = withSpring(clamped, SPRING_PRESETS.thumb);
+        lastDetentSV.value = clamped;
+      }
       if (clamped !== selectedIndex) {
         const dir: 1 | -1 = clamped > selectedIndex ? 1 : -1;
         fireDetentFeedback(dir);
         commitSelectionIndex(clamped);
       }
     },
-    [commitSelectionIndex, disabled, fireDetentFeedback, options.length, selectedIndex]
+    [
+      commitSelectionIndex,
+      count,
+      disabled,
+      fireDetentFeedback,
+      lastDetentSV,
+      options.length,
+      selectedIndex,
+      thumbIndexSV,
+      thumbX,
+      trackWidth,
+    ]
   );
 
   const composedGesture = useMemo(() => {
@@ -356,6 +390,7 @@ const styles = StyleSheet.create({
   },
   segmentCell: {
     flex: 1,
+    minWidth: 0,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 6,
@@ -364,5 +399,6 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
     fontSize: 13,
     letterSpacing: -0.1,
+    textAlign: 'center',
   },
 });

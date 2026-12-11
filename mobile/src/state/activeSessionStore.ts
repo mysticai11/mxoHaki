@@ -906,7 +906,19 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
     };
 
     const nextSession: ActiveSession = { ...baseSession, exercises: updatedExercises };
-    set({ activeSession: nextSession, lastDeletedSet: null, lastLoggedSetCursor: cursorSnapshot });
+    const updatedTargetEx = updatedExercises[exerciseIndex];
+    const nextUnloggedIdx =
+      !targetSet.isCompleted && updatedTargetEx
+        ? updatedTargetEx.sets.findIndex((s, idx) => idx > setIndex && !s.isCompleted)
+        : -1;
+    set({
+      activeSession: nextSession,
+      lastDeletedSet: null,
+      lastLoggedSetCursor: cursorSnapshot,
+      ...(nextUnloggedIdx >= 0 && get().focusedExerciseIndex === exerciseIndex
+        ? { focusedSetIndex: nextUnloggedIdx }
+        : {}),
+    });
     await persistSessionWriteThrough(nextSession, nowMs);
 
     if (didAutoStartRest) {

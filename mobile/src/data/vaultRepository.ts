@@ -447,12 +447,24 @@ export class VaultRepository {
     );
   }
 
+  private async deleteWorkoutCascadeWithDb(
+    dbPort: DatabasePort,
+    workoutId: string
+  ): Promise<void> {
+    await dbPort.run(
+      'DELETE FROM workout_sets WHERE workout_exercise_id IN (SELECT id FROM workout_exercises WHERE workout_id = ?)',
+      [workoutId]
+    );
+    await dbPort.run('DELETE FROM workout_exercises WHERE workout_id = ?', [workoutId]);
+    await dbPort.run('DELETE FROM workouts WHERE id = ?', [workoutId]);
+  }
+
   private async saveWorkoutWithDb(
     dbPort: DatabasePort,
     profileId: string,
     workout: WorkoutRecord
   ): Promise<void> {
-    await dbPort.run('DELETE FROM workouts WHERE id = ?', [workout.id]);
+    await this.deleteWorkoutCascadeWithDb(dbPort, workout.id);
     await dbPort.run(
       `INSERT INTO workouts (
         id, profile_id, date_key, name, program_id, program_day_id,
@@ -705,7 +717,7 @@ export class VaultRepository {
   ): Promise<WorkoutRecord[]> {
     return this.db.withTransaction(async (tx) => {
       const affectedExerciseIds = await this.getExerciseIdsForWorkoutIdsInTx(tx, [workoutId]);
-      await tx.run('DELETE FROM workouts WHERE id = ?', [workoutId]);
+      await this.deleteWorkoutCascadeWithDb(tx, workoutId);
       return this.recomputePRsInTx(tx, profileId, customExercises, affectedExerciseIds);
     });
   }
@@ -722,7 +734,7 @@ export class VaultRepository {
     return this.db.withTransaction(async (tx) => {
       const affectedExerciseIds = await this.getExerciseIdsForWorkoutIdsInTx(tx, workoutIds);
       for (const workoutId of workoutIds) {
-        await tx.run('DELETE FROM workouts WHERE id = ?', [workoutId]);
+        await this.deleteWorkoutCascadeWithDb(tx, workoutId);
       }
       const prunedCustomExerciseIds = options?.pruneCustomExerciseIds?.length
         ? await this.pruneUnreferencedCustomExercisesInTx(
@@ -759,9 +771,20 @@ export class VaultRepository {
     const newCustoms = params.newCustomExercises ?? [];
     const existingCustoms = params.existingCustomExercises ?? [];
     const allCustoms = [...existingCustoms, ...newCustoms];
+    const seenBatchWorkoutIds = new Set<string>();
+    const normalizedWorkouts = params.workouts.map((w, idx) => {
+      let safeId = w.id;
+      if (!safeId || seenBatchWorkoutIds.has(safeId)) {
+        safeId = `${safeId || 'w_imp'}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      seenBatchWorkoutIds.add(safeId);
+      return safeId === w.id ? w : { ...w, id: safeId };
+    });
     const affectedExerciseIds = Array.from(
       new Set(
-        params.workouts.flatMap((w) => w.exercises.map((e) => e.exerciseId || e.name).filter(Boolean))
+        normalizedWorkouts.flatMap((w) =>
+          w.exercises.map((e) => e.exerciseId || e.name).filter(Boolean)
+        )
       )
     );
     return this.db.withTransaction(async (tx) => {
@@ -773,7 +796,7 @@ export class VaultRepository {
           [custom.id, params.profileId, JSON.stringify(custom)]
         );
       }
-      for (const workout of params.workouts) {
+      for (const workout of normalizedWorkouts) {
         await this.saveWorkoutWithDb(tx, params.profileId, workout);
       }
       return this.recomputePRsInTx(tx, params.profileId, allCustoms, affectedExerciseIds);
@@ -781,7 +804,9 @@ export class VaultRepository {
   }
 
   async deleteWorkout(workoutId: string): Promise<void> {
-    await this.db.run('DELETE FROM workouts WHERE id = ?', [workoutId]);
+    await this.db.withTransaction(async (tx) => {
+      await this.deleteWorkoutCascadeWithDb(tx, workoutId);
+    });
   }
 
   async getWorkoutsForProfile(profileId: string): Promise<WorkoutRecord[]> {

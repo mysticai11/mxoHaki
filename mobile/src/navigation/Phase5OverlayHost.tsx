@@ -132,6 +132,8 @@ export interface Phase5OverlayContextValue {
   readonly pushPhase5Sheet: (entry: Phase5SheetEntry) => void;
   readonly popPhase5Sheet: () => void;
   readonly closePhase5Sheet: () => void;
+  readonly closePhase5SheetImmediate: () => void;
+  readonly immediateCloseNonce: number;
   readonly openFullscreenOverlay: (overlay: Phase6FullscreenOverlay) => void;
   readonly closeFullscreenOverlay: () => void;
   readonly expandWorkout: () => void;
@@ -160,6 +162,7 @@ export function Phase5OverlayProvider({
 }: Phase5OverlayProviderProps): React.ReactElement {
   const [activeSheet, setActiveSheet] = useState<Phase5SheetEntry | null>(null);
   const [sheetStack, setSheetStack] = useState<readonly Phase5SheetEntry[]>([]);
+  const [immediateCloseNonce, setImmediateCloseNonce] = useState<number>(0);
   const [activeOverlay, setActiveOverlay] = useState<Phase6FullscreenOverlay | null>(null);
   const [isWorkoutExpanded, setIsWorkoutExpanded] = useState<boolean>(false);
   const [isPocketGuardLocked, setIsPocketGuardLocked] = useState<boolean>(false);
@@ -241,6 +244,13 @@ export function Phase5OverlayProvider({
   const closePhase5Sheet = useCallback(() => {
     phase5SheetOpenFlag = false;
     setSheetStack([]);
+    setActiveSheet(null);
+  }, []);
+
+  const closePhase5SheetImmediate = useCallback(() => {
+    phase5SheetOpenFlag = false;
+    setSheetStack([]);
+    setImmediateCloseNonce((n) => n + 1);
     setActiveSheet(null);
   }, []);
 
@@ -385,6 +395,8 @@ export function Phase5OverlayProvider({
       pushPhase5Sheet,
       popPhase5Sheet,
       closePhase5Sheet,
+      closePhase5SheetImmediate,
+      immediateCloseNonce,
       openFullscreenOverlay,
       closeFullscreenOverlay,
       expandWorkout,
@@ -403,6 +415,8 @@ export function Phase5OverlayProvider({
       pushPhase5Sheet,
       popPhase5Sheet,
       closePhase5Sheet,
+      closePhase5SheetImmediate,
+      immediateCloseNonce,
       openFullscreenOverlay,
       closeFullscreenOverlay,
       expandWorkout,
@@ -437,8 +451,13 @@ export function Phase5OverlayHost({
   const insets = useSafeAreaInsets();
   const { palette } = useTheme();
   const motionDepth = useMotionDepth();
-  const { activeSheet, sheetStackDepth, popPhase5Sheet, closePhase5Sheet } =
-    usePhase5Overlay();
+  const {
+    activeSheet,
+    sheetStackDepth,
+    popPhase5Sheet,
+    closePhase5Sheet,
+    immediateCloseNonce,
+  } = usePhase5Overlay();
 
   const [renderedSheet, setRenderedSheet] = useState<Phase5SheetEntry | null>(activeSheet);
   const [isVisible, setIsVisible] = useState<boolean>(activeSheet !== null);
@@ -499,18 +518,31 @@ export function Phase5OverlayHost({
     Keyboard.dismiss();
   }, []);
 
+  const lastImmediateNonceRef = useRef<number>(immediateCloseNonce);
+
   useEffect(() => {
     if (activeSheet) {
       setRenderedSheet(activeSheet);
       setIsVisible(true);
       translateYSV.value = withSpring(0, SPRING_PRESETS.settle);
-      backdropSV.value = withTiming(1, { duration: 210 });
+      backdropSV.value = withTiming(1, { duration: 190 });
       motionDepth.sheetProgress.value = withSpring(1, SPRING_PRESETS.settle);
     } else if (isVisible) {
       Keyboard.dismiss();
-      translateYSV.value = withSpring(
+      const shouldCloseImmediate = immediateCloseNonce !== lastImmediateNonceRef.current;
+      lastImmediateNonceRef.current = immediateCloseNonce;
+      if (shouldCloseImmediate) {
+        translateYSV.value = windowHeight;
+        backdropSV.value = 0;
+        if (!useSheetStore.getState().activeSheet) {
+          motionDepth.sheetProgress.value = 0;
+        }
+        handleCloseComplete();
+        return;
+      }
+      translateYSV.value = withTiming(
         Math.max(sheetHeightSV.value + 80, windowHeight * 0.8),
-        SPRING_PRESETS.settle,
+        { duration: 220 },
         (finished) => {
           'worklet';
           if (finished) {
@@ -518,16 +550,17 @@ export function Phase5OverlayHost({
           }
         }
       );
-      backdropSV.value = withTiming(0, { duration: 170 });
+      backdropSV.value = withTiming(0, { duration: 180 });
       // Only reset shared Layer 0 recession when BOTH portals are closed
       if (!useSheetStore.getState().activeSheet) {
-        motionDepth.sheetProgress.value = withSpring(0, SPRING_PRESETS.settle);
+        motionDepth.sheetProgress.value = withTiming(0, { duration: 210 });
       }
     }
   }, [
     activeSheet,
     backdropSV,
     handleCloseComplete,
+    immediateCloseNonce,
     isVisible,
     motionDepth.sheetProgress,
     sheetHeightSV,

@@ -39,6 +39,16 @@ const DARK_RING_GRADIENT: string[] = [
   'rgba(255, 255, 255, 0.015)',
   'rgba(212, 135, 84, 0.06)',
 ];
+const DARK_BLOOM_COLORS: string[] = [
+  'rgba(212, 135, 84, 1)',
+  'rgba(212, 135, 84, 0.22)',
+  'rgba(212, 135, 84, 0)',
+];
+const LIGHT_BLOOM_COLORS: string[] = [
+  'rgba(184, 93, 42, 1)',
+  'rgba(184, 93, 42, 0.2)',
+  'rgba(184, 93, 42, 0)',
+];
 
 export function VolumetricDepthCanvas(): React.ReactElement | null {
   const { width, height } = useWindowDimensions();
@@ -69,16 +79,6 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
     'worklet';
     return Math.max(safeW, safeH) * 0.78;
   }, [safeW, safeH]);
-
-  const darkPlaneOpacity = useDerivedValue(() => {
-    'worklet';
-    return isDarkSV.value === 1 ? 1 : 0;
-  });
-
-  const lightPlaneOpacity = useDerivedValue(() => {
-    'worklet';
-    return isDarkSV.value === 1 ? 0 : 1;
-  });
 
   // Plane 2: Concentric architectural cavity rings reacting subtly to gravity tilt & pager
   const ringCx = useDerivedValue(() => {
@@ -161,26 +161,6 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
     return Math.max(0, Math.min(0.65, depth.bloomIntensity.value * fade * scale));
   });
 
-  const bloomDarkOpacity = useDerivedValue(() => {
-    'worklet';
-    return isDarkSV.value === 1 ? bloomGlowOpacity.value : 0;
-  });
-
-  const bloomLightOpacity = useDerivedValue(() => {
-    'worklet';
-    return isDarkSV.value === 1 ? 0 : bloomGlowOpacity.value;
-  });
-
-  const bloomDarkRingOpacity = useDerivedValue(() => {
-    'worklet';
-    return isDarkSV.value === 1 ? bloomHairlineOpacity.value : 0;
-  });
-
-  const bloomLightRingOpacity = useDerivedValue(() => {
-    'worklet';
-    return isDarkSV.value === 1 ? 0 : bloomHairlineOpacity.value;
-  });
-
   // Guard strictly AFTER all hook declarations
   if (w <= 0 || h <= 0) {
     return null;
@@ -188,114 +168,92 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
 
   return (
     <Canvas style={styles.fullFill} pointerEvents="none">
-      {/* PLANE 1 — Volumetric Light Field */}
-      <Group opacity={darkPlaneOpacity}>
-        <Rect x={0} y={0} width={w} height={h}>
-          <RadialGradient c={lightCenter} r={lightRadius} colors={DARK_LIGHT_COLORS} />
-        </Rect>
-      </Group>
+      {/* PLANE 1 — Single Active-Theme Volumetric Light Field */}
+      <Rect x={0} y={0} width={w} height={h}>
+        <RadialGradient
+          c={lightCenter}
+          r={lightRadius}
+          colors={isDark ? DARK_LIGHT_COLORS : LIGHT_SKYLIGHT_COLORS}
+        />
+      </Rect>
 
-      <Group opacity={lightPlaneOpacity}>
-        <Rect x={0} y={0} width={w} height={h}>
-          <RadialGradient c={lightCenter} r={lightRadius} colors={LIGHT_SKYLIGHT_COLORS} />
-        </Rect>
-      </Group>
+      {/* PLANE 2 — Single Active-Theme Architectural Concentric Cavity Rings */}
+      {isDark ? (
+        <Group>
+          <Circle
+            cx={ringCx}
+            cy={ringCy}
+            r={outerRingRadius}
+            style="stroke"
+            strokeWidth={1.1}
+          >
+            <LinearGradient start={darkRingStart} end={darkRingEnd} colors={DARK_RING_GRADIENT} />
+          </Circle>
+          <Circle
+            cx={ringCx}
+            cy={ringCy}
+            r={innerRingRadius}
+            style="stroke"
+            strokeWidth={0.9}
+            color="rgba(255, 255, 255, 0.045)"
+          />
+        </Group>
+      ) : (
+        /* Preserved Daylight Paper Dual-Pass Blind-Debossed Cotton-Paper Cavity Rings */
+        <Group>
+          <Circle
+            cx={debossShadowCx}
+            cy={debossShadowCy}
+            r={outerRingRadius}
+            style="stroke"
+            strokeWidth={1.25}
+            color="rgba(38, 32, 24, 0.13)"
+          />
+          <Circle
+            cx={debossHighlightCx}
+            cy={debossHighlightCy}
+            r={outerRingRadius}
+            style="stroke"
+            strokeWidth={1.25}
+            color="rgba(255, 255, 255, 0.94)"
+          />
+          <Circle
+            cx={debossShadowCx}
+            cy={debossShadowCy}
+            r={innerRingRadius}
+            style="stroke"
+            strokeWidth={1.0}
+            color="rgba(38, 32, 24, 0.095)"
+          />
+          <Circle
+            cx={debossHighlightCx}
+            cy={debossHighlightCy}
+            r={innerRingRadius}
+            style="stroke"
+            strokeWidth={1.0}
+            color="rgba(255, 255, 255, 0.88)"
+          />
+        </Group>
+      )}
 
-      {/* PLANE 2 — Architectural Concentric Cavity Rings */}
-      <Group opacity={darkPlaneOpacity}>
-        <Circle
-          cx={ringCx}
-          cy={ringCy}
-          r={outerRingRadius}
-          style="stroke"
-          strokeWidth={1.1}
-        >
-          <LinearGradient start={darkRingStart} end={darkRingEnd} colors={DARK_RING_GRADIENT} />
-        </Circle>
-        <Circle
-          cx={ringCx}
-          cy={ringCy}
-          r={innerRingRadius}
-          style="stroke"
-          strokeWidth={0.9}
-          color="rgba(255, 255, 255, 0.045)"
-        />
-      </Group>
-
-      {/* Daylight Paper Dual-Pass Blind-Debossed Cotton-Paper Cavity Rings */}
-      <Group opacity={lightPlaneOpacity}>
-        <Circle
-          cx={debossShadowCx}
-          cy={debossShadowCy}
-          r={outerRingRadius}
-          style="stroke"
-          strokeWidth={1.25}
-          color="rgba(38, 32, 24, 0.13)"
-        />
-        <Circle
-          cx={debossHighlightCx}
-          cy={debossHighlightCy}
-          r={outerRingRadius}
-          style="stroke"
-          strokeWidth={1.25}
-          color="rgba(255, 255, 255, 0.94)"
-        />
-        <Circle
-          cx={debossShadowCx}
-          cy={debossShadowCy}
-          r={innerRingRadius}
-          style="stroke"
-          strokeWidth={1.0}
-          color="rgba(38, 32, 24, 0.095)"
-        />
-        <Circle
-          cx={debossHighlightCx}
-          cy={debossHighlightCy}
-          r={innerRingRadius}
-          style="stroke"
-          strokeWidth={1.0}
-          color="rgba(255, 255, 255, 0.88)"
-        />
-      </Group>
-
-      {/* PLANE 3 — Kinetic Anodized Copper Bloom + Expanding Hairline Ring */}
-      <Group opacity={bloomDarkOpacity}>
+      {/* PLANE 3 — Single Active-Theme Kinetic Anodized Copper Bloom + Expanding Ring */}
+      <Group opacity={bloomGlowOpacity}>
         <Circle cx={bloomCx} cy={bloomCy} r={bloomRadius}>
           <RadialGradient
             c={bloomCenter}
             r={bloomRadius}
-            colors={['rgba(212, 135, 84, 1)', 'rgba(212, 135, 84, 0.22)', 'rgba(212, 135, 84, 0)']}
+            colors={isDark ? DARK_BLOOM_COLORS : LIGHT_BLOOM_COLORS}
           />
         </Circle>
       </Group>
-      <Group opacity={bloomDarkRingOpacity}>
+      <Group opacity={bloomHairlineOpacity}>
         <Circle
           cx={bloomCx}
           cy={bloomCy}
           r={bloomRadius}
           style="stroke"
           strokeWidth={1.2}
-          color="rgba(212, 135, 84, 1)"
-        />
-      </Group>
-
-      <Group opacity={bloomLightOpacity}>
-        <Circle cx={bloomCx} cy={bloomCy} r={bloomRadius}>
-          <RadialGradient
-            c={bloomCenter}
-            r={bloomRadius}
-            colors={['rgba(184, 93, 42, 1)', 'rgba(184, 93, 42, 0.2)', 'rgba(184, 93, 42, 0)']}
-          />
-        </Circle>
-      </Group>
-      <Group opacity={bloomLightRingOpacity}>
-        <Circle
-          cx={bloomCx}
-          cy={bloomCy}
-          r={bloomRadius}
-          style="stroke"
-          strokeWidth={1.2}
-          color="rgba(184, 93, 42, 1)"
+          color={isDark ? 'rgba(212, 135, 84, 1)' : 'rgba(184, 93, 42, 1)'}
         />
       </Group>
     </Canvas>

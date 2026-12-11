@@ -6,9 +6,8 @@
  * - Explicit `FULL_FILL` positioning (ZERO `StyleSheet.absoluteFill*`).
  * - Dark Carbon: crisp `LinearGradient` chamfer sheen + `1dp` border `rgba(255,255,255,0.075)` +
  *   `1dp` top inner specular lip.
- * - Daylight Paper: clean architectural gallery card with a lightweight pointer-events-none animated
- *   sibling shadow layer behind the card driven smoothly by `tiltX` / `tiltY` / `pressDepth` at 120 Hz
- *   (Reanimated 4.7.1 type-safe on Fabric + iOS + Android).
+ * - Daylight Paper: clean architectural gallery card with soft diffused RN 0.88.2 native
+ *   `boxShadow` (`elevation: 0` strictly in both themes — zero Android grey elevation fog).
  * - `tiltEnabled` defaults to `false` and MUST stay `false` inside scrolling lists.
  * - Strict Split-Node Rule: outer wrapper holds layout margins; inner `<Animated.View>` handles
  *   `transform`/`opacity` exclusively.
@@ -41,6 +40,10 @@ export interface DepthCardProps {
 
 const DARK_CHAMFER_GRADIENT = ['#181B22', '#14161C', '#111318'] as const;
 const LIGHT_PAPER_GRADIENT = ['#FDFCF9', '#FAF9F5', '#F5F2EB'] as const;
+const LIGHT_PAPER_BOX_SHADOW_PRIMARY =
+  '0px 10px 26px -6px rgba(38, 32, 24, 0.11), 0px 2px 6px -1px rgba(38, 32, 24, 0.06)';
+const LIGHT_PAPER_BOX_SHADOW_SECONDARY =
+  '0px 6px 16px -4px rgba(38, 32, 24, 0.08), 0px 1px 4px -1px rgba(38, 32, 24, 0.05)';
 
 export function DepthCard({
   children,
@@ -70,75 +73,15 @@ export function DepthCard({
     };
   }, [depthMultiplier, pressDepth, tiltEnabled]);
 
-  // Daylight Paper directional architectural sibling shadow (clean hybrid — zero elevation mud)
-  const lightFarShadowStyle = useAnimatedStyle(() => {
-    if (isDark) {
-      return { opacity: 0 };
-    }
-    const p = pressDepth ? pressDepth.value : 0;
-    const lift = Math.max(0.25, 1 - p * 0.65) * depthMultiplier;
-    const dx = tiltEnabled ? -depth.tiltX.value * 5.2 * lift : 0;
-    const dy = (5.5 + (tiltEnabled ? -depth.tiltY.value * 3.2 : 0)) * lift;
-    return {
-      opacity: 0.068 * lift,
-      transform: [
-        { translateX: dx },
-        { translateY: dy },
-        { scaleX: 0.985 },
-        { scaleY: 0.992 },
-      ],
-    };
-  }, [depthMultiplier, isDark, pressDepth, tiltEnabled]);
-
-  const lightContactShadowStyle = useAnimatedStyle(() => {
-    if (isDark) {
-      return { opacity: 0 };
-    }
-    const p = pressDepth ? pressDepth.value : 0;
-    const lift = Math.max(0.35, 1 - p * 0.5) * depthMultiplier;
-    const dx = tiltEnabled ? -depth.tiltX.value * 1.8 * lift : 0;
-    const dy = 2.0 * lift;
-    return {
-      opacity: 0.085 * lift,
-      transform: [{ translateX: dx }, { translateY: dy }],
-    };
-  }, [depthMultiplier, isDark, pressDepth, tiltEnabled]);
-
-  const borderColor = isDark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(20, 21, 24, 0.095)';
+  const borderColor = isDark ? 'rgba(255, 255, 255, 0.075)' : palette.border;
+  const lightBoxShadow =
+    depthMultiplier >= 0.85
+      ? LIGHT_PAPER_BOX_SHADOW_PRIMARY
+      : LIGHT_PAPER_BOX_SHADOW_SECONDARY;
   const specularInset = Math.max(10, Math.round(radius * 0.48));
 
   return (
     <View testID={testID} style={[styles.outerHost, { borderRadius: radius }, style]}>
-      {/* Daylight Paper dual-pass architectural directional shadow (elevation: 0 strictly!) */}
-      {!isDark ? (
-        <>
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.fullFill,
-              styles.shadowLayer,
-              {
-                borderRadius: radius + 1,
-                backgroundColor: '#262018',
-              },
-              lightFarShadowStyle,
-            ]}
-          />
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              styles.fullFill,
-              styles.shadowLayer,
-              {
-                borderRadius: radius,
-                backgroundColor: '#1C1812',
-              },
-              lightContactShadowStyle,
-            ]}
-          />
-        </>
-      ) : null}
-
       <Animated.View
         style={[
           styles.surface,
@@ -146,6 +89,7 @@ export function DepthCard({
             borderRadius: radius,
             borderColor,
             backgroundColor: palette.surface,
+            boxShadow: isDark ? undefined : lightBoxShadow,
           },
           cardTransformStyle,
         ]}
@@ -188,9 +132,6 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-  },
-  shadowLayer: {
-    elevation: 0,
   },
   surface: {
     borderWidth: 1,

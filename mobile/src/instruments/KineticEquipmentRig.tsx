@@ -1690,6 +1690,24 @@ const KettlebellRigStage = React.memo(function KettlebellRigStage({
  * Root Component: KineticEquipmentRig (Calm ~136dp 3-Layer Recessed Bay)
  * ─────────────────────────────────────────────────────────────────────────── */
 
+function areKineticRigPropsEqual(
+  prev: KineticEquipmentRigProps,
+  next: KineticEquipmentRigProps
+): boolean {
+  return (
+    prev.exercise?.id === next.exercise?.id &&
+    prev.exercise?.name === next.exercise?.name &&
+    prev.exercise?.equipment === next.exercise?.equipment &&
+    prev.forcedArchetype === next.forcedArchetype &&
+    prev.weightKg === next.weightKg &&
+    prev.weightDisplay === next.weightDisplay &&
+    prev.unit === next.unit &&
+    prev.logPulseKey === next.logPulseKey &&
+    prev.muteSensory === next.muteSensory &&
+    prev.frameless === next.frameless
+  );
+}
+
 export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
   exercise,
   forcedArchetype,
@@ -1833,14 +1851,29 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
   );
 
   if (frameless) {
-    const compactBreakdown =
-      summary.chips.length > 0
-        ? `${summary.mathSummary} · ${summary.chips.map((c) => c.label).join(' · ')}`
-        : summary.mathSummary;
+    const compactChips =
+      solution.perSidePieces.length > 0
+        ? solution.perSidePieces
+            .map((p) => {
+              const label = Number.isInteger(p.weight)
+                ? String(p.weight)
+                : p.weight.toFixed(2).replace(/\.?0+$/, '');
+              return p.count > 1 ? `${p.count}×${label}` : label;
+            })
+            .join(' + ')
+        : summary.chips
+            .filter(
+              (c) => c.label !== '/ side' && c.label !== 'per horn' && c.label !== 'on chain'
+            )
+            .map((c) => c.label)
+            .join(' · ');
+    const compactBreakdown = compactChips
+      ? `${summary.mathSummary} · ${compactChips}`
+      : summary.mathSummary;
     return (
       <Pressable
         onPress={() => {
-          tactile.glide(!breakdownExpanded);
+          tactile.navTap();
           setBreakdownExpanded((prev) => !prev);
         }}
         accessibilityRole="button"
@@ -1871,7 +1904,7 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
           >
             {breakdownExpanded
               ? `${summary.apparatusLabel} · ${compactBreakdown}`
-              : `${summary.mathSummary}${summary.chips.length > 0 ? ` · ${summary.chips[0].label}` : ''}`}
+              : compactBreakdown}
           </Text>
         </View>
       </Pressable>
@@ -1959,7 +1992,7 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
       </View>
     </RecessedWell>
   );
-});
+}, areKineticRigPropsEqual);
 
 const styles = StyleSheet.create({
   framelessContainer: {

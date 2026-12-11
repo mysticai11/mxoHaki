@@ -1813,7 +1813,100 @@ void (async () => {
     }
   );
 
-  console.log(`\nSummary: ${passed}/51 passed, ${failed} failed.\n`);
+  scenario(
+    52,
+    'Round A2.2: Exact 6-exercise real gym note parses all 6 lifts, RIR/rri, rod math, and split load/rep lines cleanly',
+    () => {
+      const realNote = `incline dumbbell press
+10 kg 12 rep 3 rir 2 sets
+seated chest press machine
+30 kg 8 reps 1 rir
+wide grip lat pulldown
+40 kg 8 rep 2 rir
+40 kg 10 rep failure
+machine lateral raises
+5 kg (2.5kg plate each side)
+15,13,10 reps 1-2rir 3sets
+curled z bar bicep curls
+Rod + 2.5kg each side
+1 set
+11 reps 2 rir
+12 rep 1 rri
+overhead tricep extensions
+2 sets 10 reps 30 kg`;
+
+      const res = parseWorkoutTextOffline({
+        rawText: realNote,
+        defaultUnit: 'kg',
+        anchorDateKey: '2026-04-10',
+      });
+
+      assert.equal(res.sessions.length, 1);
+      const exs = res.sessions[0]!.exercises;
+      assert.equal(exs.length, 6, `Expected all 6 exercises, got ${exs.length}`);
+      assert.equal(res.unparsedNotes.length, 0, `Expected 0 skipped lines, got: ${res.unparsedNotes.join(' | ')}`);
+
+      // 1. Incline Dumbbell Press -> 2 sets (NOT 3 sets from "3 rir"!)
+      assert.equal(exs[0]!.sets.length, 2);
+      assert.deepEqual(
+        exs[0]!.sets.map((s) => [s.weightKg, s.reps, s.rir]),
+        [
+          [10, 12, 3],
+          [10, 12, 3],
+        ]
+      );
+
+      // 2. Seated Chest Press Machine -> 1 set (30 kg × 8, RIR 1)
+      assert.equal(exs[1]!.sets.length, 1);
+      assert.deepEqual(
+        [exs[1]!.sets[0]!.weightKg, exs[1]!.sets[0]!.reps, exs[1]!.sets[0]!.rir],
+        [30, 8, 1]
+      );
+
+      // 3. Wide-Grip Lat Pulldown -> 2 sets (40×8 RIR 2, 40×10 failure / RIR 0)
+      assert.equal(exs[2]!.sets.length, 2);
+      assert.deepEqual(
+        exs[2]!.sets.map((s) => [s.weightKg, s.reps, s.rir, s.setType]),
+        [
+          [40, 8, 2, 'working'],
+          [40, 10, 0, 'failure'],
+        ]
+      );
+
+      // 4. Machine Lateral Raises -> 3 sets (15, 13, 10 reps at 5 kg, RIR 2 from 1-2rir)
+      assert.equal(exs[3]!.sets.length, 3);
+      assert.deepEqual(
+        exs[3]!.sets.map((s) => [s.weightKg, s.reps, s.rir]),
+        [
+          [5, 15, 2],
+          [5, 13, 2],
+          [5, 10, 2],
+        ]
+      );
+
+      // 5. EZ-Bar Bicep Curl ("curled z bar bicep curls") -> 2 sets at 15 kg (10kg rod + 2.5kg × 2), 11 @ RIR 2 & 12 @ RIR 1
+      assert.equal(exs[4]!.sets.length, 2);
+      assert.deepEqual(
+        exs[4]!.sets.map((s) => [s.weightKg, s.reps, s.rir]),
+        [
+          [15, 11, 2],
+          [15, 12, 1],
+        ]
+      );
+
+      // 6. Overhead Tricep Extensions -> 2 sets (30 kg × 10)
+      assert.equal(exs[5]!.sets.length, 2);
+      assert.deepEqual(
+        exs[5]!.sets.map((s) => [s.weightKg, s.reps]),
+        [
+          [30, 10],
+          [30, 10],
+        ]
+      );
+    }
+  );
+
+  console.log(`\nSummary: ${passed}/52 passed, ${failed} failed.\n`);
   if (failed > 0) {
     process.exit(1);
   }

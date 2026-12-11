@@ -408,7 +408,7 @@ export function SplitBalanceDiffSheet({
               </Pressable>
             </View>
           ) : (
-            pickerResults.map((ex) => (
+            pickerResults.map((ex, idx) => (
               <Pressable
                 key={ex.id}
                 onPress={() => handlePickExercise(ex.id)}
@@ -416,7 +416,8 @@ export function SplitBalanceDiffSheet({
                 accessibilityLabel={`Select ${ex.name}`}
                 style={[
                   styles.pickerRow,
-                  { backgroundColor: palette.surface, borderColor: palette.border },
+                  idx < pickerResults.length - 1 && styles.rowHairlineBottom,
+                  { borderBottomColor: palette.borderSubtle },
                 ]}
               >
                 <View style={styles.flexMin}>
@@ -433,7 +434,7 @@ export function SplitBalanceDiffSheet({
                     {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
                   </Text>
                 </View>
-                <Plus size={16} strokeWidth={2} color={palette.accentBright} />
+                <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
               </Pressable>
             ))
           )}
@@ -586,7 +587,7 @@ export function SplitBalanceDiffSheet({
                 <Pressable
                   key={opt.id}
                   onPress={() => {
-                    tactile.scrubDetent(0.5, 1);
+                    tactile.navTap();
                     setCommitError(null);
                     setOverrideStyle(opt.id);
                   }}
@@ -595,15 +596,15 @@ export function SplitBalanceDiffSheet({
                   style={[
                     styles.styleChip,
                     {
-                      backgroundColor: active ? palette.accentSoft : palette.surface,
-                      borderColor: active ? palette.accentBorder : palette.border,
+                      backgroundColor: active ? palette.textPrimary : palette.surface,
+                      borderColor: active ? palette.textPrimary : palette.borderSubtle,
                     },
                   ]}
                 >
                   <Text
                     style={[
                       styles.styleChipText,
-                      { color: active ? palette.accentBright : palette.textSecondary },
+                      { color: active ? palette.bg : palette.textSecondary },
                     ]}
                   >
                     {opt.shortLabel}
@@ -703,18 +704,19 @@ export function SplitBalanceDiffSheet({
               </Pressable>
             </View>
 
-            <View style={styles.dayLiftList}>
+            <View style={[styles.dayLiftList, { borderTopColor: palette.borderSubtle }]}>
               {dayDiff.proposedLifts.map((lift, liftIdx) => {
                 const def = getExerciseById(lift.exerciseId, customExercises);
                 const exName = def?.name ?? lift.exerciseId;
+                const isLast = liftIdx === dayDiff.proposedLifts.length - 1;
                 return (
                   <View
                     key={`${dayDiff.dayId}-${lift.exerciseId}-${liftIdx}`}
                     style={[
                       styles.liftDiffRow,
+                      !isLast && styles.rowHairlineBottom,
                       {
-                        backgroundColor: palette.well,
-                        borderColor: palette.border,
+                        borderBottomColor: palette.borderSubtle,
                       },
                     ]}
                   >
@@ -1021,17 +1023,18 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   dayLiftList: {
-    gap: 8,
+    borderTopWidth: 1,
   },
   liftDiffRow: {
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 11,
-    paddingVertical: 9,
+    paddingHorizontal: 2,
+    paddingVertical: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
+  },
+  rowHairlineBottom: {
+    borderBottomWidth: 1,
   },
   liftName: {
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
@@ -1115,13 +1118,10 @@ const styles = StyleSheet.create({
   pickerList: {
     paddingHorizontal: 18,
     paddingBottom: 24,
-    gap: 8,
   },
   pickerRow: {
-    borderRadius: 13,
-    borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
+    paddingHorizontal: 2,
+    paddingVertical: 13,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',

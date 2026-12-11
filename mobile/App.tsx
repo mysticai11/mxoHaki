@@ -435,7 +435,7 @@ export default function App(): React.ReactElement | null {
         const rest = useActiveSessionStore.getState().restTimer;
         if (rest.endsAtMs !== null && !rest.acknowledged) {
           reconcileRestTimerOnForeground(rest.endsAtMs, () => {
-            tactile.setLatch(0.9, true);
+            tactile.restComplete();
           });
         }
       }

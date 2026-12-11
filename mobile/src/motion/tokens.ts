@@ -60,16 +60,16 @@ export const SPRING_PRESETS = {
 
   /** Elastic recoil for flywheel coast boundary or button commit punch */
   recoil: {
-    stiffness: 500,
-    damping: 24,
-    mass: 0.78,
+    stiffness: 360,
+    damping: 26,
+    mass: 0.85,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Critically-damped zero-bounce settle for PhysicsSheet and backdrop recession */
   settle: {
-    stiffness: 340,
-    damping: 34,
+    stiffness: 320,
+    damping: 28,
     mass: 0.9,
     overshootClamping: true,
     reduceMotion: ReduceMotion.System,

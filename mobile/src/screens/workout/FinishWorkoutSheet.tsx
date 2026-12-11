@@ -25,6 +25,7 @@ import {
 } from '../../domain';
 import { RecessedWell, TactileButton } from '../../kit';
 import { tactile } from '../../native/tactile';
+import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
 import {
@@ -43,6 +44,7 @@ export function FinishWorkoutSheet({
   onDiscarded,
 }: FinishWorkoutSheetProps): React.ReactElement | null {
   const { palette } = useTheme();
+  const { closePhase5SheetImmediate } = usePhase5Overlay();
   const activeSession = useActiveSessionStore((s) => s.activeSession);
   const finishWorkout = useActiveSessionStore((s) => s.finishWorkout);
   const discardWorkout = useActiveSessionStore((s) => s.discardWorkout);
@@ -119,7 +121,7 @@ export function FinishWorkoutSheet({
       });
 
       if (summary) {
-        onClose();
+        closePhase5SheetImmediate();
       } else {
         tactile.validationReject();
         setErrorMsg('Could not save workout. Check that at least 1 working set is logged.');
@@ -142,7 +144,7 @@ export function FinishWorkoutSheet({
     try {
       tactile.hydraulicRelease();
       await discardWorkout();
-      onClose();
+      closePhase5SheetImmediate();
       onDiscarded();
     } catch (err) {
       tactile.validationReject();

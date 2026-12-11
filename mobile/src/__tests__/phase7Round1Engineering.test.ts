@@ -34,6 +34,7 @@ import {
 } from '../domain/textImport/fuzzyMatcher';
 import { parseWorkoutTextOffline } from '../domain/textImport/sessionSplitter';
 import type { ExerciseDefinition, WorkoutRecord } from '../domain/types';
+import type { DatabasePort } from '../data/databasePort';
 import { EXPORTED_APP_SETTING_KEYS, VaultRepository } from '../data/vaultRepository';
 import { createWebMemoryDatabase } from '../data/webMemoryDatabase';
 import { isManagedMediaUri, MAX_IMPORT_BYTES } from '../native/files';
@@ -809,8 +810,8 @@ async function runSuite(): Promise<void> {
     assert.equal(TACTILE_AUDIO_MODE.playsInSilentMode, false);
 
     assert.equal(resolveTactileVolume(1.0, 'off'), 0);
-    assert.equal(resolveTactileVolume(1.0, 'subtle'), 0.62);
-    assert.equal(resolveTactileVolume(1.0, 'crisp'), 1.0);
+    assert.equal(resolveTactileVolume(1.0, 'subtle'), 0.45);
+    assert.equal(resolveTactileVolume(1.0, 'crisp'), 0.78);
     assert.ok(resolveTactileRate(1.5, 0) < resolveTactileRate(0.75, 0), 'Heavier mass should pitch lower');
     assert.ok(resolveTactileRate(1.0, 1) > resolveTactileRate(1.0, -1), 'Upward scrub should pitch higher');
     assert.equal(shouldGateHaptic(1000, 1020, 24), true);
@@ -930,7 +931,132 @@ async function runSuite(): Promise<void> {
     assert.equal(playLog.filter((e) => e.slot === 'steel_latch').length, latchCountBefore);
     assert.equal(hapticLog.includes('heavy'), false);
 
+    // Round A1.3: glide & navTap emit zero audio (soft haptic only), and restComplete NEVER fires pr_chime
+    fakeNow += 200;
+    const playCountBeforeNav = playLog.length;
+    tactile.glide(true);
+    fakeNow += 100;
+    tactile.navTap();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(playLog.length, playCountBeforeNav, 'glide and navTap must be haptic-only (zero audio)');
+
+    const prChimeCountBeforeRest = playLog.filter((e) => e.slot === 'pr_chime').length;
+    const tickCountBeforeRest = playLog.filter((e) => e.slot === 'detent_tick').length;
+    fakeNow += 200;
+    tactile.restComplete();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(
+      playLog.filter((e) => e.slot === 'pr_chime').length,
+      prChimeCountBeforeRest,
+      'restComplete must NEVER trigger pr_chime'
+    );
+    assert.equal(
+      playLog.filter((e) => e.slot === 'detent_tick').length,
+      tickCountBeforeRest + 1,
+      'restComplete plays a single gentle detent tick'
+    );
+
     resetTactileStateForTest();
+  });
+
+  await test('Round A2.1: empty-DB import with PR recompute succeeds with zero UNIQUE constraint errors when FK cascade is off', async () => {
+    const baseDb = createWebMemoryDatabase();
+    // Simulate Android expo-sqlite withExclusiveTransactionAsync where PRAGMA foreign_keys defaults OFF:
+    // intercept DELETE FROM workouts WHERE id = ? so it does NOT cascade, proving VaultRepository's
+    // explicit child deletes are what prevent UNIQUE constraint failed: workout_exercises.id!
+    const nonCascadingDb: DatabasePort = {
+      exec: (sql) => baseDb.exec(sql),
+      run: async (sql, params) => baseDb.run(sql, params),
+      getAll: (sql, params) => baseDb.getAll(sql, params),
+      getFirst: (sql, params) => baseDb.getFirst(sql, params),
+      close: () => baseDb.close(),
+      withTransaction: async (fn) =>
+        baseDb.withTransaction(async (tx) => {
+          const explicitDeletesSeen: string[] = [];
+          const wrappedTx: DatabasePort = {
+            ...tx,
+            run: async (sql, params) => {
+              const q = sql.replace(/\s+/g, ' ').trim();
+              if (q.startsWith('DELETE FROM workout_sets')) {
+                explicitDeletesSeen.push('sets');
+              } else if (q.startsWith('DELETE FROM workout_exercises')) {
+                explicitDeletesSeen.push('exercises');
+              } else if (q.startsWith('DELETE FROM workouts WHERE id = ?')) {
+                // Fail loudly if workouts was deleted without prior explicit child deletes
+                assert.ok(
+                  explicitDeletesSeen.includes('sets') && explicitDeletesSeen.includes('exercises'),
+                  'saveWorkoutWithDb must explicitly delete workout_sets and workout_exercises before workouts'
+                );
+              }
+              return tx.run(sql, params);
+            },
+          };
+          return fn(wrappedTx);
+        }),
+    };
+
+    const repo = new VaultRepository(nonCascadingDb);
+    const profile = await repo.ensureDefaultProfile();
+
+    const importedWorkout: WorkoutRecord = {
+      id: 'w_imp_first_001',
+      dateKey: '2026-04-10',
+      name: 'Imported Workout',
+      programId: null,
+      programDayId: null,
+      startTime: '2026-04-10T17:15:00.000Z',
+      endTime: '2026-04-10T18:00:00.000Z',
+      durationMinutes: 45,
+      notes: '',
+      exercises: [
+        {
+          id: 'ex_1',
+          exerciseId: 'lat_pulldown',
+          name: 'Wide-Grip Lat Pulldown',
+          primaryMuscle: 'back',
+          secondaryMuscle: 'biceps',
+          equipment: 'cable',
+          bodyweight: false,
+          sets: [
+            {
+              id: 's_1',
+              setNumber: 1,
+              weightKg: 40,
+              reps: 8,
+              setType: 'working',
+              isCompleted: true,
+              rir: 2,
+              effortSelected: true,
+              isPR: false,
+            },
+            {
+              id: 's_2',
+              setNumber: 2,
+              weightKg: 40,
+              reps: 10,
+              setType: 'failure',
+              isCompleted: true,
+              rir: 0,
+              effortSelected: true,
+              isPR: false,
+            },
+          ],
+        },
+      ],
+    };
+
+    const resultWorkouts = await repo.commitImportedWorkoutsTransaction({
+      profileId: profile.id,
+      workouts: [importedWorkout],
+    });
+    assert.equal(resultWorkouts.length, 1);
+    assert.equal(resultWorkouts[0]!.exercises[0]!.sets.length, 2);
+    // Verify PR recompute updated set flags cleanly inside the same transaction without UNIQUE crash
+    assert.equal(
+      resultWorkouts[0]!.exercises[0]!.sets.some((s) => s.isPR),
+      true,
+      'First imported workout should mark its best set as PR cleanly'
+    );
   });
 
   console.log(`\n[PASS] Phase 7 Round 1 suite passed (${passed} checks)\n`);

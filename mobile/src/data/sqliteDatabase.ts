@@ -333,6 +333,12 @@ export function createExpoSqliteDatabase(rawDb: SQLiteDatabase): DatabasePort {
       return enqueue(async () => {
         let output!: T;
         await rawDb.withExclusiveTransactionAsync(async (txn) => {
+          try {
+            await txn.execAsync('PRAGMA foreign_keys = ON;');
+          } catch {
+            // Safe fallback if driver/SQLite rejects PRAGMA inside active transaction;
+            // explicit child DELETE statements in VaultRepository guarantee integrity.
+          }
           const txPort = createTransactionScopedPort(txn);
           output = await fn(txPort);
         });

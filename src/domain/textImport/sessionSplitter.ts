@@ -9,7 +9,14 @@ const LB_TO_KG = 1 / KG_TO_LB;
 import type { ExerciseDefinition, SetType, WeightUnit, WorkoutRecord } from '../types';
 import { flagDuplicateSessions } from './duplicateDetector';
 import { matchExerciseNameOffline } from './fuzzyMatcher';
-import { parseSetLine, splitInlineExerciseAndSets } from './setGrammar';
+import {
+  parseCarriedLoadLine,
+  parseRepOnlyLineWithCarriedLoad,
+  parseSetLine,
+  parseStandaloneSetCountLine,
+  splitInlineExerciseAndSets,
+  type CarriedLoadSpec,
+} from './setGrammar';
 import type { ParsedExerciseBlock, ParsedSession, ParsedSet, ParseResult } from './types';
 
 const MONTH_MAP: Readonly<Record<string, number>> = {
@@ -497,9 +504,12 @@ export function parseWorkoutTextOffline(params: {
     readonly id: string;
     readonly rawName: string;
     readonly match: ReturnType<typeof matchExerciseNameOffline>;
+    carriedLoad: CarriedLoadSpec | null;
+    pendingSetCount: number | null;
     sets: ParsedSet[];
   } | null = null;
   let exCounter = 1;
+  let setLineCounter = 1;
 
   const ensureSession = () => {
     if (!currentSession) {
@@ -565,12 +575,59 @@ export function parseWorkoutTextOffline(params: {
       continue;
     }
 
-    // 2. Check if line is purely a set line belonging to the active exercise
+    // 2. Check if line belongs to the active exercise (full set line, carried load/rod math, standalone set count, or carried-load rep line)
     if (currentExercise) {
-      const pureSets = parseSetLine(stripLeadingNoise(trimmed), defaultUnit, `ps_${exCounter}`);
+      const strippedLine = stripLeadingNoise(trimmed);
+      const pureSets = parseSetLine(
+        strippedLine,
+        defaultUnit,
+        `ps_${exCounter}_${setLineCounter++}`,
+      );
       if (pureSets.length > 0) {
         currentExercise.sets.push(...pureSets);
+        const lastWithWeight = [...pureSets]
+          .reverse()
+          .find((s) => s.displayWeight !== null && s.weightKg !== null);
+        if (lastWithWeight && lastWithWeight.displayWeight !== null && lastWithWeight.weightKg !== null) {
+          currentExercise.carriedLoad = {
+            displayWeight: lastWithWeight.displayWeight,
+            weightKg: lastWithWeight.weightKg,
+            unit: lastWithWeight.unit,
+          };
+        }
+        currentExercise.pendingSetCount = null;
         continue;
+      }
+
+      const carriedLoad = parseCarriedLoadLine(
+        strippedLine,
+        defaultUnit,
+        `${currentExercise.rawName} ${currentExercise.match.exerciseName}`,
+      );
+      if (carriedLoad) {
+        currentExercise.carriedLoad = carriedLoad;
+        continue;
+      }
+
+      const standaloneSetCount = parseStandaloneSetCountLine(strippedLine);
+      if (standaloneSetCount !== null) {
+        currentExercise.pendingSetCount = standaloneSetCount;
+        continue;
+      }
+
+      if (currentExercise.carriedLoad) {
+        const carriedSets = parseRepOnlyLineWithCarriedLoad(
+          strippedLine,
+          currentExercise.carriedLoad,
+          currentExercise.pendingSetCount,
+          `ps_${exCounter}_${setLineCounter++}`,
+        );
+        if (carriedSets.length > 0) {
+          currentExercise.sets.push(...carriedSets);
+          // Consume pendingSetCount once while preserving carriedLoad for subsequent rep lines
+          currentExercise.pendingSetCount = null;
+          continue;
+        }
       }
     }
 
@@ -649,6 +706,8 @@ export function parseWorkoutTextOffline(params: {
         id: `ex_${exCounter++}`,
         rawName: cleaned,
         match,
+        carriedLoad: null,
+        pendingSetCount: null,
         sets: [],
       };
     } else {
