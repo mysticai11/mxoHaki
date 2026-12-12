@@ -25,9 +25,12 @@ import {
 import { Check, ChevronRight } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  Easing,
   interpolate,
+  ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
+  withSequence,
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
@@ -67,6 +70,10 @@ export function SlideToLogBar({
   const dragXSV = useSharedValue<number>(0);
   const pressSV = useSharedValue<number>(0);
   const crossedSnapSV = useSharedValue<number>(0);
+  const thumbSmearSV = useSharedValue<number>(0);
+  const impactXSV = useSharedValue<number>(150);
+  const impactScaleSV = useSharedValue<number>(0.3);
+  const impactOpacitySV = useSharedValue<number>(0);
   const commitLockUntilRef = useRef<number>(0);
 
   const maxTravel = Math.max(1, trackWidth - TRACK_PADDING * 2 - THUMB_SIZE);
@@ -130,9 +137,21 @@ export function SlideToLogBar({
         const maxX = Math.max(1, trackWidthSV.value - TRACK_PADDING * 2 - THUMB_SIZE);
         const clamped = Math.max(0, Math.min(maxX, e.translationX));
         dragXSV.value = clamped;
+        thumbSmearSV.value = Math.min(1, Math.abs(e.velocityX) / 1100);
         const progress = clamped / maxX;
         if (progress >= SNAP_THRESHOLD && crossedSnapSV.value === 0) {
           crossedSnapSV.value = 1;
+          impactXSV.value = TRACK_PADDING + clamped + THUMB_SIZE * 0.5;
+          impactScaleSV.value = 0.35;
+          impactScaleSV.value = withTiming(1.8, {
+            duration: 210,
+            easing: Easing.out(Easing.cubic),
+            reduceMotion: ReduceMotion.System,
+          });
+          impactOpacitySV.value = withSequence(
+            withTiming(1, { duration: 30, reduceMotion: ReduceMotion.System }),
+            withTiming(0, { duration: 185, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
+          );
           scheduleOnRN(fireMagneticSnap);
         } else if (progress < SNAP_THRESHOLD - 0.06 && crossedSnapSV.value === 1) {
           crossedSnapSV.value = 0;
@@ -151,6 +170,7 @@ export function SlideToLogBar({
         'worklet';
         crossedSnapSV.value = 0;
         dragXSV.value = withTiming(0, { duration: 150 });
+        thumbSmearSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
         pressSV.value = withSpring(0, SPRING_PRESETS.pressReleaseHeavy);
       });
 
@@ -158,13 +178,28 @@ export function SlideToLogBar({
       .enabled(!disabled)
       .maxDuration(500)
       .maxDistance(20)
-      .onBegin(() => {
+      .onBegin((e) => {
         'worklet';
         pressSV.value = withSpring(1, SPRING_PRESETS.pressDown);
+        impactXSV.value = Math.max(24, Math.min(trackWidthSV.value - 24, e.x));
+        impactScaleSV.value = 0.3;
+        impactScaleSV.value = withTiming(1.9, {
+          duration: 220,
+          easing: Easing.out(Easing.cubic),
+          reduceMotion: ReduceMotion.System,
+        });
+        impactOpacitySV.value = withSequence(
+          withTiming(1, { duration: 32, reduceMotion: ReduceMotion.System }),
+          withTiming(0, { duration: 195, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
+        );
       })
       .onEnd((_e, success) => {
         'worklet';
         if (success) {
+          thumbSmearSV.value = withSequence(
+            withTiming(0.85, { duration: 60, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System }),
+            withSpring(0, SPRING_PRESETS.pressReleaseQuick)
+          );
           scheduleOnRN(fireCommit);
         }
       })
@@ -182,8 +217,12 @@ export function SlideToLogBar({
     dragXSV,
     fireCommit,
     fireMagneticSnap,
+    impactOpacitySV,
+    impactScaleSV,
+    impactXSV,
     isCompleted,
     pressSV,
+    thumbSmearSV,
     trackWidthSV,
   ]);
 
@@ -192,15 +231,29 @@ export function SlideToLogBar({
     return {
       transform: [
         { translateY: p * 1.5 },
-        { scale: 1 - p * 0.022 },
+        { scaleX: 1 - p * 0.014 },
+        { scaleY: 1 - p * 0.028 },
       ],
     };
   });
 
-  const thumbAnimatedStyle = useAnimatedStyle(() => ({
+  const thumbAnimatedStyle = useAnimatedStyle(() => {
+    const smear = thumbSmearSV.value;
+    const snapBoost = crossedSnapSV.value === 1 ? 0.05 : 0;
+    return {
+      transform: [
+        { translateX: dragXSV.value },
+        { scaleX: 1 + smear * 0.14 + snapBoost },
+        { scaleY: 1 - smear * 0.09 + snapBoost },
+      ],
+    };
+  });
+
+  const tapImpactStyle = useAnimatedStyle(() => ({
+    opacity: impactOpacitySV.value,
     transform: [
-      { translateX: dragXSV.value },
-      { scale: 1 + (crossedSnapSV.value === 1 ? 0.05 : 0) },
+      { translateX: impactXSV.value - 26 },
+      { scale: impactScaleSV.value },
     ],
   }));
 
@@ -303,6 +356,19 @@ export function SlideToLogBar({
           />
         ) : null}
 
+        {/* Low-luminance Sakuga tap / magnetic latch impact mark */}
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.tapImpactMark,
+            {
+              borderColor: isDark ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.22)',
+              backgroundColor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.08)',
+            },
+            tapImpactStyle,
+          ]}
+        />
+
         {/* Center text prompt */}
         <Animated.View pointerEvents="none" style={[styles.centerLabelWrap, labelAnimatedStyle]}>
           <View style={styles.labelLine}>
@@ -394,6 +460,14 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     borderRadius: RADII.button - 1,
+  },
+  tapImpactMark: {
+    position: 'absolute',
+    left: 0,
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    borderWidth: 1,
   },
   thumb: {
     borderRadius: RADII.button - 3,

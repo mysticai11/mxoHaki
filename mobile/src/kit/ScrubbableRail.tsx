@@ -25,10 +25,14 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   cancelAnimation,
+  Easing,
   interpolateColor,
+  ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
+  withSequence,
   withSpring,
+  withTiming,
   type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
@@ -140,7 +144,7 @@ export function ScrubbableRail<T extends string>({
   accessibilityLabel,
   testID,
 }: ScrubbableRailProps<T>): React.ReactElement {
-  const { palette } = useTheme();
+  const { palette, isDark } = useTheme();
   const count = Math.max(1, options.length);
   const selectedIndex = Math.max(
     0,
@@ -155,6 +159,10 @@ export function ScrubbableRail<T extends string>({
   const thumbIndexSV = useSharedValue(selectedIndex);
   const lastDetentSV = useSharedValue(selectedIndex);
   const thumbPressSV = useSharedValue(0);
+  const smearSV = useSharedValue(0);
+  const impactXSV = useSharedValue(0);
+  const impactScaleSV = useSharedValue(0.35);
+  const impactOpacitySV = useSharedValue(0);
 
   const segWidth = trackWidth > 0 ? trackWidth / count : 0;
 
@@ -228,6 +236,8 @@ export function ScrubbableRail<T extends string>({
         thumbX.value = boundedX;
         const floatIndex = clampNumber(boundedX / sw, 0, count - 1);
         thumbIndexSV.value = floatIndex;
+        // Directional velocity smear proportional to horizontal scrub speed
+        smearSV.value = clampNumber(Math.abs(event.velocityX) / 1400, 0, 1);
 
         const nearest = Math.round(floatIndex);
         if (nearest !== lastDetentSV.value) {
@@ -249,6 +259,7 @@ export function ScrubbableRail<T extends string>({
         const targetIndex = clampNumber(Math.round(projectedX / sw), 0, count - 1);
         thumbX.value = withSpring(targetIndex * sw, SPRING_PRESETS.thumb);
         thumbIndexSV.value = withSpring(targetIndex, SPRING_PRESETS.thumb);
+        smearSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
         if (targetIndex !== lastDetentSV.value) {
           const dir: 1 | -1 = targetIndex > lastDetentSV.value ? 1 : -1;
           lastDetentSV.value = targetIndex;
@@ -259,6 +270,7 @@ export function ScrubbableRail<T extends string>({
       .onFinalize(() => {
         'worklet';
         thumbPressSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
+        smearSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
       });
 
     const tap = Gesture.Tap()
@@ -276,6 +288,34 @@ export function ScrubbableRail<T extends string>({
         if (w <= 0) return;
         const sw = w / count;
         const targetIndex = clampNumber(Math.floor(event.x / sw), 0, count - 1);
+        const jumpDist = Math.abs(targetIndex - lastDetentSV.value);
+        // Low-luminance tap impact mark at tapped segment center
+        impactXSV.value = targetIndex * sw + sw * 0.5;
+        impactScaleSV.value = 0.3;
+        impactScaleSV.value = withTiming(1.5, {
+          duration: 210,
+          easing: Easing.out(Easing.cubic),
+          reduceMotion: ReduceMotion.System,
+        });
+        impactOpacitySV.value = withSequence(
+          withTiming(1, { duration: 32, reduceMotion: ReduceMotion.System }),
+          withTiming(0, {
+            duration: 185,
+            easing: Easing.out(Easing.cubic),
+            reduceMotion: ReduceMotion.System,
+          })
+        );
+        // Directional smear-stretch pulse when thumb jumps across segments
+        if (jumpDist > 0) {
+          smearSV.value = withSequence(
+            withTiming(Math.min(1, 0.55 + jumpDist * 0.25), {
+              duration: 68,
+              easing: Easing.out(Easing.quad),
+              reduceMotion: ReduceMotion.System,
+            }),
+            withSpring(0, SPRING_PRESETS.pressReleaseQuick)
+          );
+        }
         thumbX.value = withSpring(targetIndex * sw, SPRING_PRESETS.thumb);
         thumbIndexSV.value = withSpring(targetIndex, SPRING_PRESETS.thumb);
         if (targetIndex !== lastDetentSV.value) {
@@ -296,8 +336,12 @@ export function ScrubbableRail<T extends string>({
     count,
     disabled,
     fireDetentFeedback,
+    impactOpacitySV,
+    impactScaleSV,
+    impactXSV,
     innerWidthSV,
     lastDetentSV,
+    smearSV,
     startThumbX,
     thumbIndexSV,
     thumbPressSV,
@@ -306,14 +350,23 @@ export function ScrubbableRail<T extends string>({
 
   const thumbAnimatedStyle = useAnimatedStyle(() => {
     const p = thumbPressSV.value;
+    const smear = smearSV.value;
     return {
       transform: [
         { translateX: thumbX.value },
-        { scaleX: 1 + p * 0.028 },
-        { scaleY: 1 - p * 0.055 },
+        { scaleX: 1 + p * 0.025 + smear * 0.13 },
+        { scaleY: 1 - p * 0.05 - smear * 0.07 },
       ],
     };
   });
+
+  const tapImpactStyle = useAnimatedStyle(() => ({
+    opacity: impactOpacitySV.value,
+    transform: [
+      { translateX: impactXSV.value - 20 },
+      { scale: impactScaleSV.value },
+    ],
+  }));
 
   const thumbHeight = Math.max(38, height - TRACK_PADDING * 2);
 
@@ -360,6 +413,19 @@ export function ScrubbableRail<T extends string>({
               </Animated.View>
             ) : null}
 
+            {/* Low-luminance Sakuga tap impact mark inside rail track */}
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.tapImpactMark,
+                {
+                  borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(28,25,21,0.10)',
+                  backgroundColor: isDark ? 'rgba(255,255,255,0.055)' : 'rgba(28,25,21,0.04)',
+                },
+                tapImpactStyle,
+              ]}
+            />
+
             <View style={styles.labelsRow} pointerEvents="box-none">
               {options.map((option, idx) => (
                 <SegmentLabel
@@ -394,6 +460,15 @@ const styles = StyleSheet.create({
     width: '100%',
     position: 'relative',
     justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  tapImpactMark: {
+    position: 'absolute',
+    left: 0,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1,
   },
   thumb: {
     position: 'absolute',

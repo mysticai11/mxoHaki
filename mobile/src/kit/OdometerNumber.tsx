@@ -27,6 +27,8 @@ import Animated, {
   ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
+  withSequence,
+  withSpring,
   withTiming,
 } from 'react-native-reanimated';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../theme';
@@ -58,6 +60,7 @@ const DigitDrum = React.memo(function DigitDrum({
   textStyle,
 }: DigitDrumProps): React.ReactElement {
   const offsetY = useSharedValue(-digit * cellHeight);
+  const smearSV = useSharedValue(0);
   const lastChangeMsRef = useRef<number>(0);
   const prevDigitRef = useRef<number>(digit);
 
@@ -65,34 +68,72 @@ const DigitDrum = React.memo(function DigitDrum({
     const targetY = -digit * cellHeight;
     if (prevDigitRef.current === digit) {
       cancelAnimation(offsetY);
+      cancelAnimation(smearSV);
       offsetY.value = targetY;
+      smearSV.value = 0;
       return;
     }
+    const delta = Math.abs(digit - prevDigitRef.current);
     prevDigitRef.current = digit;
     const now = Date.now();
     const isRapidBurst = now - lastChangeMsRef.current < 130;
     lastChangeMsRef.current = now;
 
     cancelAnimation(offsetY);
+    cancelAnimation(smearSV);
+    const smearPeak = isRapidBurst ? 0.45 : Math.min(1, 0.58 + delta * 0.08);
     if (isRapidBurst) {
-      // Snap cleanly on rapid stepping bursts so two digits never smear or overlap
+      // Crisp snap with tight vertical smear on rapid stepping bursts (zero half-digit garble)
       offsetY.value = withTiming(targetY, {
         duration: 55,
         easing: Easing.out(Easing.quad),
         reduceMotion: ReduceMotion.System,
       });
+      smearSV.value = withSequence(
+        withTiming(smearPeak, {
+          duration: 28,
+          easing: Easing.out(Easing.quad),
+          reduceMotion: ReduceMotion.System,
+        }),
+        withTiming(0, {
+          duration: 50,
+          easing: Easing.out(Easing.quad),
+          reduceMotion: ReduceMotion.System,
+        })
+      );
     } else {
       offsetY.value = withTiming(targetY, {
         duration: 145,
         easing: Easing.out(Easing.cubic),
         reduceMotion: ReduceMotion.System,
       });
+      // Sakuga vertical directional smear-snap (stretch on launch, crisp micro-recoil settle)
+      smearSV.value = withSequence(
+        withTiming(smearPeak, {
+          duration: 52,
+          easing: Easing.out(Easing.quad),
+          reduceMotion: ReduceMotion.System,
+        }),
+        withSpring(0, {
+          stiffness: 440,
+          damping: 26,
+          mass: 0.6,
+          reduceMotion: ReduceMotion.System,
+        })
+      );
     }
-  }, [digit, cellHeight, offsetY]);
+  }, [digit, cellHeight, offsetY, smearSV]);
 
-  const drumAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: offsetY.value }],
-  }));
+  const drumAnimatedStyle = useAnimatedStyle(() => {
+    const s = smearSV.value;
+    return {
+      transform: [
+        { translateY: offsetY.value },
+        { scaleY: 1 + s * 0.16 },
+        { scaleX: 1 - s * 0.065 },
+      ],
+    };
+  });
 
   return (
     <View style={[styles.digitViewport, { height: cellHeight }]}>

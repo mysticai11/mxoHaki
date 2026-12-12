@@ -1,15 +1,14 @@
 /**
- * HAKI Native Layer 0 — VolumetricDepthCanvas (Pure Declarative Skia 2.14)
+ * HAKI Native Layer 0 — VolumetricDepthCanvas (120 Hz GPU Skia SKSL Knurl-Grid + Seismic Force Field)
  *
- * Pure declarative Skia Layer-0 physics-reactive depth field:
- * - 100% declarative Skia (`<Canvas>`, `<Rect>`, `<Circle>`, `<RadialGradient>`, `<LinearGradient>`,
- *   `<Group>`) — ZERO `SkPicture`, `SkPathBuilder`, or `SkPaint` imperative allocations.
- * - Plane 1: Volumetric light field reacting to pager parallax, gravity tilt, scroll momentum,
- *   and subtle touch-point attraction.
- * - Plane 2: Concentric architectural cavity rings that breathe subtly with `impulseEnergy`
- *   and parallax smoothly on tilt & scroll.
- * - Plane 3: Subtle physics touch aura following `touchX/touchY` with `impulseEnergy` decay +
- *   kinetic anodized copper bloom & expanding hairline ring on set commits & PRs.
+ * Pure GPU Skia 2.14 RuntimeEffect Layer-0 architectural field:
+ * - Replaces legacy concentric rings with a 120 Hz GPU SKSL calibrated machined knurl-grid
+ *   (26dp Swiss pitch + major registration crosshairs) driven by pager parallax, gravity tilt,
+ *   and scroll momentum.
+ * - Live seismic force field: touch point subtly deflects nearby knurl intersections with
+ *   ~65% reduced low-luminance touch glow (tight ~54dp micro-field, peak alpha 0.05 dark / 0.035 light).
+ * - Kinetic anodized copper seismic wave crest radiates from `(bloomX, bloomY)` on set commits & PRs,
+ *   radially displacing and highlighting knurl ticks along the expanding wavefront.
  */
 
 import React, { useEffect } from 'react';
@@ -17,43 +16,131 @@ import { StyleSheet, useWindowDimensions } from 'react-native';
 import {
   Canvas,
   Circle,
+  Fill,
   Group,
-  LinearGradient,
   RadialGradient,
   Rect,
+  Shader,
+  Skia,
   vec,
 } from '@shopify/react-native-skia';
 import { useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { useTheme } from '../theme';
 import { useMotionDepth } from './MotionDepthProvider';
 
-const DARK_LIGHT_COLORS: string[] = ['rgba(52, 60, 80, 0.34)', 'rgba(11, 12, 15, 0.0)'];
-const LIGHT_SKYLIGHT_COLORS: string[] = ['#FFFEFA', '#F4F2EC', '#D8D1C3'];
-const DARK_RING_GRADIENT: string[] = [
-  'rgba(255, 255, 255, 0.115)',
-  'rgba(255, 255, 255, 0.02)',
-  'rgba(212, 135, 84, 0.08)',
-];
-const DARK_TOUCH_AURA_COLORS: string[] = [
-  'rgba(212, 135, 84, 0.20)',
-  'rgba(120, 138, 175, 0.08)',
-  'rgba(11, 12, 15, 0.0)',
-];
-const LIGHT_TOUCH_AURA_COLORS: string[] = [
-  'rgba(184, 93, 42, 0.14)',
-  'rgba(184, 93, 42, 0.04)',
-  'rgba(244, 242, 236, 0.0)',
-];
-const DARK_BLOOM_COLORS: string[] = [
-  'rgba(212, 135, 84, 1)',
-  'rgba(212, 135, 84, 0.24)',
-  'rgba(212, 135, 84, 0)',
-];
-const LIGHT_BLOOM_COLORS: string[] = [
-  'rgba(184, 93, 42, 1)',
-  'rgba(184, 93, 42, 0.22)',
-  'rgba(184, 93, 42, 0)',
-];
+const KNURL_GRID_SEISMIC_SKSL = `
+uniform float2 uRes;
+uniform float uIsDark;
+uniform float uPager;
+uniform float2 uTilt;
+uniform float uScroll;
+uniform float2 uTouch;
+uniform float uEnergy;
+uniform float2 uBloomPos;
+uniform float uBloomProg;
+uniform float uBloomInt;
+
+half4 main(float2 fragCoord) {
+  float2 res = max(uRes, float2(1.0, 1.0));
+  float minDim = min(res.x, res.y);
+  float maxDim = max(res.x, res.y);
+
+  // 1. Calibrated Swiss gallery skylight background (Dark Carbon vs Daylight Paper)
+  float2 lightCenter = float2(
+    res.x * 0.52 - (uPager - 0.5) * res.x * 0.34 - uTilt.x * 42.0,
+    res.y * 0.14 - uTilt.y * 28.0 + uScroll * 20.0
+  );
+  float lightDist = length(fragCoord - lightCenter) / (maxDim * 0.84);
+  float skyFalloff = clamp(1.0 - lightDist, 0.0, 1.0);
+  float skyCurve = skyFalloff * skyFalloff;
+
+  float3 darkBg = mix(float3(0.043, 0.047, 0.059), float3(0.118, 0.133, 0.173), skyCurve * 0.44);
+  float3 lightBg = mix(float3(0.894, 0.875, 0.835), float3(0.996, 0.992, 0.976), clamp(0.32 + skyFalloff * 0.68, 0.0, 1.0));
+  float3 col = mix(lightBg, darkBg, uIsDark);
+
+  // 2. Seismic displacement field (touch gravity well + expanding commit wavefront)
+  float2 toTouch = fragCoord - uTouch;
+  float distTouch = length(toTouch);
+  float2 touchDir = toTouch / max(distTouch, 0.001);
+  float touchWell = exp(-(distTouch * distTouch) / 14500.0) * uEnergy;
+  float2 disp = touchDir * (touchWell * 5.2);
+
+  float bloomR = 24.0 + uBloomProg * maxDim * 0.56;
+  float2 toBloom = fragCoord - uBloomPos;
+  float distBloom = length(toBloom);
+  float2 bloomDir = toBloom / max(distBloom, 0.001);
+  float waveBand = exp(-pow((distBloom - bloomR) / 28.0, 2.0));
+  float waveFade = (1.0 - uBloomProg * 0.82) * uBloomInt;
+  float seismicCrest = waveBand * waveFade;
+  disp += bloomDir * (seismicCrest * 7.5);
+
+  // 3. Calibrated 26dp machined knurl-grid with parallax & seismic deflection
+  float pitch = 26.0;
+  float2 gridShift = float2(
+    (uPager - 0.5) * res.x * 0.16 - uTilt.x * 16.0,
+    -uTilt.y * 12.0 - uScroll * 18.0
+  );
+  float2 p = fragCoord + gridShift - disp;
+  float2 cellId = floor(p / pitch);
+  float2 cellLocal = fract(p / pitch) * pitch - (pitch * 0.5);
+
+  float isMajorX = step(abs(mod(cellId.x, 4.0)), 0.1);
+  float isMajorY = step(abs(mod(cellId.y, 4.0)), 0.1);
+  float isMajor = isMajorX * isMajorY;
+
+  // Fine knurl micro-dot at every 26dp node + precision 3.6dp hairline cross at major 4x4 nodes
+  float dDot = length(cellLocal);
+  float minorDot = 1.0 - smoothstep(0.55, 1.35, dDot);
+  float crossH = (1.0 - smoothstep(0.38, 0.95, abs(cellLocal.y))) * (1.0 - smoothstep(3.0, 3.9, abs(cellLocal.x)));
+  float crossV = (1.0 - smoothstep(0.38, 0.95, abs(cellLocal.x))) * (1.0 - smoothstep(3.0, 3.9, abs(cellLocal.y)));
+  float majorCross = clamp(crossH + crossV, 0.0, 1.0) * isMajor;
+
+  // Subtle edge vignette so grid feels architectural rather than noisy wallpaper
+  float2 uvNorm = (fragCoord / res) * 2.0 - 1.0;
+  float edgeFade = clamp(1.0 - dot(uvNorm, uvNorm) * 0.28, 0.35, 1.0);
+  float knurlMask = max(minorDot * 0.65, majorCross) * edgeFade;
+
+  // Daylight Paper blind-debossed highlight offset on major knurl marks
+  float2 pHi = p - float2(1.0, 1.0);
+  float2 hiLocal = fract(pHi / pitch) * pitch - (pitch * 0.5);
+  float hiDot = (1.0 - smoothstep(0.55, 1.35, length(hiLocal))) * (1.0 - uIsDark) * edgeFade;
+
+  float3 darkKnurlInk = float3(0.84, 0.87, 0.94);
+  float3 lightKnurlInk = float3(0.18, 0.16, 0.13);
+  float3 knurlInk = mix(lightKnurlInk, darkKnurlInk, uIsDark);
+  float baseKnurlAlpha = mix(0.095, 0.082, uIsDark) + (isMajor * 0.045);
+
+  // Local knurl illumination strictly along touch field and seismic crest
+  float copperBoost = clamp(touchWell * 0.42 + seismicCrest * 0.92, 0.0, 1.0);
+  float3 copperInk = mix(float3(0.722, 0.365, 0.165), float3(0.831, 0.529, 0.329), uIsDark);
+  float3 finalKnurlInk = mix(knurlInk, copperInk, copperBoost);
+  float finalKnurlAlpha = knurlMask * (baseKnurlAlpha + copperBoost * 0.24);
+
+  col = mix(col, float3(1.0, 0.996, 0.988), hiDot * 0.24);
+  col = mix(col, finalKnurlInk, clamp(finalKnurlAlpha, 0.0, 0.48));
+
+  // 4. Low-luminance touch micro-glow (~65% reduced vs legacy 187dp aura)
+  float microGlow = exp(-(distTouch * distTouch) / 2900.0) * uEnergy;
+  float microGlowAlpha = microGlow * mix(0.034, 0.050, uIsDark);
+  col = mix(col, copperInk, microGlowAlpha);
+
+  // 5. Expanding hairline seismic crest ring on set commit / PR
+  float crestHairline = (1.0 - smoothstep(0.4, 1.8, abs(distBloom - bloomR))) * waveFade;
+  float crestFill = waveBand * waveFade * mix(0.045, 0.068, uIsDark);
+  col = mix(col, copperInk, clamp(crestFill + crestHairline * mix(0.32, 0.42, uIsDark), 0.0, 0.48));
+
+  // Keep slight ambient frame stability for subtle corner depth
+  float cornerVignette = clamp(length(fragCoord - res * 0.5) / (minDim * 1.15), 0.0, 1.0);
+  col *= mix(1.0, 0.985, cornerVignette * 0.35);
+
+  return half4(col, 1.0);
+}
+`;
+
+const KNURL_FIELD_EFFECT = Skia.RuntimeEffect.Make(KNURL_GRID_SEISMIC_SKSL);
+
+const FALLBACK_DARK_LIGHT_COLORS: string[] = ['rgba(52, 60, 80, 0.28)', 'rgba(11, 12, 15, 0.0)'];
+const FALLBACK_LIGHT_SKYLIGHT_COLORS: string[] = ['#FFFEFA', '#F4F2EC', '#E5DFD4'];
 
 export function VolumetricDepthCanvas(): React.ReactElement | null {
   const { width, height } = useWindowDimensions();
@@ -65,138 +152,50 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
   const safeW = Math.max(1, w);
   const safeH = Math.max(1, h);
 
-  // Mirror theme into a SharedValue so all Skia derivations stay hook-stable across rapid toggles
+  // Mirror theme into a SharedValue so shader uniforms stay hook-stable across rapid toggles
   const isDarkSV = useSharedValue(isDark ? 1 : 0);
   useEffect(() => {
     isDarkSV.value = isDark ? 1 : 0;
   }, [isDark, isDarkSV]);
 
-  // Plane 1: Volumetric light center (pager parallax + gravity tilt + touch/scroll physics)
-  const lightCenter = useDerivedValue(() => {
+  const shaderUniforms = useDerivedValue(() => {
     'worklet';
-    const pagerOffset = (depth.pagerProgress.value - 0.5) * safeW * 0.36;
-    const tx = -depth.tiltX.value * 44;
-    const ty = -depth.tiltY.value * 30;
-    const touchDriftX = ((depth.touchX.value / safeW) - 0.5) * 26 * depth.impulseEnergy.value;
-    const scrollDriftY = depth.scrollImpulse.value * 22;
-    return vec(
-      safeW * 0.52 - pagerOffset + tx + touchDriftX,
-      safeH * 0.16 + ty + scrollDriftY
-    );
+    return {
+      uRes: [safeW, safeH],
+      uIsDark: isDarkSV.value,
+      uPager: depth.pagerProgress.value,
+      uTilt: [depth.tiltX.value, depth.tiltY.value],
+      uScroll: depth.scrollImpulse.value,
+      uTouch: [depth.touchX.value, depth.touchY.value],
+      uEnergy: depth.impulseEnergy.value,
+      uBloomPos: [depth.bloomX.value * safeW, depth.bloomY.value * safeH],
+      uBloomProg: depth.bloomProgress.value,
+      uBloomInt: depth.bloomIntensity.value,
+    };
   }, [safeW, safeH]);
 
-  const lightRadius = useDerivedValue(() => {
+  // Fallback derived values strictly if RuntimeEffect is unavailable
+  const fallbackCenter = useDerivedValue(() => {
     'worklet';
-    return Math.max(safeW, safeH) * (0.78 + depth.impulseEnergy.value * 0.04);
+    return vec(safeW * 0.52, safeH * 0.16);
   }, [safeW, safeH]);
-
-  // Plane 2: Concentric architectural cavity rings reacting to gravity tilt, pager & touch energy
-  const ringCx = useDerivedValue(() => {
-    'worklet';
-    const pagerShift = (depth.pagerProgress.value - 0.5) * safeW * 0.18;
-    const touchPullX = ((depth.touchX.value / safeW) - 0.5) * 14 * depth.impulseEnergy.value;
-    return safeW * 0.5 - pagerShift + depth.tiltX.value * 18 + touchPullX;
-  }, [safeW]);
-
-  const ringCy = useDerivedValue(() => {
-    'worklet';
-    const scrollShift = depth.scrollImpulse.value * 16;
-    return safeH * 0.41 + depth.tiltY.value * 14 + scrollShift;
-  }, [safeH]);
-
-  const baseOuterR = Math.min(safeW, safeH) * 0.44;
-  const baseInnerR = Math.min(safeW, safeH) * 0.27;
-
-  const outerRingRadius = useDerivedValue(() => {
-    'worklet';
-    return baseOuterR * (1 + depth.impulseEnergy.value * 0.028);
-  }, [baseOuterR]);
-
-  const innerRingRadius = useDerivedValue(() => {
-    'worklet';
-    return baseInnerR * (1 - depth.impulseEnergy.value * 0.018);
-  }, [baseInnerR]);
-
-  // Daylight Paper dual-pass blind-debossed cotton-paper cavity wall offsets
-  const debossShadowCx = useDerivedValue(() => {
-    'worklet';
-    return ringCx.value - 1.15 - depth.tiltX.value * 1.1;
-  });
-
-  const debossShadowCy = useDerivedValue(() => {
-    'worklet';
-    return ringCy.value - 1.15 - depth.tiltY.value * 1.1;
-  });
-
-  const debossHighlightCx = useDerivedValue(() => {
-    'worklet';
-    return ringCx.value + 1.15 + depth.tiltX.value * 1.1;
-  });
-
-  const debossHighlightCy = useDerivedValue(() => {
-    'worklet';
-    return ringCy.value + 1.15 + depth.tiltY.value * 1.1;
-  });
-
-  const darkRingStart = useDerivedValue(() => {
-    'worklet';
-    return vec(ringCx.value - baseOuterR, ringCy.value - baseOuterR);
-  }, [baseOuterR]);
-
-  const darkRingEnd = useDerivedValue(() => {
-    'worklet';
-    return vec(ringCx.value + baseOuterR, ringCy.value + baseOuterR);
-  }, [baseOuterR]);
-
-  // Plane 2.5: Subtle live touch aura responding to finger contact & gesture velocity
-  const touchAuraCenter = useDerivedValue(() => {
-    'worklet';
-    return vec(depth.touchX.value, depth.touchY.value);
-  });
-
-  const touchAuraRadius = useDerivedValue(() => {
-    'worklet';
-    return 72 + depth.impulseEnergy.value * 115;
-  });
-
-  const touchAuraOpacity = useDerivedValue(() => {
-    'worklet';
-    return Math.max(0, Math.min(0.85, depth.impulseEnergy.value * 0.72));
-  });
-
-  // Plane 3: Kinetic anodized copper bloom + expanding hairline ring
-  const bloomCx = useDerivedValue(() => {
+  const fallbackRadius = Math.max(safeW, safeH) * 0.8;
+  const fallbackBloomCx = useDerivedValue(() => {
     'worklet';
     return depth.bloomX.value * safeW;
   }, [safeW]);
-
-  const bloomCy = useDerivedValue(() => {
+  const fallbackBloomCy = useDerivedValue(() => {
     'worklet';
     return depth.bloomY.value * safeH;
   }, [safeH]);
-
-  const bloomCenter = useDerivedValue(() => {
+  const fallbackBloomR = useDerivedValue(() => {
     'worklet';
-    return vec(bloomCx.value, bloomCy.value);
-  });
-
-  const bloomRadius = useDerivedValue(() => {
-    'worklet';
-    const maxR = Math.max(safeW, safeH) * 0.56;
-    return Math.max(8, 28 + depth.bloomProgress.value * maxR);
+    return Math.max(8, 24 + depth.bloomProgress.value * Math.max(safeW, safeH) * 0.56);
   }, [safeW, safeH]);
-
-  const bloomGlowOpacity = useDerivedValue(() => {
-    'worklet';
-    const scale = isDarkSV.value === 1 ? 0.26 : 0.19;
-    return Math.max(0, Math.min(0.45, depth.bloomIntensity.value * scale));
-  });
-
-  const bloomHairlineOpacity = useDerivedValue(() => {
+  const fallbackBloomOpacity = useDerivedValue(() => {
     'worklet';
     const fade = 1 - depth.bloomProgress.value * 0.85;
-    const scale = isDarkSV.value === 1 ? 0.55 : 0.45;
-    return Math.max(0, Math.min(0.68, depth.bloomIntensity.value * fade * scale));
+    return Math.max(0, Math.min(0.45, depth.bloomIntensity.value * fade * 0.42));
   });
 
   // Guard strictly AFTER all hook declarations
@@ -206,105 +205,31 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
 
   return (
     <Canvas style={styles.fullFill} pointerEvents="none">
-      {/* PLANE 1 — Single Active-Theme Volumetric Light Field */}
-      <Rect x={0} y={0} width={w} height={h}>
-        <RadialGradient
-          c={lightCenter}
-          r={lightRadius}
-          colors={isDark ? DARK_LIGHT_COLORS : LIGHT_SKYLIGHT_COLORS}
-        />
-      </Rect>
-
-      {/* PLANE 2 — Single Active-Theme Architectural Concentric Cavity Rings */}
-      {isDark ? (
-        <Group>
-          <Circle
-            cx={ringCx}
-            cy={ringCy}
-            r={outerRingRadius}
-            style="stroke"
-            strokeWidth={1.15}
-          >
-            <LinearGradient start={darkRingStart} end={darkRingEnd} colors={DARK_RING_GRADIENT} />
-          </Circle>
-          <Circle
-            cx={ringCx}
-            cy={ringCy}
-            r={innerRingRadius}
-            style="stroke"
-            strokeWidth={0.95}
-            color="rgba(255, 255, 255, 0.055)"
-          />
-        </Group>
+      {KNURL_FIELD_EFFECT ? (
+        <Fill>
+          <Shader source={KNURL_FIELD_EFFECT} uniforms={shaderUniforms} />
+        </Fill>
       ) : (
-        /* Preserved Daylight Paper Dual-Pass Blind-Debossed Cotton-Paper Cavity Rings */
         <Group>
-          <Circle
-            cx={debossShadowCx}
-            cy={debossShadowCy}
-            r={outerRingRadius}
-            style="stroke"
-            strokeWidth={1.25}
-            color="rgba(38, 32, 24, 0.13)"
-          />
-          <Circle
-            cx={debossHighlightCx}
-            cy={debossHighlightCy}
-            r={outerRingRadius}
-            style="stroke"
-            strokeWidth={1.25}
-            color="rgba(255, 255, 255, 0.94)"
-          />
-          <Circle
-            cx={debossShadowCx}
-            cy={debossShadowCy}
-            r={innerRingRadius}
-            style="stroke"
-            strokeWidth={1.0}
-            color="rgba(38, 32, 24, 0.095)"
-          />
-          <Circle
-            cx={debossHighlightCx}
-            cy={debossHighlightCy}
-            r={innerRingRadius}
-            style="stroke"
-            strokeWidth={1.0}
-            color="rgba(255, 255, 255, 0.88)"
-          />
+          <Rect x={0} y={0} width={w} height={h}>
+            <RadialGradient
+              c={fallbackCenter}
+              r={fallbackRadius}
+              colors={isDark ? FALLBACK_DARK_LIGHT_COLORS : FALLBACK_LIGHT_SKYLIGHT_COLORS}
+            />
+          </Rect>
+          <Group opacity={fallbackBloomOpacity}>
+            <Circle
+              cx={fallbackBloomCx}
+              cy={fallbackBloomCy}
+              r={fallbackBloomR}
+              style="stroke"
+              strokeWidth={1.1}
+              color={isDark ? 'rgba(212, 135, 84, 1)' : 'rgba(184, 93, 42, 1)'}
+            />
+          </Group>
         </Group>
       )}
-
-      {/* PLANE 2.5 — Subtle Physics Touch Aura */}
-      <Group opacity={touchAuraOpacity}>
-        <Circle cx={depth.touchX} cy={depth.touchY} r={touchAuraRadius}>
-          <RadialGradient
-            c={touchAuraCenter}
-            r={touchAuraRadius}
-            colors={isDark ? DARK_TOUCH_AURA_COLORS : LIGHT_TOUCH_AURA_COLORS}
-          />
-        </Circle>
-      </Group>
-
-      {/* PLANE 3 — Single Active-Theme Kinetic Anodized Copper Bloom + Expanding Ring */}
-      <Group opacity={bloomGlowOpacity}>
-        <Circle cx={bloomCx} cy={bloomCy} r={bloomRadius}>
-          <RadialGradient
-            c={bloomCenter}
-            r={bloomRadius}
-            colors={isDark ? DARK_BLOOM_COLORS : LIGHT_BLOOM_COLORS}
-          />
-        </Circle>
-      </Group>
-      <Group opacity={bloomHairlineOpacity}>
-        <Circle
-          cx={bloomCx}
-          cy={bloomCy}
-          r={bloomRadius}
-          style="stroke"
-          strokeWidth={1.2}
-          color={isDark ? 'rgba(212, 135, 84, 1)' : 'rgba(184, 93, 42, 1)'}
-        />
-      </Group>
     </Canvas>
   );
 }

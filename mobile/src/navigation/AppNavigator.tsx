@@ -139,8 +139,11 @@ function AnimatedDockTabButton({
   IconComponent,
   onPress,
 }: AnimatedDockTabButtonProps): React.ReactElement {
+  const { isDark } = useTheme();
   const pressSV = useSharedValue(0);
   const popSV = useSharedValue(1);
+  const impactScaleSV = useSharedValue(0.35);
+  const impactOpacitySV = useSharedValue(0);
 
   useEffect(() => {
     if (isSelected) {
@@ -153,15 +156,35 @@ function AnimatedDockTabButton({
 
   const animStyle = useAnimatedStyle(() => ({
     transform: [
-      { scale: (1 - pressSV.value * 0.09) * popSV.value },
+      { scaleX: (1 - pressSV.value * 0.06) * popSV.value },
+      { scaleY: (1 - pressSV.value * 0.11) * popSV.value },
       { translateY: pressSV.value * 1.2 },
     ],
+  }));
+
+  const impactStyle = useAnimatedStyle(() => ({
+    opacity: impactOpacitySV.value,
+    transform: [{ scale: impactScaleSV.value }],
   }));
 
   return (
     <Pressable
       onPressIn={() => {
         pressSV.value = withSpring(1, SPRING_PRESETS.pressDown);
+        impactScaleSV.value = 0.35;
+        impactScaleSV.value = withTiming(1.38, {
+          duration: 200,
+          easing: Easing.out(Easing.cubic),
+          reduceMotion: ReduceMotion.System,
+        });
+        impactOpacitySV.value = withSequence(
+          withTiming(1, { duration: 32, reduceMotion: ReduceMotion.System }),
+          withTiming(0, {
+            duration: 180,
+            easing: Easing.out(Easing.cubic),
+            reduceMotion: ReduceMotion.System,
+          })
+        );
       }}
       onPressOut={() => {
         pressSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
@@ -173,6 +196,17 @@ function AnimatedDockTabButton({
       accessibilityLabel={label}
       style={styles.tabButton}
     >
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.dockTapImpact,
+          {
+            borderColor: isDark ? 'rgba(255,255,255,0.13)' : 'rgba(28,25,21,0.09)',
+            backgroundColor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(28,25,21,0.04)',
+          },
+          impactStyle,
+        ]}
+      />
       <Animated.View style={[styles.tabButtonInner, animStyle]}>
         <IconComponent size={20} strokeWidth={isSelected ? 2.1 : 1.75} color={tint} />
         <Text
@@ -219,6 +253,7 @@ export function AppNavigator(): React.ReactElement {
   const prevTabIndexRef = React.useRef<number>(activeIndex);
   const prevDockWidthRef = React.useRef<number>(0);
   const pillXSV = useSharedValue(0);
+  const pillSmearSV = useSharedValue(0);
   const tabFadeSV = useSharedValue(1);
   const tabShiftSV = useSharedValue(0);
 
@@ -244,13 +279,15 @@ export function AppNavigator(): React.ReactElement {
     });
   }, [dockHidden, dockVisibleSV]);
 
-  // Drive concentric dock indicator, Layer 0 parallax & smooth directional tab glide
+  // Drive concentric dock indicator with Sakuga directional smear-stretch, Layer 0 parallax & tab glide
   useEffect(() => {
     const targetPager = activeIndex / Math.max(1, TABS.length - 1);
     motionDepth.pagerProgress.value = withSpring(targetPager, SPRING_PRESETS.settle);
 
-    const dir = activeIndex >= prevTabIndexRef.current ? 1 : -1;
-    if (prevTabIndexRef.current !== activeIndex) {
+    const prevIdx = prevTabIndexRef.current;
+    const travelSteps = Math.abs(activeIndex - prevIdx);
+    const dir = activeIndex >= prevIdx ? 1 : -1;
+    if (prevIdx !== activeIndex) {
       prevTabIndexRef.current = activeIndex;
       tabFadeSV.value = 0.72;
       tabShiftSV.value = dir * 12;
@@ -264,10 +301,22 @@ export function AppNavigator(): React.ReactElement {
     prevDockWidthRef.current = dockTrackWidth;
     if (wasUnmeasured) {
       pillXSV.value = activeIndex * segW;
+      pillSmearSV.value = 0;
     } else {
       pillXSV.value = withSpring(activeIndex * segW, SPRING_PRESETS.thumb);
+      if (travelSteps > 0) {
+        const peak = travelSteps > 1 ? 1.0 : 0.72;
+        pillSmearSV.value = withSequence(
+          withTiming(peak, {
+            duration: 72,
+            easing: Easing.out(Easing.quad),
+            reduceMotion: ReduceMotion.System,
+          }),
+          withSpring(0, SPRING_PRESETS.pressReleaseQuick)
+        );
+      }
     }
-  }, [activeIndex, dockTrackWidth, motionDepth.pagerProgress, pillXSV, tabFadeSV, tabShiftSV]);
+  }, [activeIndex, dockTrackWidth, motionDepth.pagerProgress, pillSmearSV, pillXSV, tabFadeSV, tabShiftSV]);
 
   // Register Tier-7 centralized Back priority: non-train tab -> switch back to train
   useEffect(() => {
@@ -311,9 +360,16 @@ export function AppNavigator(): React.ReactElement {
     transform: [{ translateY: interpolate(dockVisibleSV.value, [0, 1], [24, 0]) }],
   }));
 
-  const pillAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: pillXSV.value }],
-  }));
+  const pillAnimatedStyle = useAnimatedStyle(() => {
+    const smear = pillSmearSV.value;
+    return {
+      transform: [
+        { translateX: pillXSV.value },
+        { scaleX: 1 + smear * 0.14 },
+        { scaleY: 1 - smear * 0.08 },
+      ],
+    };
+  });
 
   const tabMotionStyle = useAnimatedStyle(() => ({
     opacity: tabFadeSV.value,
@@ -673,6 +729,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: 48,
+    borderRadius: PILL_RADIUS,
+    overflow: 'hidden',
+  },
+  dockTapImpact: {
+    position: 'absolute',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
   },
   tabButtonInner: {
     alignItems: 'center',

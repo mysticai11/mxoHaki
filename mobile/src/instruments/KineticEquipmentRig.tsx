@@ -270,6 +270,10 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
   const sagVal = useSharedValue(staticSag);
   const slideOffset = useSharedValue(0);
   const collarSlide = useSharedValue(0);
+  // Sakuga metallic barbell clack recoil: high-frequency micro-ringing + inner collar impact glint
+  const clackXSV = useSharedValue(0);
+  const clackYSV = useSharedValue(0);
+  const clackGlintSV = useSharedValue(0);
 
   const prevWeightRef = useRef<number>(currentWeight);
   const prevPulseRef = useRef<number>(logPulseKey);
@@ -293,10 +297,34 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
         }),
         withSpring(staticSag, SPRING_WHIP)
       );
+      // High-frequency iron plate clack recoil when plate meets sleeve collar
+      clackXSV.value = withDelay(
+        52,
+        withSequence(
+          withTiming(heavier ? -2.2 : 1.4, { duration: 28, reduceMotion: ReduceMotion.System }),
+          withTiming(heavier ? 1.1 : -0.7, { duration: 32, reduceMotion: ReduceMotion.System }),
+          withTiming(0, { duration: 48, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
+        )
+      );
+      clackYSV.value = withDelay(
+        52,
+        withSequence(
+          withTiming(heavier ? 1.35 : -0.6, { duration: 30, reduceMotion: ReduceMotion.System }),
+          withTiming(-0.45, { duration: 34, reduceMotion: ReduceMotion.System }),
+          withTiming(0, { duration: 50, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
+        )
+      );
+      clackGlintSV.value = withDelay(
+        48,
+        withSequence(
+          withTiming(0.62, { duration: 32, reduceMotion: ReduceMotion.System }),
+          withTiming(0, { duration: 150, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
+        )
+      );
     } else {
       sagVal.value = withSpring(staticSag, SPRING_IRON);
     }
-  }, [currentWeight, staticSag, sagVal, slideOffset, collarSlide]);
+  }, [currentWeight, staticSag, sagVal, slideOffset, collarSlide, clackXSV, clackYSV, clackGlintSV]);
 
   useEffect(() => {
     if (logPulseKey === prevPulseRef.current) return;
@@ -309,12 +337,28 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
       }),
       withSpring(staticSag, SPRING_WHIP)
     );
-  }, [logPulseKey, staticSag, sagVal]);
+    // Heavy rack-slam barbell clack recoil on set commit
+    clackXSV.value = withSequence(
+      withTiming(-2.8, { duration: 28, reduceMotion: ReduceMotion.System }),
+      withTiming(1.6, { duration: 34, reduceMotion: ReduceMotion.System }),
+      withTiming(-0.8, { duration: 34, reduceMotion: ReduceMotion.System }),
+      withTiming(0, { duration: 55, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
+    );
+    clackYSV.value = withSequence(
+      withTiming(2.1, { duration: 32, reduceMotion: ReduceMotion.System }),
+      withTiming(-0.9, { duration: 38, reduceMotion: ReduceMotion.System }),
+      withTiming(0, { duration: 60, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
+    );
+    clackGlintSV.value = withSequence(
+      withTiming(0.8, { duration: 36, reduceMotion: ReduceMotion.System }),
+      withTiming(0, { duration: 190, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
+    );
+  }, [logPulseKey, staticSag, sagVal, clackXSV, clackYSV, clackGlintSV]);
 
   const variant = solution.classification.barVariant ?? 'olympic';
   const shaftPathProps = useAnimatedProps<FabricAnimatedPathProps>(() => {
     'worklet';
-    const s = sagVal.value;
+    const s = sagVal.value + clackYSV.value * 0.45;
     if (variant === 'ez_bar') {
       return {
         d: `M 78 ${baseY} L 106 ${baseY} L 122 ${baseY - 7 + s * 0.55} L 142 ${baseY + 4 + s * 0.85} L 160 ${baseY + 4 + s} L 178 ${baseY + 4 + s * 0.85} L 198 ${baseY - 7 + s * 0.55} L 214 ${baseY} L 242 ${baseY}`,
@@ -332,7 +376,7 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
 
   const trapLowerPathProps = useAnimatedProps<FabricAnimatedPathProps>(() => {
     'worklet';
-    const s = sagVal.value;
+    const s = sagVal.value + clackYSV.value * 0.45;
     return {
       d: `M 104 ${baseY} L 126 ${baseY + 12 + s * 0.75} L 194 ${baseY + 12 + s * 0.75} L 216 ${baseY}`,
     };
@@ -340,7 +384,7 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
 
   const leftSleeveGroupProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
-    const dy = sagVal.value * 0.28;
+    const dy = sagVal.value * 0.28 + clackYSV.value * 0.4;
     const tilt = sagVal.value * 0.35;
     return {
       matrix: workletRotateAround(-tilt, 78, baseY, 0, dy),
@@ -349,7 +393,7 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
 
   const rightSleeveGroupProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
-    const dy = sagVal.value * 0.28;
+    const dy = sagVal.value * 0.28 + clackYSV.value * 0.4;
     const tilt = sagVal.value * 0.35;
     return {
       matrix: workletRotateAround(tilt, 242, baseY, 0, dy),
@@ -359,28 +403,35 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
   const leftPlatesProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
     return {
-      matrix: workletTranslate(-slideOffset.value, 0),
+      matrix: workletTranslate(-slideOffset.value - clackXSV.value, clackYSV.value * 0.35),
     };
   });
 
   const rightPlatesProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
     return {
-      matrix: workletTranslate(slideOffset.value, 0),
+      matrix: workletTranslate(slideOffset.value + clackXSV.value, clackYSV.value * 0.35),
     };
   });
 
   const leftCollarProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
     return {
-      matrix: workletTranslate(-collarSlide.value, 0),
+      matrix: workletTranslate(-collarSlide.value - clackXSV.value * 1.15, 0),
     };
   });
 
   const rightCollarProps = useAnimatedProps<FabricAnimatedGProps>(() => {
     'worklet';
     return {
-      matrix: workletTranslate(collarSlide.value, 0),
+      matrix: workletTranslate(collarSlide.value + clackXSV.value * 1.15, 0),
+    };
+  });
+
+  const collarImpactGlintProps = useAnimatedProps<FabricAnimatedLineProps>(() => {
+    'worklet';
+    return {
+      opacity: clackGlintSV.value,
     };
   });
 
@@ -526,6 +577,19 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
             />
           </AnimatedG>
         ) : null}
+
+        {hasPlates ? (
+          <AnimatedLine
+            animatedProps={collarImpactGlintProps}
+            x1={leftSleeveInnerX - 5.4}
+            y1={baseY - 12}
+            x2={leftSleeveInnerX - 5.4}
+            y2={baseY + 12}
+            stroke={metal.brassLight}
+            strokeWidth={1.4}
+            strokeLinecap="round"
+          />
+        ) : null}
       </AnimatedG>
 
       {/* RIGHT SLEEVE + PLATES + BRASS COLLAR */}
@@ -608,6 +672,19 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
               strokeWidth={0.9}
             />
           </AnimatedG>
+        ) : null}
+
+        {hasPlates ? (
+          <AnimatedLine
+            animatedProps={collarImpactGlintProps}
+            x1={rightSleeveInnerX + 5.4}
+            y1={baseY - 12}
+            x2={rightSleeveInnerX + 5.4}
+            y2={baseY + 12}
+            stroke={metal.brassLight}
+            strokeWidth={1.4}
+            strokeLinecap="round"
+          />
         ) : null}
 
         {capped.overflowCount > 0 ? (

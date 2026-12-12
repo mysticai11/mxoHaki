@@ -17,7 +17,7 @@
  *   centered 3-dot legend below figure, and clean 2-line muscle inspection bar below.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -37,15 +37,16 @@ import {
   Path as SkiaPath,
   Skia,
   useImage,
+  vec,
   type SkPath,
 } from '@shopify/react-native-skia';
 import { ChevronRight, RotateCw } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, {
+import {
   cancelAnimation,
   ReduceMotion,
   useAnimatedReaction,
-  useAnimatedStyle,
+  useDerivedValue,
   useSharedValue,
   withSpring,
   type WithSpringConfig,
@@ -82,9 +83,10 @@ const FRONT_LIGHT_PNG: ImageRequireSource = require('../assets/anatomy/front_lig
 const BACK_LIGHT_PNG: ImageRequireSource = require('../assets/anatomy/back_light.png');
 /* eslint-enable @typescript-eslint/no-require-imports */
 
+// Critically damped flip spring (zeta = damping / (2 * sqrt(stiffness * mass)) ≈ 1.01)
 const FLIP_SPRING: WithSpringConfig = {
-  stiffness: 220,
-  damping: 22,
+  stiffness: 260,
+  damping: 31,
   mass: 0.9,
   reduceMotion: ReduceMotion.System,
 };
@@ -202,9 +204,14 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   const { palette, isDark } = useTheme();
   const themeMode = isDark ? 'dark' : 'light';
 
-  // Preload BOTH front & back PNG plates for the active theme -> 0ms flip flash
-  const frontImage = useImage(isDark ? FRONT_DARK_PNG : FRONT_LIGHT_PNG);
-  const backImage = useImage(isDark ? BACK_DARK_PNG : BACK_LIGHT_PNG);
+  // Preload ALL 4 studio anatomy PNG plates unconditionally (0ms flip & 0ms theme-toggle flash)
+  const frontDarkImage = useImage(FRONT_DARK_PNG);
+  const backDarkImage = useImage(BACK_DARK_PNG);
+  const frontLightImage = useImage(FRONT_LIGHT_PNG);
+  const backLightImage = useImage(BACK_LIGHT_PNG);
+
+  const frontImage = isDark ? frontDarkImage : frontLightImage;
+  const backImage = isDark ? backDarkImage : backLightImage;
 
   const [visibleSide, setVisibleSide] = useState<AnatomySide>(initialSide);
   const [stageWidth, setStageWidth] = useState<number>(280);
@@ -262,44 +269,68 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
     flipDeg.value = withSpring(nextSide === 'back' ? 180 : 0, FLIP_SPRING);
   }, [flipDeg]);
 
-  const handleCanvasTap = useCallback(
-    (touchX: number, touchY: number) => {
-      const projected = projectTouchToAnatomyViewBox(touchX, touchY, imageRect, visibleSide);
-      if (!projected.insideImage) {
-        if (selectedMuscle !== null) {
-          tactile.navTap();
-          onSelectMuscle?.(null);
-        }
-        return;
-      }
+  // Ref-stabilize tap handler deps so RNGH Gesture.Exclusive NEVER tears down mid-drag at 90° swap
+  const tapStateRef = useRef({
+    imageRect,
+    visibleSide,
+    activeCompiledRegions,
+    selectedMuscle,
+    onSelectMuscle,
+    hideInspectorBar,
+  });
+  tapStateRef.current = {
+    imageRect,
+    visibleSide,
+    activeCompiledRegions,
+    selectedMuscle,
+    onSelectMuscle,
+    hideInspectorBar,
+  };
 
-      // 1. Exact Skia SkPath.contains(nx, ny) hit-test on visible face
-      let matchedId: AnatomyRegionId | null = null;
-      for (const entry of activeCompiledRegions) {
-        for (const p of entry.mainPaths) {
-          if (p.contains(projected.nx, projected.ny)) {
-            matchedId = entry.region.id;
-            break;
-          }
-        }
-        if (matchedId) break;
-      }
+  const handleCanvasTap = useCallback((touchX: number, touchY: number) => {
+    const {
+      imageRect: curRect,
+      visibleSide: curSide,
+      activeCompiledRegions: curRegions,
+      selectedMuscle: curSelected,
+      onSelectMuscle: curOnSelect,
+      hideInspectorBar: curHideInspector,
+    } = tapStateRef.current;
 
-      // 2. Tolerance fallback for slender muscles (forearms, calves)
-      if (!matchedId) {
-        matchedId = resolveAnatomyHitFallback(projected.nx, projected.ny, visibleSide);
-      }
-
-      if (matchedId) {
+    const projected = projectTouchToAnatomyViewBox(touchX, touchY, curRect, curSide);
+    if (!projected.insideImage) {
+      if (curSelected !== null) {
         tactile.navTap();
-        onSelectMuscle?.(matchedId === selectedMuscle && !hideInspectorBar ? null : matchedId);
-      } else if (selectedMuscle !== null) {
-        tactile.navTap();
-        onSelectMuscle?.(null);
+        curOnSelect?.(null);
       }
-    },
-    [imageRect, visibleSide, activeCompiledRegions, selectedMuscle, onSelectMuscle, hideInspectorBar]
-  );
+      return;
+    }
+
+    // 1. Exact Skia SkPath.contains(nx, ny) hit-test on visible face
+    let matchedId: AnatomyRegionId | null = null;
+    for (const entry of curRegions) {
+      for (const p of entry.mainPaths) {
+        if (p.contains(projected.nx, projected.ny)) {
+          matchedId = entry.region.id;
+          break;
+        }
+      }
+      if (matchedId) break;
+    }
+
+    // 2. Tolerance fallback for slender muscles (forearms, calves)
+    if (!matchedId) {
+      matchedId = resolveAnatomyHitFallback(projected.nx, projected.ny, curSide);
+    }
+
+    if (matchedId) {
+      tactile.navTap();
+      curOnSelect?.(matchedId === curSelected && !curHideInspector ? null : matchedId);
+    } else if (curSelected !== null) {
+      tactile.navTap();
+      curOnSelect?.(null);
+    }
+  }, []);
 
   const handleAccessibleMusclePress = useCallback(
     (muscleId: AnatomyRegionId) => {
@@ -309,7 +340,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
     [onSelectMuscle]
   );
 
-  // Scroll-safe horizontal pan (vertical scroll always wins) + tap hit-test
+  // Scroll-safe horizontal pan (vertical scroll always wins) + ref-stable tap hit-test
   const gesture = useMemo(() => {
     const pan = Gesture.Pan()
       .activeOffsetX([-10, 10])
@@ -320,10 +351,12 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
         dragStartDeg.value = flipDeg.value;
       })
       .onUpdate((e) => {
+        'worklet';
         const next = dragStartDeg.value + e.translationX * 0.72;
         flipDeg.value = Math.max(0, Math.min(180, next));
       })
       .onEnd((e) => {
+        'worklet';
         const projected = flipDeg.value + e.velocityX * 0.08;
         const target = projected >= 90 ? 180 : 0;
         const crossed = (dragStartDeg.value < 90 && target === 180) || (dragStartDeg.value >= 90 && target === 0);
@@ -337,6 +370,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       .maxDuration(260)
       .maxDistance(10)
       .onEnd((e, success) => {
+        'worklet';
         if (success) {
           scheduleOnRN(handleCanvasTap, e.x, e.y);
         }
@@ -345,15 +379,18 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
     return Gesture.Exclusive(pan, tap);
   }, [dragStartDeg, flipDeg, handleCanvasTap, notifyFlipHaptic]);
 
-  // Split-Node safe: rock-solid horizontal scaleX (1 -> 0.04 -> 1) midpoint swap
-  // avoids Android Fabric + Skia 3D rotateY surface clipping into a black void.
-  const flipAnimatedStyle = useAnimatedStyle(() => {
+  // Pure Skia GPU scaleX flip inside <Group> (zero outer Animated.View surface clipping)
+  const flipOrigin = useMemo(
+    () => vec(stageWidth / 2, stageHeight / 2),
+    [stageWidth, stageHeight]
+  );
+
+  const flipGroupTransform = useDerivedValue(() => {
+    'worklet';
     const raw = flipDeg.value;
     const rad = (raw * Math.PI) / 180;
     const sx = Math.max(0.04, Math.abs(Math.cos(rad)));
-    return {
-      transform: [{ scaleX: sx }],
-    };
+    return [{ scaleX: sx }];
   });
 
   const handleStageLayout = useCallback((e: LayoutChangeEvent) => {
@@ -446,12 +483,13 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
           style={[styles.stageShell, { height: stageHeight }]}
           onLayout={handleStageLayout}
         >
-          <Animated.View
-            style={[styles.flipSurface, flipAnimatedStyle]}
+          <View
+            style={styles.flipSurface}
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
           >
             <Canvas style={{ width: stageWidth, height: stageHeight }}>
+              <Group origin={flipOrigin} transform={flipGroupTransform}>
               {activeImage ? (
                 <Group>
                   {/* 1. Base Studio Sculpture PNG desaturated strictly to neutral monochrome before live fatigue passes */}
@@ -605,8 +643,9 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
                   )}
                 </Group>
               )}
+              </Group>
             </Canvas>
-          </Animated.View>
+          </View>
 
           {/* Invisible Accessible Per-Muscle Overlay Buttons for VoiceOver & TalkBack (UX-007) — ZERO floating visual callouts */}
           <View style={styles.a11yOverlay} pointerEvents="box-none">

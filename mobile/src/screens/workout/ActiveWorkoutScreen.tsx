@@ -88,6 +88,7 @@ import { classifyExerciseRig } from '../../domain/equipmentRig';
 import { KineticEquipmentRig } from '../../instruments';
 import {
   DepthCard,
+  OdometerNumber,
   RecessedWell,
   TactileButton,
   TactilePressable,
@@ -696,6 +697,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   const ctaShakeX = useSharedValue(0);
   const vernierProgressSV = useSharedValue(0);
   const vernierTrackWidthSV = useSharedValue(1);
+  const knurlVernierPhaseSV = useSharedValue(0);
 
   // Drag-scrub tracking for Hero Weight Input (worklet-safe flat SharedValues)
   const scrubStartMsSV = useSharedValue(0);
@@ -986,6 +988,10 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         dismissRestRef.current();
       }
       if (fireCue && clean !== prev) {
+        knurlVernierPhaseSV.value = withSpring(
+          knurlVernierPhaseSV.value + (clean > prev ? -10 : 10),
+          SPRING_PRESETS.pressReleaseQuick
+        );
         const now = Date.now();
         const isRapidBurst = now - lastNudgeAudioMsRef.current < 110;
         if (!isRapidBurst) {
@@ -1000,7 +1006,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         weightKg: clean > 0 ? nextKg : null,
       });
     },
-    [maxWeightDisplay, scheduleSetWrite, unit, weightStep]
+    [knurlVernierPhaseSV, maxWeightDisplay, scheduleSetWrite, unit, weightStep]
   );
 
   const stepWeightByDetents = useCallback(
@@ -1080,6 +1086,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         scrubLastXSV.value = e.translationX;
         scrubTravelSV.value = scrubTravelSV.value + Math.abs(dx);
         scrubAccumPxSV.value = scrubAccumPxSV.value + dx;
+        knurlVernierPhaseSV.value = knurlVernierPhaseSV.value + dx * 0.72;
         const detents = Math.trunc(scrubAccumPxSV.value / 14);
         if (detents !== 0) {
           scrubAccumPxSV.value = scrubAccumPxSV.value - detents * 14;
@@ -1102,6 +1109,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     return Gesture.Exclusive(pan, tap);
   }, [
     editingWeight,
+    knurlVernierPhaseSV,
     openDirectWeightEdit,
     scrubAccumPxSV,
     scrubDetentsSV,
@@ -1123,6 +1131,14 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         { translateX: -((1 - p) * w) / 2 },
         { scaleX: Math.max(0.0001, p) },
       ],
+    };
+  });
+
+  // Infinite cyclic GPU translation (mod 50dp = 5 ticks × 10dp pitch) for machined knurled vernier strip
+  const knurlVernierStripStyle = useAnimatedStyle(() => {
+    const wrapped = ((knurlVernierPhaseSV.value % 50) + 50) % 50 - 25;
+    return {
+      transform: [{ translateX: wrapped }],
     };
   });
 
@@ -1909,24 +1925,24 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               ) : null}
             </View>
 
-            {/* 3-Way Hero Weight Input (`48×48` ± buttons, horizontal drag-scrub, tap-to-type decimal pad) */}
+            {/* 3-Way Hero Weight Input (`48×48` ± buttons, horizontal drag-scrub + knurled vernier, tap-to-type) */}
             <View style={[styles.weightHeroWell, { backgroundColor: palette.well, borderColor: palette.border }]}>
-              <Pressable
+              <TactilePressable
                 onPressIn={() => startWeightHold(-1)}
                 onPressOut={stopHoldRepeat}
+                pressedScale={0.91}
                 accessibilityRole="button"
                 accessibilityLabel={`Decrease load by ${weightStep} ${unit}`}
-                style={({ pressed }) => [
+                contentStyle={[
                   styles.heroStepBtn,
                   {
                     backgroundColor: palette.surface,
                     borderColor: palette.borderStrong,
-                    opacity: pressed ? 0.72 : 1,
                   },
                 ]}
               >
                 <Minus size={20} strokeWidth={2.2} color={palette.textPrimary} />
-              </Pressable>
+              </TactilePressable>
 
               <GestureDetector gesture={weightScrubGesture}>
                 <View
@@ -1973,37 +1989,68 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                   ) : (
                     <>
                       <View style={styles.heroValueRow}>
-                        <Text
-                          numberOfLines={1}
-                          adjustsFontSizeToFit
-                          minimumFontScale={0.75}
-                          style={[
-                            styles.heroWeightNum,
-                            TABULAR_NUMS_STYLE,
-                            {
-                              color:
-                                displayWeight > 0 || isBodyweight
-                                  ? palette.textPrimary
-                                  : palette.textMuted,
-                            },
-                          ]}
-                        >
-                          {displayWeight > 0
-                            ? unit === 'lb'
-                              ? String(displayWeight)
-                              : displayWeight % 1 === 0
-                                ? String(displayWeight)
-                                : displayWeight.toFixed(1)
-                            : isBodyweight
-                              ? 'BW'
-                              : '—'}
-                        </Text>
                         {displayWeight > 0 ? (
-                          <Text style={[styles.heroWeightUnit, { color: palette.textMuted }]}>
-                            {unit}
+                          <OdometerNumber
+                            value={displayWeight}
+                            decimals={
+                              unit === 'lb' || displayWeight % 1 === 0
+                                ? 0
+                                : Math.abs((displayWeight * 10) % 1) > 0.01
+                                  ? 2
+                                  : 1
+                            }
+                            suffix={unit}
+                            fontSize={36}
+                            lineHeight={40}
+                            color={palette.textPrimary}
+                            textStyle={styles.heroWeightOdometerText}
+                          />
+                        ) : (
+                          <Text
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.75}
+                            style={[
+                              styles.heroWeightNum,
+                              TABULAR_NUMS_STYLE,
+                              {
+                                color: isBodyweight ? palette.textPrimary : palette.textMuted,
+                              },
+                            ]}
+                          >
+                            {isBodyweight ? 'BW' : '—'}
                           </Text>
-                        ) : null}
+                        )}
                       </View>
+
+                      {/* Machined Knurled Vernier Scrub Strip (pure GPU translateX) */}
+                      <View style={styles.knurlVernierViewport} pointerEvents="none">
+                        <Animated.View style={[styles.knurlVernierTicksRow, knurlVernierStripStyle]}>
+                          {Array.from({ length: 25 }, (_, i) => {
+                            const isMajor = i % 5 === 0;
+                            return (
+                              <View
+                                key={i}
+                                style={[
+                                  styles.knurlVernierTick,
+                                  {
+                                    height: isMajor ? 8 : 4,
+                                    backgroundColor: isMajor ? palette.textMuted : palette.borderStrong,
+                                    opacity: isMajor ? 0.55 : 0.35,
+                                  },
+                                ]}
+                              />
+                            );
+                          })}
+                        </Animated.View>
+                        <View
+                          style={[
+                            styles.knurlVernierReticle,
+                            { backgroundColor: isPRPace ? palette.copper : palette.accentBright },
+                          ]}
+                        />
+                      </View>
+
                       {!hasLoggedAnySetInSession ? (
                         <Text
                           numberOfLines={1}
@@ -2019,22 +2066,22 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                 </View>
               </GestureDetector>
 
-              <Pressable
+              <TactilePressable
                 onPressIn={() => startWeightHold(1)}
                 onPressOut={stopHoldRepeat}
+                pressedScale={0.91}
                 accessibilityRole="button"
                 accessibilityLabel={`Increase load by ${weightStep} ${unit}`}
-                style={({ pressed }) => [
+                contentStyle={[
                   styles.heroStepBtn,
                   {
                     backgroundColor: palette.surface,
                     borderColor: palette.borderStrong,
-                    opacity: pressed ? 0.72 : 1,
                   },
                 ]}
               >
                 <Plus size={20} strokeWidth={2.2} color={palette.textPrimary} />
-              </Pressable>
+              </TactilePressable>
             </View>
 
             {/* Hairline-Divided Reps & Honest RIR (`— · 0 · 1 · 2 · 3`) Row */}
@@ -2083,15 +2130,14 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                       accessibilityLabel={`${repsValue} reps. Tap to type`}
                       contentStyle={styles.repsReadoutBtn}
                     >
-                      <Text
-                        style={[
-                          styles.repsValueText,
-                          TABULAR_NUMS_STYLE,
-                          { color: palette.textPrimary },
-                        ]}
-                      >
-                        {repsValue}
-                      </Text>
+                      <OdometerNumber
+                        value={repsValue}
+                        decimals={0}
+                        fontSize={19}
+                        lineHeight={24}
+                        color={palette.textPrimary}
+                        textStyle={styles.repsOdometerText}
+                      />
                     </TactilePressable>
                   )}
 
@@ -2854,6 +2900,35 @@ const styles = StyleSheet.create({
     lineHeight: 40,
     letterSpacing: -1,
   },
+  heroWeightOdometerText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoBold,
+    letterSpacing: -1,
+  },
+  knurlVernierViewport: {
+    width: 148,
+    height: 11,
+    marginTop: 4,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  knurlVernierTicksRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 9,
+  },
+  knurlVernierTick: {
+    width: 1,
+    borderRadius: 0.5,
+  },
+  knurlVernierReticle: {
+    position: 'absolute',
+    bottom: 0,
+    width: 2,
+    height: 10,
+    borderRadius: 1,
+  },
   heroWeightUnit: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
     fontSize: 14,
@@ -2871,6 +2946,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     minWidth: 96,
     paddingVertical: 2,
+  },
+  repsOdometerText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoBold,
+    letterSpacing: -0.4,
   },
   repsRirRow: {
     flexDirection: 'row',
