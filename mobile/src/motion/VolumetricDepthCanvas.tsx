@@ -69,7 +69,8 @@ half4 main(float2 fragCoord) {
   float2 toBloom = fragCoord - uBloomPos;
   float distBloom = length(toBloom);
   float2 bloomDir = toBloom / max(distBloom, 0.001);
-  float waveBand = exp(-pow((distBloom - bloomR) / 28.0, 2.0));
+  float bloomDelta = (distBloom - bloomR) / 28.0;
+  float waveBand = exp(-(bloomDelta * bloomDelta));
   float waveFade = (1.0 - uBloomProg * 0.82) * uBloomInt;
   float seismicCrest = waveBand * waveFade;
   disp += bloomDir * (seismicCrest * 7.5);

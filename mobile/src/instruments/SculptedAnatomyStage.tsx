@@ -214,7 +214,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   const backImage = isDark ? backDarkImage : backLightImage;
 
   const [visibleSide, setVisibleSide] = useState<AnatomySide>(initialSide);
-  const [stageWidth, setStageWidth] = useState<number>(280);
+  const [stageWidth, setStageWidth] = useState<number>(0);
 
   // Inertial flip angle (0 = Front, 180 = Back)
   const flipDeg = useSharedValue<number>(initialSide === 'back' ? 180 : 0);
@@ -488,6 +488,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
           >
+            {stageWidth > 0 ? (
             <Canvas style={{ width: stageWidth, height: stageHeight }}>
               <Group origin={flipOrigin} transform={flipGroupTransform}>
               {activeImage ? (
@@ -645,6 +646,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
               )}
               </Group>
             </Canvas>
+            ) : null}
           </View>
 
           {/* Invisible Accessible Per-Muscle Overlay Buttons for VoiceOver & TalkBack (UX-007) — ZERO floating visual callouts */}
