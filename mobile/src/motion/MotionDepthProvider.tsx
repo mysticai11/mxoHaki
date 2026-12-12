@@ -84,9 +84,9 @@ export interface MotionDepthProviderProps {
 }
 
 const GRAVITY_NORM = 9.81;
-const EMA_PREV = 0.74;
-const EMA_RAW = 0.26;
-const TILT_DEADBAND = 0.015;
+const EMA_PREV = 0.78;
+const EMA_RAW = 0.22;
+const TILT_DEADBAND = 0.035;
 
 export function MotionDepthProvider({
   children,

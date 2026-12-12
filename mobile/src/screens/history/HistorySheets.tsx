@@ -15,7 +15,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import { Award, Check, RotateCcw, Trash2 } from 'lucide-react-native';
+import { Award, Check, RotateCcw } from 'lucide-react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import {
   bodyTrend,
@@ -31,7 +31,7 @@ import {
   unitToKg,
 } from '../../domain';
 import { selectPRLedgerEntries } from '../../domain/selectors/train';
-import { FlywheelStepper, RecessedWell, TactileButton } from '../../kit';
+import { FlywheelStepper, RecessedWell, SwipeableRow, TactileButton } from '../../kit';
 import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -293,7 +293,7 @@ export function WeightTrendSheetBody(): React.ReactElement {
         </View>
       ) : null}
 
-      {/* Recent Weigh-Ins */}
+      {/* Recent Weigh-Ins — gesture-first swipe-left to delete with Undo */}
       {recentDesc.length > 0 ? (
         <View style={styles.listGroup}>
           <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
@@ -308,44 +308,39 @@ export function WeightTrendSheetBody(): React.ReactElement {
             {recentDesc.map((entry, idx) => {
               const isLast = idx === recentDesc.length - 1;
               return (
-                <View
+                <SwipeableRow
                   key={entry.id}
-                  style={[
-                    styles.entryRow,
-                    !isLast && {
-                      borderBottomWidth: StyleSheet.hairlineWidth,
-                      borderBottomColor: palette.hairline,
-                    },
-                  ]}
+                  deleteLabel="Delete"
+                  radius={0}
+                  onDelete={() => void handleDeleteEntry(entry.id)}
                 >
-                  <View style={styles.flexMin}>
-                    <Text
-                      style={[
-                        styles.entryWeight,
-                        TABULAR_NUMS_STYLE,
-                        { color: palette.textPrimary },
-                      ]}
-                    >
-                      {formatBodyweight(entry.weightKg, unit)}
-                    </Text>
-                    <Text style={[styles.entryDate, { color: palette.textMuted }]}>
-                      {formatDateShort(entry.dateKey)}
-                      {entry.note ? ` · ${entry.note}` : ''}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => void handleDeleteEntry(entry.id)}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Delete weigh-in ${formatBodyweight(entry.weightKg, unit)}`}
+                  <View
                     style={[
-                      styles.trashBtn,
-                      { backgroundColor: palette.well, borderColor: palette.border },
+                      styles.entryRow,
+                      { backgroundColor: palette.surface },
+                      !isLast && {
+                        borderBottomWidth: StyleSheet.hairlineWidth,
+                        borderBottomColor: palette.hairline,
+                      },
                     ]}
                   >
-                    <Trash2 size={14} strokeWidth={2} color={palette.dangerText} />
-                  </Pressable>
-                </View>
+                    <View style={styles.flexMin}>
+                      <Text
+                        style={[
+                          styles.entryWeight,
+                          TABULAR_NUMS_STYLE,
+                          { color: palette.textPrimary },
+                        ]}
+                      >
+                        {formatBodyweight(entry.weightKg, unit)}
+                      </Text>
+                      <Text style={[styles.entryDate, { color: palette.textMuted }]}>
+                        {formatDateShort(entry.dateKey)}
+                        {entry.note ? ` · ${entry.note}` : ''}
+                      </Text>
+                    </View>
+                  </View>
+                </SwipeableRow>
               );
             })}
           </View>
@@ -363,6 +358,7 @@ export function StrengthRecordsSheetBody(): React.ReactElement {
   const { palette } = useTheme();
   const unit = usePreferencesStore((s) => s.unit);
   const profile = useActiveSessionStore((s) => s.profile);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
 
   const workouts = useMemo(() => profile?.workouts ?? [], [profile?.workouts]);
   const weights = useMemo(() => profile?.weights ?? [], [profile?.weights]);
@@ -382,8 +378,8 @@ export function StrengthRecordsSheetBody(): React.ReactElement {
   );
 
   const ledger = useMemo(
-    () => selectPRLedgerEntries(workouts, customExercises),
-    [workouts, customExercises]
+    () => selectPRLedgerEntries(workouts, customExercises, exerciseBaselines),
+    [workouts, customExercises, exerciseBaselines]
   );
 
   const earnedStamps = useMemo(

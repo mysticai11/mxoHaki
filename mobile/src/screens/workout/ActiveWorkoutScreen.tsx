@@ -327,8 +327,8 @@ function PostWorkoutSummaryView({
   useEffect(() => {
     if (latchedWorkoutIdRef.current === summary.workout.id) return;
     latchedWorkoutIdRef.current = summary.workout.id;
-    tactile.setLatch(1.0, summary.prCount > 0);
-  }, [summary.workout.id, summary.prCount]);
+    tactile.setLatch(1.0, false);
+  }, [summary.workout.id]);
 
   const receiptStats = useMemo(
     () => computePeakEndReceiptStats(summary.workout, profile?.workouts ?? [], unit),
@@ -686,12 +686,17 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   const holdTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastNudgeAudioMsRef = useRef<number>(0);
+  const prChimePlayedExerciseIdsRef = useRef<Set<string>>(new Set());
   const pendingWriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSetWriteRef = useRef<{
     exIdx: number;
     setIdx: number;
     patch: { weightKg?: number | null; reps?: number };
   } | null>(null);
+
+  useEffect(() => {
+    prChimePlayedExerciseIdsRef.current.clear();
+  }, [activeSession?.id]);
 
   const cardPress = useSharedValue(0);
   const ctaShakeX = useSharedValue(0);
@@ -1402,12 +1407,22 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       setOptimisticReps(null);
 
       // Synchronized sensory peak: DepthCard compression + VolumetricDepth bloom + Tactile latch
+      // PR chime is strictly single-fire per exercise per session and ONLY when beating a prior historical PR
+      const shouldPlayPRChime =
+        isPRPace &&
+        !wasCompleted &&
+        ghostModel.priorBestE1rmKg > 0 &&
+        !prChimePlayedExerciseIdsRef.current.has(activeExercise.exerciseId);
+      if (shouldPlayPRChime) {
+        prChimePlayedExerciseIdsRef.current.add(activeExercise.exerciseId);
+      }
+
       cardPress.value = withSequence(
         withSpring(1, SPRING_PRESETS.pressDown),
         withSpring(0, SPRING_PRESETS.pressReleaseHeavy)
       );
-      motionDepth.triggerBloom(0.5, 0.78, isPRPace ? 1.25 : 0.95);
-      tactile.setLatch(massFactor, isPRPace);
+      motionDepth.triggerBloom(0.5, 0.78, shouldPlayPRChime ? 1.2 : 0.95);
+      tactile.setLatch(massFactor, shouldPlayPRChime);
       setLogPulseKey((k) => k + 1);
 
       // 6-second calm Undo whisper pill (floating above pinned Queue dock — zero card jump)
@@ -1597,88 +1612,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           ) : null}
 
           <View style={styles.cockpitInner}>
-            {/* Inline Rest Timer Pill Strip (appears ONLY when rest timer is active/expired) */}
-            {rest.hasTimer ? (
-              <Animated.View
-                entering={FadeIn.duration(160)}
-                exiting={FadeOut.duration(120)}
-                style={[
-                  styles.inlineRestBar,
-                  {
-                    backgroundColor: rest.isExpired
-                      ? palette.accentSoft
-                      : rest.isPreWarning
-                        ? palette.copperSoft
-                        : palette.well,
-                    borderColor: rest.isExpired
-                      ? palette.accentBorder
-                      : rest.isPreWarning
-                        ? palette.copper
-                        : palette.border,
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.inlineRestText,
-                    TABULAR_NUMS_STYLE,
-                    {
-                      color: rest.isExpired
-                        ? palette.accentBright
-                        : rest.isPreWarning
-                          ? palette.copperText
-                          : palette.textPrimary,
-                    },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {rest.isExpired ? 'Rest Complete' : `Rest ${formatRest(rest.remainingSeconds)}`}
-                </Text>
-
-                <View style={styles.inlineRestBtns}>
-                  {!rest.isExpired ? (
-                    <>
-                      <TactilePressable
-                        onPress={() => rest.adjustRest(-15)}
-                        hitSlop={8}
-                        pressedScale={0.93}
-                        accessibilityRole="button"
-                        accessibilityLabel="Subtract 15 seconds rest"
-                        contentStyle={[styles.restStepBtn, { borderColor: palette.border }]}
-                      >
-                        <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
-                          −15s
-                        </Text>
-                      </TactilePressable>
-                      <TactilePressable
-                        onPress={() => rest.adjustRest(30)}
-                        hitSlop={8}
-                        pressedScale={0.93}
-                        accessibilityRole="button"
-                        accessibilityLabel="Add 30 seconds rest"
-                        contentStyle={[styles.restStepBtn, { borderColor: palette.border }]}
-                      >
-                        <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
-                          +30s
-                        </Text>
-                      </TactilePressable>
-                    </>
-                  ) : null}
-                  <TactilePressable
-                    onPress={rest.dismissRest}
-                    hitSlop={10}
-                    pressedScale={0.9}
-                    accessibilityRole="button"
-                    accessibilityLabel="Dismiss rest timer"
-                    contentStyle={styles.restDismissBtn}
-                  >
-                    <X size={14} strokeWidth={2.2} color={palette.textMuted} />
-                  </TactilePressable>
-                </View>
-              </Animated.View>
-            ) : null}
-
-            {/* Set Chips + Warm-up (W) Toggle + Options */}
+            {/* Row 1: Compact Set Pills + Optional Quiet W Badge + Single Options Button */}
             <View style={styles.setHeaderRow}>
               <ScrollView
                 horizontal
@@ -1760,37 +1694,28 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                 </TactilePressable>
               </ScrollView>
 
-              {/* Warm-up (W) Tag Toggle + Exercise Options */}
+              {/* Quiet W indicator ONLY when active set is warm-up + Single `···` Options button */}
               <View style={styles.setRightActions}>
-                <TactilePressable
-                  onPress={handleToggleWarmup}
-                  hitSlop={8}
-                  pressedScale={0.93}
-                  accessibilityRole="checkbox"
-                  accessibilityLabel="Mark set as warm-up"
-                  accessibilityState={{ checked: isWarmup, selected: isWarmup }}
-                  contentStyle={[
-                    styles.warmupTagBtn,
-                    {
-                      backgroundColor: isWarmup ? palette.warningSoft : palette.well,
-                      borderColor: isWarmup ? palette.warning : palette.border,
-                    },
-                  ]}
-                >
-                  <Flame
-                    size={12}
-                    strokeWidth={2.2}
-                    color={isWarmup ? palette.warningText : palette.textMuted}
-                  />
-                  <Text
-                    style={[
-                      styles.warmupTagText,
-                      { color: isWarmup ? palette.warningText : palette.textMuted },
+                {isWarmup ? (
+                  <TactilePressable
+                    onPress={handleToggleWarmup}
+                    hitSlop={6}
+                    pressedScale={0.93}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel="Warm-up set active. Tap to switch to working set"
+                    accessibilityState={{ checked: true, selected: true }}
+                    contentStyle={[
+                      styles.warmupTagBtn,
+                      {
+                        backgroundColor: palette.warningSoft,
+                        borderColor: palette.warning,
+                      },
                     ]}
                   >
-                    W
-                  </Text>
-                </TactilePressable>
+                    <Flame size={11} strokeWidth={2.2} color={palette.warningText} />
+                    <Text style={[styles.warmupTagText, { color: palette.warningText }]}>W</Text>
+                  </TactilePressable>
+                ) : null}
 
                 <TactilePressable
                   onPress={() => {
@@ -1815,115 +1740,41 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               </View>
             </View>
 
-            {/* Ghost Target (1-Tap Immediate Load) & PR Pace + Gated Quiet Warm-Up Chip */}
-            <View style={styles.contextStrip}>
-              <View style={styles.ghostRow}>
-                {isPRPace ? (
-                  <View
-                    style={[
-                      styles.prPaceBadge,
-                      { backgroundColor: palette.copperSoft, borderColor: palette.copper },
-                    ]}
-                  >
-                    <View style={[styles.prSmallDot, { backgroundColor: palette.copper }]} />
-                    <Text style={[styles.prPaceText, { color: palette.copperText }]}>
-                      PR PACE
+            {/* Row 2: Calm Ghost Target (1-Tap Load) or Warm-up Caption — zero clutter pills */}
+            {isWarmup || ghostModel.ghostLabel ? (
+              <View style={styles.contextStrip}>
+                <View style={styles.ghostRow}>
+                  {isWarmup ? (
+                    <Text style={[styles.ghostText, { color: palette.warningText }]}>
+                      WARM-UP SET · EXCLUDED FROM PRS & VOLUME
                     </Text>
-                  </View>
-                ) : isWarmup ? (
-                  <Text style={[styles.ghostText, { color: palette.warningText }]}>
-                    WARM-UP SET · EXCLUDED FROM PRS & VOLUME
-                  </Text>
-                ) : ghostModel.ghostLabel ? (
-                  <TactilePressable
-                    onPress={handleApplyGhostTarget}
-                    hitSlop={6}
-                    pressedScale={0.96}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${ghostModel.ghostLabel}. Tap to load weight and reps`}
-                    contentStyle={[
-                      styles.ghostTapChip,
-                      { backgroundColor: palette.well, borderColor: palette.border },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.ghostText,
-                        TABULAR_NUMS_STYLE,
-                        { color: palette.textSecondary },
+                  ) : ghostModel.ghostLabel ? (
+                    <TactilePressable
+                      onPress={handleApplyGhostTarget}
+                      hitSlop={6}
+                      pressedScale={0.96}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${ghostModel.ghostLabel}. Tap to load weight and reps`}
+                      contentStyle={[
+                        styles.ghostTapChip,
+                        { backgroundColor: palette.well, borderColor: palette.border },
                       ]}
-                      numberOfLines={1}
                     >
-                      {ghostModel.ghostLabel}
-                    </Text>
-                  </TactilePressable>
-                ) : (
-                  <Text style={[styles.ghostText, { color: palette.textMuted }]}>
-                    FIRST LOGGED BASELINE
-                  </Text>
-                )}
-
-                {canShowInlineWarmupChip ? (
-                  <TactilePressable
-                    onPress={handleQuickInsertWarmup}
-                    hitSlop={6}
-                    pressedScale={0.95}
-                    accessibilityRole="button"
-                    accessibilityLabel="Insert 3-step warm-up ramp"
-                    contentStyle={[
-                      styles.inlineWarmupChip,
-                      { backgroundColor: palette.well, borderColor: palette.border },
-                    ]}
-                  >
-                    <Flame size={11} strokeWidth={2.1} color={palette.textMuted} />
-                    <Text style={[styles.inlineWarmupText, { color: palette.textSecondary }]}>
-                      Warm-up
-                    </Text>
-                  </TactilePressable>
-                ) : null}
-              </View>
-
-              {editingPin ? (
-                <View style={styles.pinEditRow}>
-                  <Pin size={12} strokeWidth={2} color={palette.accentBright} />
-                  <TextInput
-                    autoFocus
-                    value={pinDraft}
-                    onChangeText={setPinDraft}
-                    onBlur={handleCommitSetupPin}
-                    onSubmitEditing={handleCommitSetupPin}
-                    placeholder="Seat height, cable notch, grip width..."
-                    placeholderTextColor={palette.textMuted}
-                    returnKeyType="done"
-                    maxLength={72}
-                    accessibilityLabel="Setup pin note"
-                    style={[
-                      styles.pinInput,
-                      { color: palette.textPrimary, borderBottomColor: palette.accent },
-                    ]}
-                  />
+                      <Text
+                        style={[
+                          styles.ghostText,
+                          TABULAR_NUMS_STYLE,
+                          { color: palette.textSecondary },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {ghostModel.ghostLabel}
+                      </Text>
+                    </TactilePressable>
+                  ) : null}
                 </View>
-              ) : savedPin ? (
-                <Pressable
-                  onPress={() => {
-                    tactile.navTap();
-                    setEditingPin(true);
-                  }}
-                  hitSlop={6}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Setup pin: ${savedPin}`}
-                  style={styles.pinDisplayRow}
-                >
-                  <Pin size={12} strokeWidth={2} color={palette.accentBright} />
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.pinDisplayText, { color: palette.textSecondary }]}
-                  >
-                    {savedPin}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
+              </View>
+            ) : null}
 
             {/* 3-Way Hero Weight Input (`48×48` ± buttons, horizontal drag-scrub + knurled vernier, tap-to-type) */}
             <View style={[styles.weightHeroWell, { backgroundColor: palette.well, borderColor: palette.border }]}>
@@ -2198,111 +2049,35 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               </View>
             </View>
 
-            {/* Quiet Combined `Pin setup · Add note` Row (expands cleanly when populated or active) */}
-            <View style={styles.noteRowWrap}>
-              {!savedPin && !savedNote && !editingPin && !noteOpen ? (
-                <View style={styles.combinedQuietLinksRow}>
-                  <Pressable
-                    onPress={() => {
-                      tactile.navTap();
-                      setEditingPin(true);
-                    }}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="Pin setup"
-                    style={styles.quietLinkItem}
-                  >
-                    <Pin size={11.5} strokeWidth={2} color={palette.textMuted} />
-                    <Text style={[styles.quietLinkText, { color: palette.textMuted }]}>
-                      Pin setup
-                    </Text>
-                  </Pressable>
-                  <Text style={[styles.quietLinkDot, { color: palette.textMuted }]}>·</Text>
-                  <Pressable
-                    onPress={() => {
-                      tactile.navTap();
-                      setNoteOpen(true);
-                    }}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="Add set note"
-                    style={styles.quietLinkItem}
-                  >
-                    <StickyNote size={11.5} strokeWidth={2} color={palette.textMuted} />
-                    <Text style={[styles.quietLinkText, { color: palette.textMuted }]}>
-                      Add note
-                    </Text>
-                  </Pressable>
-                </View>
-              ) : (
-                <View style={styles.populatedLinksRow}>
-                  {!savedPin && !editingPin ? (
-                    <Pressable
-                      onPress={() => {
-                        tactile.navTap();
-                        setEditingPin(true);
-                      }}
-                      hitSlop={6}
-                      accessibilityRole="button"
-                      accessibilityLabel="Pin setup"
-                      style={styles.quietLinkItem}
-                    >
-                      <Pin size={11.5} strokeWidth={2} color={palette.textMuted} />
-                      <Text style={[styles.quietLinkText, { color: palette.textMuted }]}>
-                        Pin setup
-                      </Text>
-                    </Pressable>
-                  ) : null}
-                  <Pressable
-                    onPress={() => {
-                      tactile.navTap();
-                      setNoteOpen((v) => !v);
-                    }}
-                    hitSlop={6}
-                    accessibilityRole="button"
-                    accessibilityLabel={savedNote ? `Exercise note: ${savedNote}` : 'Add exercise note'}
-                    style={styles.noteToggleBtn}
-                  >
-                    <StickyNote
-                      size={12}
-                      strokeWidth={2}
-                      color={savedNote ? palette.accentBright : palette.textMuted}
-                    />
-                    <Text
-                      numberOfLines={1}
-                      style={[
-                        styles.noteToggleText,
-                        { color: savedNote ? palette.textSecondary : palette.textMuted },
-                      ]}
-                    >
-                      {savedNote ? savedNote : 'Add note'}
-                    </Text>
-                  </Pressable>
-                </View>
-              )}
-
-              {noteOpen ? (
-                <TextInput
-                  autoFocus
-                  value={noteDraft}
-                  onChangeText={setNoteDraft}
-                  onBlur={handleCommitNote}
-                  onSubmitEditing={handleCommitNote}
-                  placeholder="Cue, tempo, pain check, or grip reminder…"
-                  placeholderTextColor={palette.textMuted}
-                  returnKeyType="done"
-                  accessibilityLabel="Set note"
-                  style={[
-                    styles.noteInput,
-                    {
-                      color: palette.textPrimary,
-                      backgroundColor: palette.well,
-                      borderColor: palette.border,
-                    },
-                  ]}
-                />
-              ) : null}
-            </View>
+            {/* Quiet 1-line saved pin/note indicator ONLY when already populated (edit via ··· sheet) */}
+            {savedPin || savedNote ? (
+              <Pressable
+                onPress={() => {
+                  tactile.navTap();
+                  openPhase5Sheet({
+                    id: 'workout_lift_options',
+                    exerciseIndex: safeExIdx,
+                    setIndex: safeSetIdx,
+                  });
+                }}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Edit exercise setup pin or note"
+                style={styles.savedCueQuietRow}
+              >
+                {savedPin ? (
+                  <Pin size={11.5} strokeWidth={2} color={palette.accentBright} />
+                ) : (
+                  <StickyNote size={11.5} strokeWidth={2} color={palette.accentBright} />
+                )}
+                <Text
+                  numberOfLines={1}
+                  style={[styles.noteToggleText, { color: palette.textSecondary }]}
+                >
+                  {savedPin && savedNote ? `${savedPin} · ${savedNote}` : savedPin || savedNote}
+                </Text>
+              </Pressable>
+            ) : null}
 
             {/* Inline 2s Zero-Load Rejection Hint */}
             {zeroLoadHint ? (
@@ -2412,52 +2187,132 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         ) : null}
       </ScrollView>
 
-      {/* Floating 6-Second Calm Undo Whisper Pill (persists across auto-advance; Undo jumps back) */}
-      {undoVisible &&
-      lastLoggedSetCursor &&
-      (lastLoggedSetCursor.exerciseIndex === safeExIdx ||
-        lastLoggedSetCursor.autoAdvancedToExerciseIndex === safeExIdx) ? (
-        <View
-          pointerEvents="box-none"
-          style={[
-            styles.floatingUndoWrap,
-            { top: Math.max(insets.top, 12) + 46, bottom: undefined },
-          ]}
-        >
-          <Animated.View
-            entering={FadeIn.duration(160)}
-            exiting={FadeOut.duration(120)}
-            style={[
-              styles.floatingUndoPill,
-              {
-                backgroundColor: palette.elevated,
-                borderColor: palette.borderStrong,
-              },
-            ]}
-          >
-            <Text style={[styles.whisperText, { color: palette.textPrimary }]} numberOfLines={1}>
-              {lastLoggedSetCursor.autoAdvancedToExerciseIndex === safeExIdx
-                ? `Logged ${lastLoggedSetCursor.exerciseName} · S${lastLoggedSetCursor.setIndex + 1}`
-                : `Set ${lastLoggedSetCursor.setIndex + 1} logged`}
-            </Text>
-            <TactilePressable
-              onPress={() => {
-                tactile.hydraulicRelease();
-                setUndoVisible(false);
-                void unlogLastCompletedSet();
-              }}
-              hitSlop={10}
-              pressedScale={0.93}
-              accessibilityRole="button"
-              accessibilityLabel="Undo last logged set"
-              contentStyle={styles.whisperUndoBtn}
+      {/* Dedicated Non-Overlapping Bottom Status Dock (Compact Rest Pill + 6s Undo Pill — NEVER over title) */}
+      {(rest.hasTimer ||
+        (undoVisible &&
+          lastLoggedSetCursor &&
+          (lastLoggedSetCursor.exerciseIndex === safeExIdx ||
+            lastLoggedSetCursor.autoAdvancedToExerciseIndex === safeExIdx))) ? (
+        <View style={styles.bottomStatusDock}>
+          {rest.hasTimer ? (
+            <Animated.View
+              entering={FadeIn.duration(160)}
+              exiting={FadeOut.duration(120)}
+              style={[
+                styles.inlineRestBar,
+                {
+                  backgroundColor: rest.isExpired
+                    ? palette.accentSoft
+                    : rest.isPreWarning
+                      ? palette.copperSoft
+                      : palette.elevated,
+                  borderColor: rest.isExpired
+                    ? palette.accentBorder
+                    : rest.isPreWarning
+                      ? palette.copper
+                      : palette.borderStrong,
+                },
+              ]}
             >
-              <RotateCcw size={13} strokeWidth={2.2} color={palette.copperText} />
-              <Text style={[styles.whisperUndoText, { color: palette.copperText }]}>
-                Undo
+              <Text
+                style={[
+                  styles.inlineRestText,
+                  TABULAR_NUMS_STYLE,
+                  {
+                    color: rest.isExpired
+                      ? palette.accentBright
+                      : rest.isPreWarning
+                        ? palette.copperText
+                        : palette.textPrimary,
+                  },
+                ]}
+                numberOfLines={1}
+              >
+                {rest.isExpired ? 'Rest Complete' : `Rest ${formatRest(rest.remainingSeconds)}`}
               </Text>
-            </TactilePressable>
-          </Animated.View>
+
+              <View style={styles.inlineRestBtns}>
+                {!rest.isExpired ? (
+                  <>
+                    <TactilePressable
+                      onPress={() => rest.adjustRest(-15)}
+                      hitSlop={8}
+                      pressedScale={0.93}
+                      accessibilityRole="button"
+                      accessibilityLabel="Subtract 15 seconds rest"
+                      contentStyle={[styles.restStepBtn, { borderColor: palette.border }]}
+                    >
+                      <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
+                        −15s
+                      </Text>
+                    </TactilePressable>
+                    <TactilePressable
+                      onPress={() => rest.adjustRest(30)}
+                      hitSlop={8}
+                      pressedScale={0.93}
+                      accessibilityRole="button"
+                      accessibilityLabel="Add 30 seconds rest"
+                      contentStyle={[styles.restStepBtn, { borderColor: palette.border }]}
+                    >
+                      <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
+                        +30s
+                      </Text>
+                    </TactilePressable>
+                  </>
+                ) : null}
+                <TactilePressable
+                  onPress={rest.dismissRest}
+                  hitSlop={10}
+                  pressedScale={0.9}
+                  accessibilityRole="button"
+                  accessibilityLabel="Dismiss rest timer"
+                  contentStyle={styles.restDismissBtn}
+                >
+                  <X size={14} strokeWidth={2.2} color={palette.textMuted} />
+                </TactilePressable>
+              </View>
+            </Animated.View>
+          ) : null}
+
+          {undoVisible &&
+          lastLoggedSetCursor &&
+          (lastLoggedSetCursor.exerciseIndex === safeExIdx ||
+            lastLoggedSetCursor.autoAdvancedToExerciseIndex === safeExIdx) ? (
+            <Animated.View
+              entering={FadeIn.duration(160)}
+              exiting={FadeOut.duration(120)}
+              style={[
+                styles.floatingUndoPill,
+                {
+                  backgroundColor: palette.elevated,
+                  borderColor: palette.borderStrong,
+                },
+              ]}
+            >
+              <Text style={[styles.whisperText, { color: palette.textPrimary }]} numberOfLines={1}>
+                {lastLoggedSetCursor.autoAdvancedToExerciseIndex === safeExIdx
+                  ? `Logged ${lastLoggedSetCursor.exerciseName} · S${lastLoggedSetCursor.setIndex + 1}`
+                  : `Set ${lastLoggedSetCursor.setIndex + 1} logged`}
+              </Text>
+              <TactilePressable
+                onPress={() => {
+                  tactile.hydraulicRelease();
+                  setUndoVisible(false);
+                  void unlogLastCompletedSet();
+                }}
+                hitSlop={10}
+                pressedScale={0.93}
+                accessibilityRole="button"
+                accessibilityLabel="Undo last logged set"
+                contentStyle={styles.whisperUndoBtn}
+              >
+                <RotateCcw size={13} strokeWidth={2.2} color={palette.copperText} />
+                <Text style={[styles.whisperUndoText, { color: palette.copperText }]}>
+                  Undo
+                </Text>
+              </TactilePressable>
+            </Animated.View>
+          ) : null}
         </View>
       ) : null}
 
@@ -3079,12 +2934,17 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     textAlign: 'center',
   },
-  floatingUndoWrap: {
-    position: 'absolute',
-    left: 16,
-    right: 16,
+  savedCueQuietRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    zIndex: 25,
+    gap: 6,
+    paddingVertical: 2,
+  },
+  bottomStatusDock: {
+    flexShrink: 0,
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+    gap: 6,
   },
   floatingUndoPill: {
     borderRadius: 12,
@@ -3093,6 +2953,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
     gap: 14,
   },
   whisperText: {

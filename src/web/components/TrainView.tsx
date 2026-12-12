@@ -238,19 +238,28 @@ export function TrainView({
     <div className="space-y-5 pb-28">
       {/* Clean Minimal Header — Zero decorative dots */}
       <header className="flex items-center justify-between gap-2 pt-1">
-        <div className="flex items-baseline gap-2 min-w-0">
-          <span
-            className="font-display text-[26px] leading-none font-medium tracking-tight"
-            style={{ color: palette.inkPrimary }}
-          >
-            HAKI
-          </span>
-          <span
-            className="text-[12px] font-medium whitespace-nowrap"
-            style={{ color: palette.inkTertiary }}
-          >
-            Week {dashboard.programWeek}
-          </span>
+        <div className="flex items-center gap-2 min-w-0">
+          <img
+            src="/assets/brand/icon.png"
+            alt=""
+            aria-hidden="true"
+            className="w-6 h-6 rounded-[7px] shrink-0 object-cover border"
+            style={{ borderColor: palette.hairlineStrong }}
+          />
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span
+              className="font-display text-[26px] leading-none font-medium tracking-tight"
+              style={{ color: palette.inkPrimary }}
+            >
+              HAKI
+            </span>
+            <span
+              className="text-[12px] font-medium whitespace-nowrap"
+              style={{ color: palette.inkTertiary }}
+            >
+              Week {dashboard.programWeek}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -407,7 +416,6 @@ export function TrainView({
         <TactilePress
           surfaceVariant="keycap"
           showSpecularRim
-          switchAudio
           sakugaCommit
           hapticFeedback="light"
           onPress={() => void handleHeroPrimaryPress()}
@@ -475,7 +483,6 @@ export function TrainView({
       <TactilePress
         surfaceVariant="card"
         showSpecularRim
-        switchAudio
         tiltMax={0}
         scrollSafe
         hapticFeedback="tick"

@@ -116,6 +116,7 @@ export type Phase5SheetEntry =
 
 export type Phase6FullscreenOverlay =
   | { readonly id: 'settings_vault' }
+  | { readonly id: 'exercise_baselines' }
   | { readonly id: 'smart_import'; readonly initialMode?: ImportMode }
   | {
       readonly id: 'workout_detail';
@@ -756,64 +757,27 @@ export function Phase5OverlayHost({
             ]}
           />
 
-          {/* Drag Handle + Sheet Header */}
-          <GestureDetector gesture={dragGesture}>
-            <View style={styles.headerGestureZone}>
+          {/* Drag Handle + Sheet Header (Back & Close buttons live OUTSIDE GestureDetector) */}
+          <View style={styles.headerGestureZone}>
+            <GestureDetector gesture={dragGesture}>
               <View style={styles.grabHandleRow}>
                 <View
                   style={[styles.grabHandle, { backgroundColor: palette.grabHandle }]}
                 />
               </View>
+            </GestureDetector>
 
-              <View
-                style={[styles.headerRow, { borderBottomColor: palette.hairline }]}
-              >
-                <View style={styles.titleLeft}>
-                  {sheetStackDepth > 0 ? (
-                    <TactilePressable
-                      onPress={popPhase5Sheet}
-                      hitSlop={8}
-                      pressedScale={0.92}
-                      accessibilityRole="button"
-                      accessibilityLabel="Back"
-                      contentStyle={[
-                        styles.circleBtn,
-                        {
-                          backgroundColor: palette.well,
-                          borderColor: palette.border,
-                        },
-                      ]}
-                    >
-                      <ChevronLeft size={18} strokeWidth={2.1} color={palette.textPrimary} />
-                    </TactilePressable>
-                  ) : null}
-
-                  <View style={styles.titleBlock}>
-                    <Text
-                      style={[styles.title, { color: palette.textPrimary }]}
-                      numberOfLines={1}
-                      maxFontSizeMultiplier={1.35}
-                    >
-                      {descriptor.title}
-                    </Text>
-                    {descriptor.subtitle ? (
-                      <Text
-                        style={[styles.subtitle, { color: palette.textMuted }]}
-                        numberOfLines={1}
-                        maxFontSizeMultiplier={1.35}
-                      >
-                        {descriptor.subtitle}
-                      </Text>
-                    ) : null}
-                  </View>
-                </View>
-
+            <View
+              style={[styles.headerRow, { borderBottomColor: palette.hairline }]}
+            >
+              {sheetStackDepth > 0 ? (
                 <TactilePressable
-                  onPress={dismissNow}
-                  hitSlop={8}
+                  onPress={popPhase5Sheet}
+                  hitSlop={6}
                   pressedScale={0.92}
                   accessibilityRole="button"
-                  accessibilityLabel="Close"
+                  accessibilityLabel="Back"
+                  style={styles.headerActionSlot}
                   contentStyle={[
                     styles.circleBtn,
                     {
@@ -822,11 +786,50 @@ export function Phase5OverlayHost({
                     },
                   ]}
                 >
-                  <X size={17} strokeWidth={2.1} color={palette.textSecondary} />
+                  <ChevronLeft size={18} strokeWidth={2.1} color={palette.textPrimary} />
                 </TactilePressable>
-              </View>
+              ) : null}
+
+              <GestureDetector gesture={dragGesture}>
+                <View style={styles.titleBlock}>
+                  <Text
+                    style={[styles.title, { color: palette.textPrimary }]}
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={1.35}
+                  >
+                    {descriptor.title}
+                  </Text>
+                  {descriptor.subtitle ? (
+                    <Text
+                      style={[styles.subtitle, { color: palette.textMuted }]}
+                      numberOfLines={1}
+                      maxFontSizeMultiplier={1.35}
+                    >
+                      {descriptor.subtitle}
+                    </Text>
+                  ) : null}
+                </View>
+              </GestureDetector>
+
+              <TactilePressable
+                onPress={dismissNow}
+                hitSlop={6}
+                pressedScale={0.92}
+                accessibilityRole="button"
+                accessibilityLabel="Close"
+                style={styles.headerActionSlot}
+                contentStyle={[
+                  styles.circleBtn,
+                  {
+                    backgroundColor: palette.well,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <X size={17} strokeWidth={2.1} color={palette.textSecondary} />
+              </TactilePressable>
             </View>
-          </GestureDetector>
+          </View>
 
           {/* Sheet Body (Layer 2 horizontal transition for stacked sub-flows) */}
           <Animated.View
@@ -893,7 +896,7 @@ const styles = StyleSheet.create({
   grabHandleRow: {
     alignItems: 'center',
     paddingTop: 10,
-    paddingBottom: 6,
+    paddingBottom: 8,
   },
   grabHandle: {
     width: 36,
@@ -905,21 +908,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: SPACING.screenHorizontal,
-    paddingBottom: 12,
+    paddingBottom: 10,
     borderBottomWidth: 1,
-    gap: 10,
+    gap: 8,
   },
-  titleLeft: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
+  headerActionSlot: {
+    width: 48,
+    height: 48,
     alignItems: 'center',
-    gap: 10,
+    justifyContent: 'center',
+    marginHorizontal: -4,
   },
   titleBlock: {
     flex: 1,
     minWidth: 0,
     gap: 2,
+    paddingVertical: 4,
   },
   title: {
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,

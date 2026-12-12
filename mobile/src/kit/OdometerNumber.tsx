@@ -124,19 +124,22 @@ const DigitDrum = React.memo(function DigitDrum({
     }
   }, [digit, cellHeight, offsetY, smearSV]);
 
-  const drumAnimatedStyle = useAnimatedStyle(() => {
+  const drumAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: offsetY.value }],
+  }));
+
+  const viewportSmearStyle = useAnimatedStyle(() => {
     const s = smearSV.value;
     return {
       transform: [
-        { translateY: offsetY.value },
-        { scaleY: 1 + s * 0.16 },
-        { scaleX: 1 - s * 0.065 },
+        { scaleY: 1 + s * 0.11 },
+        { scaleX: 1 - s * 0.045 },
       ],
     };
   });
 
   return (
-    <View style={[styles.digitViewport, { height: cellHeight }]}>
+    <Animated.View style={[styles.digitViewport, { height: cellHeight }, viewportSmearStyle]}>
       <Animated.View style={drumAnimatedStyle}>
         {DIGITS.map((d) => (
           <View key={d} style={[styles.digitCell, { height: cellHeight }]}>
@@ -146,7 +149,7 @@ const DigitDrum = React.memo(function DigitDrum({
           </View>
         ))}
       </Animated.View>
-    </View>
+    </Animated.View>
   );
 });
 
@@ -170,7 +173,8 @@ export function OdometerNumber({
   testID,
 }: OdometerNumberProps): React.ReactElement {
   const { palette } = useTheme();
-  const cellHeight = Math.round(lineHeight ?? Math.ceil(fontSize * 1.24));
+  const minSafeCellHeight = Math.ceil(fontSize * 1.3);
+  const cellHeight = Math.round(Math.max(lineHeight ?? 0, minSafeCellHeight));
   const formatted = useMemo(() => formatOdometerString(value, decimals), [decimals, value]);
   const chars = useMemo(() => formatted.split(''), [formatted]);
 
@@ -181,7 +185,6 @@ export function OdometerNumber({
       {
         fontSize,
         lineHeight: cellHeight,
-        height: cellHeight,
         color: color ?? palette.textPrimary,
       },
       textStyle,

@@ -1,0 +1,29 @@
+{
+  "name": "HAKI — Strength & Hypertrophy Training Atlas",
+  "short_name": "HAKI",
+  "description": "Offline-first strength and hypertrophy training atlas with live anatomy recovery, progression engine, workout logger, split simulator, and encrypted local vault.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0C0F",
+  "theme_color": "#0B0C0F",
+  "icons": [
+    {
+      "src": "/assets/brand/icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/brand/splash-icon.png",
+      "sizes": "1024x1024",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/brand/favicon.png",
+      "sizes": "48x48",
+      "type": "image/png"
+    }
+  ]
+}

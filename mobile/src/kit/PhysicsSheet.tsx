@@ -302,64 +302,29 @@ export function PhysicsSheetPortal({
           style={[styles.topLip, { backgroundColor: palette.topSpecularLip }]}
         />
 
-        {/* Drag-to-dismiss header zone */}
-        <GestureDetector gesture={dragDismissGesture}>
-          <View style={styles.dragHeaderZone}>
-            <Animated.View
-              style={[
-                styles.grabHandle,
-                { backgroundColor: palette.grabHandle },
-                handleBarAnimatedStyle,
-              ]}
-            />
+        {/* Drag-to-dismiss header zone (Back & Close buttons live OUTSIDE GestureDetector) */}
+        <View style={styles.dragHeaderZone}>
+          <GestureDetector gesture={dragDismissGesture}>
+            <View style={styles.grabTouchBand}>
+              <Animated.View
+                style={[
+                  styles.grabHandle,
+                  { backgroundColor: palette.grabHandle },
+                  handleBarAnimatedStyle,
+                ]}
+              />
+            </View>
+          </GestureDetector>
 
-            <View style={styles.titleRow}>
-              <View style={styles.titleLeft}>
-                {stackDepth > 0 ? (
-                  <TactilePressable
-                    onPress={handleBackStep}
-                    hitSlop={8}
-                    pressedScale={0.92}
-                    accessibilityRole="button"
-                    accessibilityLabel="Go back to previous sheet"
-                    contentStyle={[
-                      styles.circleBtn,
-                      {
-                        backgroundColor: palette.surface,
-                        borderColor: palette.border,
-                      },
-                    ]}
-                  >
-                    <ChevronLeft size={18} strokeWidth={2} color={palette.textPrimary} />
-                  </TactilePressable>
-                ) : null}
-
-                <View style={styles.titleStack}>
-                  <Text
-                    numberOfLines={1}
-                    maxFontSizeMultiplier={1.35}
-                    style={[styles.sheetTitle, { color: palette.textPrimary }]}
-                  >
-                    {descriptor.title}
-                  </Text>
-                  {descriptor.subtitle ? (
-                    <Text
-                      numberOfLines={1}
-                      maxFontSizeMultiplier={1.35}
-                      style={[styles.sheetSubtitle, { color: palette.textMuted }]}
-                    >
-                      {descriptor.subtitle}
-                    </Text>
-                  ) : null}
-                </View>
-              </View>
-
+          <View style={styles.titleRow}>
+            {stackDepth > 0 ? (
               <TactilePressable
-                onPress={dismissWithFeedback}
-                hitSlop={8}
+                onPress={handleBackStep}
+                hitSlop={6}
                 pressedScale={0.92}
                 accessibilityRole="button"
-                accessibilityLabel="Close sheet"
+                accessibilityLabel="Go back to previous sheet"
+                style={styles.headerActionSlot}
                 contentStyle={[
                   styles.circleBtn,
                   {
@@ -368,11 +333,50 @@ export function PhysicsSheetPortal({
                   },
                 ]}
               >
-                <X size={17} strokeWidth={2} color={palette.textSecondary} />
+                <ChevronLeft size={18} strokeWidth={2} color={palette.textPrimary} />
               </TactilePressable>
-            </View>
+            ) : null}
+
+            <GestureDetector gesture={dragDismissGesture}>
+              <View style={styles.titleStack}>
+                <Text
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.35}
+                  style={[styles.sheetTitle, { color: palette.textPrimary }]}
+                >
+                  {descriptor.title}
+                </Text>
+                {descriptor.subtitle ? (
+                  <Text
+                    numberOfLines={1}
+                    maxFontSizeMultiplier={1.35}
+                    style={[styles.sheetSubtitle, { color: palette.textMuted }]}
+                  >
+                    {descriptor.subtitle}
+                  </Text>
+                ) : null}
+              </View>
+            </GestureDetector>
+
+            <TactilePressable
+              onPress={dismissWithFeedback}
+              hitSlop={6}
+              pressedScale={0.92}
+              accessibilityRole="button"
+              accessibilityLabel="Close sheet"
+              style={styles.headerActionSlot}
+              contentStyle={[
+                styles.circleBtn,
+                {
+                  backgroundColor: palette.surface,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              <X size={17} strokeWidth={2} color={palette.textSecondary} />
+            </TactilePressable>
           </View>
-        </GestureDetector>
+        </View>
 
         <View style={[styles.divider, { backgroundColor: palette.hairline }]} />
 
@@ -420,33 +424,39 @@ const styles = StyleSheet.create({
     zIndex: 2,
   },
   dragHeaderZone: {
-    paddingTop: 10,
+    paddingTop: 2,
     paddingHorizontal: SPACING.screenHorizontal,
-    paddingBottom: 14,
+    paddingBottom: 12,
+  },
+  grabTouchBand: {
+    width: '100%',
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 10,
   },
   grabHandle: {
     alignSelf: 'center',
     width: 36,
     height: 4,
     borderRadius: 2,
-    marginBottom: 12,
   },
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
-  },
-  titleLeft: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
     gap: 10,
-    minWidth: 0,
+  },
+  headerActionSlot: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginHorizontal: -4,
   },
   titleStack: {
     flex: 1,
     minWidth: 0,
+    paddingVertical: 4,
   },
   sheetTitle: {
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,

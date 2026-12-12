@@ -90,6 +90,7 @@ export function PhysicsSheet({
 
   const draggingRef = useRef(false);
   const startYRef = useRef(0);
+  const startOffsetYRef = useRef(0);
   const lastYRef = useRef(0);
   const lastTimeRef = useRef(0);
   const velocityYRef = useRef(0);
@@ -102,7 +103,6 @@ export function PhysicsSheet({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        haptic.tick();
         onClose();
       }
     };
@@ -130,11 +130,14 @@ export function PhysicsSheet({
   const handleDragPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     draggingRef.current = true;
     setIsDragging(true);
+    const liveY = dragY.get();
+    startOffsetYRef.current = Number.isFinite(liveY) ? liveY : 0;
+    dragYRaw.set(startOffsetYRef.current);
     startYRef.current = e.clientY;
     lastYRef.current = e.clientY;
     lastTimeRef.current = performance.now();
     velocityYRef.current = 0;
-    crossedThresholdRef.current = false;
+    crossedThresholdRef.current = startOffsetYRef.current > 105;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -150,14 +153,16 @@ export function PhysicsSheet({
     lastYRef.current = e.clientY;
     lastTimeRef.current = now;
 
-    const dy = e.clientY - startYRef.current;
+    const dy = startOffsetYRef.current + (e.clientY - startYRef.current);
     if (dy < 0) {
       dragYRaw.set(rubberBand(dy, 52, 0.45));
     } else {
       dragYRaw.set(dy);
       if (dy > 105 && !crossedThresholdRef.current) {
         crossedThresholdRef.current = true;
-        haptic.medium();
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate(6);
+        }
       } else if (dy <= 105 && crossedThresholdRef.current) {
         crossedThresholdRef.current = false;
       }
@@ -173,10 +178,9 @@ export function PhysicsSheet({
     } catch {
       // ignore
     }
-    const dy = e.clientY - startYRef.current;
+    const dy = startOffsetYRef.current + (e.clientY - startYRef.current);
     const projected = dy + velocityYRef.current * 0.14;
     if (projected > 110 || velocityYRef.current > 620) {
-      if (!crossedThresholdRef.current) haptic.medium();
       onClose();
     } else {
       dragYRaw.set(0);
@@ -204,7 +208,6 @@ export function PhysicsSheet({
             exit={{ opacity: 0 }}
             transition={{ duration: reduced ? 0 : DUR.sheetScrim / 1000 }}
             onClick={() => {
-              haptic.tick();
               onClose();
             }}
             className="fixed inset-0"

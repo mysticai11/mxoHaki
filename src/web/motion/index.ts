@@ -15,4 +15,5 @@ export * from './AnatomyFigureMotion';
 export * from './HelpHint';
 export * from './SwipeableRow';
 export * from './CardSurface';
+export * from './SlideToLogBar';
 export * from '../../motion/cardSurfacePhysics';

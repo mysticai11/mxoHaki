@@ -178,6 +178,11 @@ export function SmartTextImportScreen({
   const [step, setStep] = useState<ImportStep>('input');
   const [rawText, setRawText] = useState<string>('');
   const [showExamples, setShowExamples] = useState<boolean>(false);
+  const scrollRef = React.useRef<ScrollView | null>(null);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [step, mode]);
   const [selectedAnchorDateKey, setSelectedAnchorDateKey] = useState<string>(todayKey);
   const [inputCalendarOpen, setInputCalendarOpen] = useState<boolean>(false);
   const initialCalParts = parseDateKeyParts(todayKey);
@@ -589,6 +594,7 @@ export function SmartTextImportScreen({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          ref={scrollRef}
           style={styles.scroll}
           contentContainerStyle={[
             styles.scrollContent,

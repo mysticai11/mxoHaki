@@ -1,8 +1,7 @@
-import React, { startTransition, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { motion, useMotionValue, useSpring } from 'motion/react';
+import React, { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AnimatePresence, animate, motion, useMotionValue, useSpring } from 'motion/react';
 import { useTheme } from '../../theme';
 import { prefersReducedMotion, rubberBand } from './engine';
-import { haptic } from './haptics';
 import { concentricRadius, SPRING } from './tokens';
 
 export interface ScrubbableOption<T extends string = string> {
@@ -24,11 +23,13 @@ export interface ScrubbableRailProps<T extends string = string> {
 }
 
 /**
- * ScrubbableRail v3 — Scroll-Immune Concentric Hardware Rail (Audit Points 13, 14, 27)
+ * ScrubbableRail v4 — Interruptible Sakuga Smear-Stretch Concentric Rail (Audio-Silent)
  *
  * - Vertical page scroll always wins cleanly (`touch-pan-y` + horizontal lock threshold).
- * - Sculptural ivory/obsidian indicator thumb (zero noisy green fills in Dark Carbon).
- * - Concentric corner geometry: innerRadius = max(4, outerRadius - padding).
+ * - Velocity-coupled directional Sakuga smear-stretch mid-travel (`scaleX: 1.18–1.22, scaleY: 0.85`)
+ *   snapping into a brief squash-and-settle (`scaleX: 0.96, scaleY: 1.04 -> 1.0`).
+ * - 100% interruptible mid-flight (grabbing mid-travel catches live position smoothly).
+ * - Low-luminance clipped tap detent mark; strictly audio-silent UI navigation.
  */
 export function ScrubbableRail<T extends string = string>({
   options,
@@ -41,11 +42,13 @@ export function ScrubbableRail<T extends string = string>({
   ariaLabel,
 }: ScrubbableRailProps<T>) {
   const { palette, mode } = useTheme();
+  const isDark = mode === 'dark';
   const reduced = prefersReducedMotion();
   const railRef = useRef<HTMLDivElement | null>(null);
   const [railWidth, setRailWidth] = useState(0);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [tapMark, setTapMark] = useState<{ id: number; x: number } | null>(null);
 
   const selectedIndex = Math.max(
     0,
@@ -58,11 +61,9 @@ export function ScrubbableRail<T extends string = string>({
   const innerRadius = concentricRadius(outerRadius, padding);
 
   const thumbXRaw = useMotionValue(0);
-  const thumbScaleXRaw = useMotionValue(1);
-  const thumbScaleYRaw = useMotionValue(1);
   const thumbX = useSpring(thumbXRaw, SPRING.thumb);
-  const thumbScaleX = useSpring(thumbScaleXRaw, SPRING.press);
-  const thumbScaleY = useSpring(thumbScaleYRaw, SPRING.press);
+  const thumbScaleX = useMotionValue(1);
+  const thumbScaleY = useMotionValue(1);
 
   const pointerStateRef = useRef<{
     active: boolean;
@@ -71,6 +72,8 @@ export function ScrubbableRail<T extends string = string>({
     startX: number;
     startY: number;
     lastX: number;
+    lastTime: number;
+    velocityX: number;
   }>({
     active: false,
     lockedAxis: 'none',
@@ -78,8 +81,49 @@ export function ScrubbableRail<T extends string = string>({
     startX: 0,
     startY: 0,
     lastX: 0,
+    lastTime: 0,
+    velocityX: 0,
   });
   const lastDetentRef = useRef(selectedIndex);
+  const prevSelectedRef = useRef(selectedIndex);
+  const tapMarkSeqRef = useRef(0);
+  const tapMarkTimerRef = useRef<number | null>(null);
+
+  const triggerSmearSnap = useCallback(
+    (travelSlots: number) => {
+      if (reduced) return;
+      const peakX = travelSlots >= 2 ? 1.22 : 1.18;
+      const peakY = 0.85;
+      animate(thumbScaleX, [1, peakX, 0.96, 1], {
+        duration: 0.28,
+        times: [0, 0.34, 0.72, 1],
+        ease: [0.22, 1, 0.36, 1],
+      });
+      animate(thumbScaleY, [1, peakY, 1.04, 1], {
+        duration: 0.28,
+        times: [0, 0.34, 0.72, 1],
+        ease: [0.22, 1, 0.36, 1],
+      });
+    },
+    [reduced, thumbScaleX, thumbScaleY]
+  );
+
+  const spawnTapMark = useCallback(
+    (targetIdx: number) => {
+      if (reduced || slotWidth <= 0) return;
+      tapMarkSeqRef.current += 1;
+      const cx = padding + targetIdx * slotWidth + slotWidth * 0.5;
+      setTapMark({ id: tapMarkSeqRef.current, x: cx });
+      if (tapMarkTimerRef.current !== null) {
+        window.clearTimeout(tapMarkTimerRef.current);
+      }
+      tapMarkTimerRef.current = window.setTimeout(() => {
+        setTapMark(null);
+        tapMarkTimerRef.current = null;
+      }, 240);
+    },
+    [padding, reduced, slotWidth]
+  );
 
   useLayoutEffect(() => {
     const el = railRef.current;
@@ -107,8 +151,8 @@ export function ScrubbableRail<T extends string = string>({
         setScrubIndex(null);
         if (slotWidth > 0) {
           thumbXRaw.set(selectedIndex * slotWidth);
-          thumbScaleXRaw.set(1);
-          thumbScaleYRaw.set(1);
+          animate(thumbScaleX, 1, SPRING.smearSettle);
+          animate(thumbScaleY, 1, SPRING.smearSettle);
         }
       }
     };
@@ -119,17 +163,26 @@ export function ScrubbableRail<T extends string = string>({
       window.removeEventListener('blur', onGlobalCancel);
       window.removeEventListener('pointercancel', onGlobalCancel);
       document.removeEventListener('visibilitychange', onGlobalCancel);
+      if (tapMarkTimerRef.current !== null) {
+        window.clearTimeout(tapMarkTimerRef.current);
+      }
     };
-  }, [selectedIndex, slotWidth, thumbXRaw, thumbScaleXRaw, thumbScaleYRaw]);
+  }, [selectedIndex, slotWidth, thumbXRaw, thumbScaleX, thumbScaleY]);
 
   useEffect(() => {
     if (!pointerStateRef.current.active && slotWidth > 0) {
+      const distSlots = Math.abs(selectedIndex - prevSelectedRef.current);
       thumbXRaw.set(selectedIndex * slotWidth);
-      thumbScaleXRaw.set(1);
-      thumbScaleYRaw.set(1);
+      if (distSlots > 0 && !reduced) {
+        triggerSmearSnap(distSlots);
+      } else {
+        thumbScaleX.set(1);
+        thumbScaleY.set(1);
+      }
+      prevSelectedRef.current = selectedIndex;
       lastDetentRef.current = selectedIndex;
     }
-  }, [selectedIndex, slotWidth, thumbXRaw, thumbScaleXRaw, thumbScaleYRaw]);
+  }, [selectedIndex, slotWidth, thumbXRaw, thumbScaleX, thumbScaleY, reduced, triggerSmearSnap]);
 
   const computeIndexFromClientX = (clientX: number): { index: number; visualX: number } => {
     const el = railRef.current;
@@ -152,6 +205,11 @@ export function ScrubbableRail<T extends string = string>({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (slotWidth <= 0) return;
+    // Interruptible mid-flight catch: lock raw target to live animated thumb position immediately
+    const liveX = thumbX.get();
+    if (Number.isFinite(liveX)) {
+      thumbXRaw.set(liveX);
+    }
     pointerStateRef.current = {
       active: true,
       lockedAxis: 'none',
@@ -159,6 +217,8 @@ export function ScrubbableRail<T extends string = string>({
       startX: e.clientX,
       startY: e.clientY,
       lastX: e.clientX,
+      lastTime: performance.now(),
+      velocityX: 0,
     };
   };
 
@@ -171,14 +231,13 @@ export function ScrubbableRail<T extends string = string>({
 
     if (st.lockedAxis === 'none') {
       if (Math.abs(totalDy) > 8 && Math.abs(totalDy) > Math.abs(totalDx)) {
-        // Yield immediately to vertical page scroll
         st.lockedAxis = 'vertical';
         st.active = false;
         setIsScrubbing(false);
         setScrubIndex(null);
         return;
       }
-      if (Math.abs(totalDx) > 10 && Math.abs(totalDx) > Math.abs(totalDy) * 1.6) {
+      if (Math.abs(totalDx) > 9 && Math.abs(totalDx) > Math.abs(totalDy) * 1.5) {
         st.lockedAxis = 'horizontal';
         setIsScrubbing(true);
         try {
@@ -192,20 +251,26 @@ export function ScrubbableRail<T extends string = string>({
     }
 
     if (st.lockedAxis !== 'horizontal') return;
+    const now = performance.now();
+    const dt = Math.max(4, now - st.lastTime);
     const stepDx = e.clientX - st.lastX;
+    st.velocityX = (stepDx / dt) * 1000;
     st.lastX = e.clientX;
+    st.lastTime = now;
 
     const { index, visualX } = computeIndexFromClientX(e.clientX);
     setScrubIndex(index);
     if (!reduced) {
       thumbXRaw.set(visualX);
-      const stretch = 1.03 + Math.min(0.1, Math.abs(stepDx) * 0.0055);
-      thumbScaleXRaw.set(stretch);
-      thumbScaleYRaw.set(0.96);
+      const speedNorm = Math.min(1, Math.abs(st.velocityX) / 900);
+      thumbScaleX.set(1.04 + speedNorm * 0.18); // up to 1.22 mid-travel smear
+      thumbScaleY.set(0.96 - speedNorm * 0.11); // down to 0.85 mid-travel smear
     }
     if (index !== lastDetentRef.current) {
       lastDetentRef.current = index;
-      haptic.tick();
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(4);
+      }
     }
   };
 
@@ -213,6 +278,8 @@ export function ScrubbableRail<T extends string = string>({
     const st = pointerStateRef.current;
     if (!st.active) return;
     const wasVertical = st.lockedAxis === 'vertical';
+    const wasHorizontal = st.lockedAxis === 'horizontal';
+    const releaseVx = st.velocityX;
     st.active = false;
     setIsScrubbing(false);
 
@@ -230,15 +297,33 @@ export function ScrubbableRail<T extends string = string>({
     setScrubIndex(null);
     if (wasVertical) return;
 
-    const { index } = computeIndexFromClientX(e.clientX);
+    // Velocity-projected target slot on fast flicks
+    const projectedClientX = wasHorizontal ? e.clientX + releaseVx * 0.065 : e.clientX;
+    const { index } = computeIndexFromClientX(projectedClientX);
+    spawnTapMark(index);
+
     if (!reduced && slotWidth > 0) {
       thumbXRaw.set(index * slotWidth);
-      thumbScaleXRaw.set(1);
-      thumbScaleYRaw.set(1);
+      if (wasHorizontal) {
+        // Brief squash-and-settle on catch release
+        animate(thumbScaleX, [thumbScaleX.get(), 0.96, 1], {
+          duration: 0.22,
+          times: [0, 0.45, 1],
+          ease: [0.22, 1, 0.36, 1],
+        });
+        animate(thumbScaleY, [thumbScaleY.get(), 1.04, 1], {
+          duration: 0.22,
+          times: [0, 0.45, 1],
+          ease: [0.22, 1, 0.36, 1],
+        });
+      } else {
+        triggerSmearSnap(Math.max(1, Math.abs(index - selectedIndex)));
+      }
     }
+
     const targetOption = options[index];
     if (targetOption && targetOption.id !== value) {
-      haptic.tick();
+      prevSelectedRef.current = index;
       startTransition(() => {
         onChange(targetOption.id);
       });
@@ -263,8 +348,8 @@ export function ScrubbableRail<T extends string = string>({
     setScrubIndex(null);
     if (!reduced && slotWidth > 0) {
       thumbXRaw.set(selectedIndex * slotWidth);
-      thumbScaleXRaw.set(1);
-      thumbScaleYRaw.set(1);
+      animate(thumbScaleX, 1, SPRING.smearSettle);
+      animate(thumbScaleY, 1, SPRING.smearSettle);
     }
   };
 
@@ -290,7 +375,29 @@ export function ScrubbableRail<T extends string = string>({
         borderColor: isScrubbing ? palette.hairlineStrong : palette.wellBorder,
       }}
     >
-      {/* Concentric Magnetic Sliding Thumb (zero 1-frame flash via CSS % fallback) */}
+      {/* Low-Luminance Clipped Tap Detent Mark */}
+      {!reduced && (
+        <AnimatePresence>
+          {tapMark && (
+            <motion.span
+              key={`rail-imp-${tapMark.id}`}
+              aria-hidden="true"
+              initial={{ scale: 0.35, opacity: 0.75 }}
+              animate={{ scale: 1.55, opacity: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              className="pointer-events-none absolute top-1/2 -translate-y-1/2 w-[40px] h-[40px] rounded-full z-[1]"
+              style={{
+                left: tapMark.x - 20,
+                border: `1.1px solid ${isDark ? 'rgba(212,135,84,0.28)' : 'rgba(184,93,42,0.22)'}`,
+                backgroundColor: isDark ? 'rgba(212,135,84,0.06)' : 'rgba(28,25,21,0.04)',
+              }}
+            />
+          )}
+        </AnimatePresence>
+      )}
+
+      {/* Concentric Magnetic Sliding Thumb with Sakuga Smear-Stretch */}
       {slotWidth > 0 ? (
         <motion.div
           aria-hidden="true"
@@ -305,7 +412,7 @@ export function ScrubbableRail<T extends string = string>({
             scaleX: reduced ? 1 : thumbScaleX,
             scaleY: reduced ? 1 : thumbScaleY,
             backgroundColor: palette.surfaceElevated,
-            border: `1px solid ${isScrubbing ? palette.accentBorder : palette.hairlineStrong}`,
+            border: `1px solid ${isScrubbing ? palette.copperBorder : palette.hairlineStrong}`,
             boxShadow:
               mode === 'dark'
                 ? 'inset 0 1px 0 rgba(255,255,255,0.11), 0 3px 8px rgba(0,0,0,0.45)'
@@ -343,7 +450,6 @@ export function ScrubbableRail<T extends string = string>({
             aria-selected={opt.id === value}
             onClick={(e) => {
               if (e.detail === 0 && opt.id !== value) {
-                haptic.tick();
                 startTransition(() => onChange(opt.id));
               }
             }}

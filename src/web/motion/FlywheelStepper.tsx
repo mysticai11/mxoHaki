@@ -25,6 +25,10 @@ export interface FlywheelStepperProps {
   readonly massFactor?: number;
   /** Optional lower numeric bound (e.g. min=1 on Reps). */
   readonly minValue?: number;
+  /** Render machined horizontal knurled vernier tick strip under readout (hero weight parity). */
+  readonly showKnurledVernier?: boolean;
+  /** Allow horizontal drag-to-scrub in addition to vertical wheel scrubbing. */
+  readonly horizontalScrub?: boolean;
 }
 
 const WHEEL_DETENT_PX = 22;
@@ -57,6 +61,8 @@ export function FlywheelStepper({
   compact = false,
   massFactor = 1.0,
   minValue,
+  showKnurledVernier = false,
+  horizontalScrub = false,
 }: FlywheelStepperProps) {
   const { palette, mode } = useTheme();
   const isDark = mode === 'dark';
@@ -89,10 +95,12 @@ export function FlywheelStepper({
     pointerId: null as number | null,
     startX: 0,
     startY: 0,
+    lastX: 0,
     lastY: 0,
     lastTime: 0,
     startTime: 0,
-    accumulatedDy: 0,
+    accumulatedDelta: 0,
+    dragAxis: 'none' as 'none' | 'x' | 'y',
     velocityY: 0, // px/sec (negative = dragging upward -> increasing value)
     lockedDrag: false,
     detentsFired: 0,
@@ -107,7 +115,20 @@ export function FlywheelStepper({
   const kickX = useSpring(kickXRaw, SPRING.press);
   const wheelYRaw = useMotionValue(0);
   const wheelY = useSpring(wheelYRaw, SPRING.press);
+  const vernierPhaseRaw = useMotionValue(0);
+  const vernierX = useSpring(vernierPhaseRaw, { stiffness: 460, damping: 36, mass: 0.5 });
+  const vernierOffsetRef = useRef(0);
   const lastRecoilRef = useRef(recoilKey);
+
+  const nudgeVernierPhase = useCallback(
+    (deltaPx: number) => {
+      if (!showKnurledVernier || reduced) return;
+      vernierOffsetRef.current += deltaPx;
+      const wrapped = (((vernierOffsetRef.current % 50) + 50) % 50) - 25;
+      vernierPhaseRaw.set(wrapped);
+    },
+    [reduced, showKnurledVernier, vernierPhaseRaw],
+  );
 
   useEffect(() => {
     const el = cardRef.current;
@@ -150,6 +171,7 @@ export function FlywheelStepper({
   const triggerLateralKick = useCallback(
     (dir: -1 | 1) => {
       if (reduced) return;
+      nudgeVernierPhase(dir > 0 ? -10 : 10);
       kickXRaw.set(dir * 5.2);
       if (kickTimeoutRef.current !== null) {
         window.clearTimeout(kickTimeoutRef.current);
@@ -169,7 +191,7 @@ export function FlywheelStepper({
         bevelTimeoutRef.current = null;
       }, 115);
     },
-    [kickXRaw, reduced],
+    [kickXRaw, nudgeVernierPhase, reduced],
   );
 
   const stopFlywheel = useCallback((committedRelease = false) => {
@@ -287,10 +309,12 @@ export function FlywheelStepper({
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
+      lastX: e.clientX,
       lastY: e.clientY,
       lastTime: now,
       startTime: now,
-      accumulatedDy: 0,
+      accumulatedDelta: 0,
+      dragAxis: 'none',
       velocityY: 0,
       lockedDrag: false,
       detentsFired: 0,
@@ -301,43 +325,74 @@ export function FlywheelStepper({
     const w = wheelRef.current;
     if (!w.active || w.pointerId !== e.pointerId || disabled) return;
 
+    const totalDx = e.clientX - w.startX;
     const totalDy = e.clientY - w.startY;
     const now = performance.now();
     const dt = Math.max(4, now - w.lastTime);
+    const stepDx = e.clientX - w.lastX;
     const stepDy = e.clientY - w.lastY;
+    w.lastX = e.clientX;
     w.lastY = e.clientY;
     w.lastTime = now;
 
-    // Guardrail #2: once |dy| >= 7px, lock strictly into vertical wheel scrubbing
-    if (!w.lockedDrag && Math.abs(totalDy) >= 7) {
-      w.lockedDrag = true;
-      setWheelScrubbing(true);
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // ignore
+    // Guardrail #2: once travel >= 7px, lock strictly into scrubbing so tap-to-type never misfires
+    if (!w.lockedDrag) {
+      const absX = Math.abs(totalDx);
+      const absY = Math.abs(totalDy);
+      if (horizontalScrub && absX >= 7 && absX >= absY) {
+        w.lockedDrag = true;
+        w.dragAxis = 'x';
+        setWheelScrubbing(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      } else if (absY >= 7) {
+        w.lockedDrag = true;
+        w.dragAxis = 'y';
+        setWheelScrubbing(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
       }
     }
 
     if (!w.lockedDrag) return;
 
-    // Smooth EMA velocity in px/s
+    if (w.dragAxis === 'x') {
+      // Dragging RIGHT increases value (+1), dragging LEFT decreases (-1)
+      w.accumulatedDelta += stepDx;
+      nudgeVernierPhase(stepDx * 0.72);
+
+      while (Math.abs(w.accumulatedDelta) >= WHEEL_DETENT_PX) {
+        const dir: -1 | 1 = w.accumulatedDelta > 0 ? 1 : -1;
+        w.accumulatedDelta -= dir * WHEEL_DETENT_PX;
+        w.detentsFired += 1;
+        haptic.spinTick();
+        onStepRef.current(dir);
+      }
+      return;
+    }
+
+    // Vertical wheel scrub: dragging UP (negative dy) increments (+1)
     const instVel = (stepDy / dt) * 1000;
     w.velocityY = w.velocityY * 0.55 + instVel * 0.45;
-    w.accumulatedDy += stepDy;
+    w.accumulatedDelta += stepDy;
+    nudgeVernierPhase(stepDy * 0.65);
 
-    // Subtle visual follow & <= 1.2px motion blur on rapid spin
     if (!reduced) {
-      const residual = w.accumulatedDy % WHEEL_DETENT_PX;
+      const residual = w.accumulatedDelta % WHEEL_DETENT_PX;
       wheelYRaw.set(Math.max(-6, Math.min(6, residual * 0.32)));
       const blur = Math.min(1.2, Math.max(0, (Math.abs(w.velocityY) - 240) / 1400));
       setWheelBlurPx(blur > 0.12 ? Number(blur.toFixed(2)) : 0);
     }
 
-    // Dragging UP (negative dy) increments value (+1); dragging DOWN decrements (-1)
-    while (Math.abs(w.accumulatedDy) >= WHEEL_DETENT_PX) {
-      const dir: -1 | 1 = w.accumulatedDy < 0 ? 1 : -1;
-      w.accumulatedDy += dir * WHEEL_DETENT_PX;
+    while (Math.abs(w.accumulatedDelta) >= WHEEL_DETENT_PX) {
+      const dir: -1 | 1 = w.accumulatedDelta < 0 ? 1 : -1;
+      w.accumulatedDelta += dir * WHEEL_DETENT_PX;
       w.detentsFired += 1;
       haptic.spinTick();
       onStepRef.current(dir);
@@ -635,6 +690,38 @@ export function FlywheelStepper({
                   <span className="ml-1 text-[13px] font-normal opacity-65">{unitLabel}</span>
                 )}
               </span>
+            )}
+
+            {/* Machined Knurled Vernier Scrub Strip (pure GPU translateX, 1:1 with mobile ActiveWorkoutScreen) */}
+            {showKnurledVernier && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none relative w-[112px] h-[11px] mt-1 overflow-hidden flex items-center justify-center"
+              >
+                <motion.div
+                  style={{ x: reduced ? 0 : vernierX }}
+                  className="flex items-end gap-[9px]"
+                >
+                  {Array.from({ length: 25 }, (_, i) => {
+                    const isMajor = i % 5 === 0;
+                    return (
+                      <span
+                        key={i}
+                        className="block w-[1px] shrink-0 rounded-full"
+                        style={{
+                          height: isMajor ? '8px' : '4px',
+                          backgroundColor: isMajor ? palette.inkTertiary : palette.hairlineStrong,
+                          opacity: isMajor ? 0.58 : 0.38,
+                        }}
+                      />
+                    );
+                  })}
+                </motion.div>
+                <span
+                  className="absolute left-1/2 -translate-x-1/2 bottom-0 w-[2px] h-[10px] rounded-full"
+                  style={{ backgroundColor: palette.copper }}
+                />
+              </div>
             )}
           </motion.div>
         )}

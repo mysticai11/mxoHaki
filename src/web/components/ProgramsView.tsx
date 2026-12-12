@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { EXERCISE_CATALOG, getExerciseById } from '../../domain/exercises/catalog';
+import { formatLoadWithUnit } from '../../domain/formatters';
 import {
   addLiftToProgramDay,
   createProgramFromPreset,
@@ -187,8 +188,10 @@ export function ProgramsView({
   onOpenImport,
 }: ProgramsViewProps) {
   const { palette } = useTheme();
+  const unit = usePreferencesStore((s) => s.unit);
   const volumeLandmarkPreset = usePreferencesStore((s) => s.volumeLandmarkPreset);
   const profile = useActiveSessionStore((s) => s.profile);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
   const activeSession = useActiveSessionStore((s) => s.activeSession);
   const updateProgram = useActiveSessionStore((s) => s.updateProgram);
 
@@ -487,7 +490,6 @@ export function ProgramsView({
                         <TactilePress
                           surfaceVariant="keycap"
                           showSpecularRim
-                          switchAudio
                           hapticFeedback="light"
                           onPress={() => {
                             if (activeSession) {
@@ -654,7 +656,6 @@ export function ProgramsView({
             <TactilePress
               surfaceVariant="keycap"
               showSpecularRim
-              switchAudio
               hapticFeedback="light"
               onPress={() => setBalanceSheetOpen(true)}
               className="w-full h-[50px] rounded-full text-[14.5px] font-semibold flex items-center justify-center gap-2 shadow-md"
@@ -848,28 +849,71 @@ export function ProgramsView({
                 </div>
               ) : (
                 <>
-                  {filteredExercises.slice(0, visibleLibCount).map((ex) => (
-                    <TactilePress
-                      key={ex.id}
-                      hapticFeedback="tick"
-                      onPress={() => onOpenLiftDossier(ex.id)}
-                      className="w-full min-w-0 text-left rounded-[14px] px-4 py-3 border flex items-center justify-between gap-3"
-                      style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className="text-[14px] font-medium leading-snug break-words line-clamp-2"
-                          style={{ color: palette.inkPrimary }}
-                        >
-                          {ex.name}
+                  <div
+                    className="rounded-[18px] border overflow-hidden"
+                    style={{
+                      backgroundColor: palette.surface,
+                      borderColor: palette.hairline,
+                    }}
+                  >
+                    {filteredExercises.slice(0, visibleLibCount).map((ex, idx) => {
+                      const baseline = exerciseBaselines[ex.id];
+                      const baselineText =
+                        baseline && baseline.workingWeightKg !== null && baseline.workingWeightKg > 0
+                          ? `${formatLoadWithUnit(baseline.workingWeightKg, unit)}${baseline.workingReps > 0 ? ` × ${baseline.workingReps}` : ''}`
+                          : baseline && baseline.workingReps > 0
+                            ? `BW × ${baseline.workingReps}`
+                            : null;
+                      return (
+                        <div key={ex.id}>
+                          {idx > 0 && (
+                            <div
+                              className="mx-4 h-px"
+                              style={{ backgroundColor: palette.hairline }}
+                            />
+                          )}
+                          <TactilePress
+                            hapticFeedback="tick"
+                            onPress={() => onOpenLiftDossier(ex.id)}
+                            className="w-full min-w-0 text-left px-4 py-3 flex items-center justify-between gap-3"
+                            style={{ backgroundColor: 'transparent' }}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className="text-[14px] font-medium leading-snug break-words line-clamp-2"
+                                style={{ color: palette.inkPrimary }}
+                              >
+                                {ex.name}
+                              </div>
+                              <div
+                                className="text-[11.5px] capitalize mt-0.5 truncate"
+                                style={{ color: palette.inkTertiary }}
+                              >
+                                {ex.primaryMuscle.replace(/_/g, ' ')} · {ex.equipment}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {baselineText && (
+                                <span
+                                  className="font-mono-num text-[11.5px] font-semibold px-2 py-0.5 rounded-[7px]"
+                                  style={{
+                                    backgroundColor: palette.accentSoft,
+                                    color: palette.accent,
+                                  }}
+                                >
+                                  {baselineText}
+                                </span>
+                              )}
+                              <ArrowRight
+                                className="w-4 h-4 shrink-0"
+                                style={{ color: palette.inkMuted }}
+                              />
+                            </div>
+                          </TactilePress>
                         </div>
-                        <div className="text-[11.5px] capitalize mt-0.5 truncate" style={{ color: palette.inkTertiary }}>
-                          {ex.primaryMuscle.replace('_', ' ')} · {ex.equipment}
-                        </div>
-                      </div>
-                      <ArrowRight className="w-4 h-4 shrink-0" style={{ color: palette.inkMuted }} />
-                    </TactilePress>
-                  ))}
+                      );
+                    })}
+                  </div>
                   {filteredExercises.length > visibleLibCount && (
                     <TactilePress
                       hapticFeedback="tick"

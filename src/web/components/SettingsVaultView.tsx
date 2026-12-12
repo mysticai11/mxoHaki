@@ -565,7 +565,6 @@ export function SettingsVaultView({ onBack, onOpenImport }: SettingsVaultViewPro
               <TactilePress
                 surfaceVariant="keycap"
                 showSpecularRim
-                switchAudio
                 onPress={(origin) => setPreference('system', origin)}
                 className="min-w-0 min-h-[72px] px-2 pt-3.5 pb-2.5 rounded-[12px] border text-[12px] font-medium flex flex-col items-center justify-start gap-1.5 text-center leading-tight"
                 style={{
@@ -582,7 +581,6 @@ export function SettingsVaultView({ onBack, onOpenImport }: SettingsVaultViewPro
               <TactilePress
                 surfaceVariant="keycap"
                 showSpecularRim
-                switchAudio
                 onPress={(origin) => setPreference('light', origin)}
                 className="min-w-0 min-h-[72px] px-2 pt-3.5 pb-2.5 rounded-[12px] border text-[12px] font-medium flex flex-col items-center justify-start gap-1.5 text-center leading-tight"
                 style={{
@@ -599,7 +597,6 @@ export function SettingsVaultView({ onBack, onOpenImport }: SettingsVaultViewPro
               <TactilePress
                 surfaceVariant="keycap"
                 showSpecularRim
-                switchAudio
                 onPress={(origin) => setPreference('dark', origin)}
                 className="min-w-0 min-h-[72px] px-2 pt-3.5 pb-2.5 rounded-[12px] border text-[12px] font-medium flex flex-col items-center justify-start gap-1.5 text-center leading-tight"
                 style={{
@@ -829,51 +826,57 @@ export function SettingsVaultView({ onBack, onOpenImport }: SettingsVaultViewPro
                 <div className="text-[11.5px] font-semibold" style={{ color: palette.inkSecondary }}>
                   Recent Imports (Lossless Undo)
                 </div>
-                {importBatches.slice(0, 4).map((batch) => {
-                  const baseCount = Object.keys(batch.previousBaselines).length;
-                  const label =
-                    batch.mode === 'baseline'
-                      ? `${pluralize(baseCount, 'baseline')}`
-                      : `${pluralize(batch.workoutIds.length, 'session')}`;
-                  return (
-                    <div
-                      key={batch.batchId}
-                      className="rounded-[12px] border px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
-                      style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium" style={{ color: palette.inkPrimary }}>
-                          {batch.mode === 'baseline'
-                            ? 'Baselines Import'
-                            : batch.mode === 'retro_session'
-                              ? 'Forgot Phone Session'
-                              : 'History Import'}{' '}
-                          · {label}
-                        </div>
-                        <div className="font-mono-num text-[11px]" style={{ color: palette.inkTertiary }}>
-                          {batch.createdAt.slice(0, 10)}
+                <div
+                  className="rounded-[14px] border overflow-hidden"
+                  style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
+                >
+                  {importBatches.slice(0, 4).map((batch, idx) => {
+                    const baseCount = Object.keys(batch.previousBaselines).length;
+                    const label =
+                      batch.mode === 'baseline'
+                        ? `${pluralize(baseCount, 'baseline')}`
+                        : `${pluralize(batch.workoutIds.length, 'session')}`;
+                    return (
+                      <div key={batch.batchId}>
+                        {idx > 0 && (
+                          <div className="mx-3 h-px" style={{ backgroundColor: palette.hairline }} />
+                        )}
+                        <div className="px-3 py-2.5 flex items-center justify-between gap-2 text-[12px]">
+                          <div className="min-w-0">
+                            <div className="font-medium" style={{ color: palette.inkPrimary }}>
+                              {batch.mode === 'baseline'
+                                ? 'Baselines Import'
+                                : batch.mode === 'retro_session'
+                                  ? 'Forgot Phone Session'
+                                  : 'History Import'}{' '}
+                              · {label}
+                            </div>
+                            <div className="font-mono-num text-[11px]" style={{ color: palette.inkTertiary }}>
+                              {batch.createdAt.slice(0, 10)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              haptic.medium();
+                              const ok = await undoImportBatch(batch.batchId);
+                              if (ok) notify('Import undone and previous data restored.');
+                            }}
+                            className="h-[32px] px-2.5 rounded-[9px] border text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                            style={{
+                              backgroundColor: palette.surface,
+                              borderColor: palette.hairlineStrong,
+                              color: palette.inkPrimary,
+                            }}
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Undo</span>
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          haptic.medium();
-                          const ok = await undoImportBatch(batch.batchId);
-                          if (ok) notify('Import undone and previous data restored.');
-                        }}
-                        className="h-[32px] px-2.5 rounded-[9px] border text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                        style={{
-                          backgroundColor: palette.surface,
-                          borderColor: palette.hairlineStrong,
-                          color: palette.inkPrimary,
-                        }}
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        <span>Undo</span>
-                      </button>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )}
           </CardSurface>

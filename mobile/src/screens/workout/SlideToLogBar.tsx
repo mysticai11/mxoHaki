@@ -25,6 +25,7 @@ import {
 import { Check, ChevronRight } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   Easing,
   interpolate,
   ReduceMotion,
@@ -124,11 +125,12 @@ export function SlideToLogBar({
   const gesture = useMemo(() => {
     const pan = Gesture.Pan()
       .enabled(!disabled && !isCompleted)
-      .activeOffsetX([14, 999])
-      .failOffsetX([-14, -14])
-      .failOffsetY([-14, 14])
+      .activeOffsetX([-6, 6])
+      .failOffsetY([-18, 18])
+      .shouldCancelWhenOutside(false)
       .onBegin(() => {
         'worklet';
+        cancelAnimation(dragXSV);
         crossedSnapSV.value = 0;
         pressSV.value = withSpring(1, SPRING_PRESETS.pressDown);
       })
@@ -208,8 +210,8 @@ export function SlideToLogBar({
         pressSV.value = withSpring(0, SPRING_PRESETS.pressReleaseHeavy);
       });
 
-    // Gesture.Exclusive(pan, tap): if user drags >=14dp right, pan activates;
-    // otherwise tap wins 100% reliably on Android without race-condition drops.
+    // Gesture.Exclusive(pan, tap): horizontal thumb drag >=6dp activates smooth 1:1 slide;
+    // quick tap wins cleanly on Android without competing gesture drops.
     return isCompleted ? tap : Gesture.Exclusive(pan, tap);
   }, [
     crossedSnapSV,

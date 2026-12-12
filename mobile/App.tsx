@@ -61,7 +61,10 @@ import {
   StrengthRecordsSheetBody,
   WeightTrendSheetBody,
 } from './src/screens/history/HistorySheets';
-import { PosterStudioScreen } from './src/screens/history/PosterStudioScreen';
+import {
+  getPosterTargetKey,
+  PosterStudioScreen,
+} from './src/screens/history/PosterStudioScreen';
 import {
   AddProgramExerciseSheetBody,
   ChangeSplitSheetBody,
@@ -303,7 +306,13 @@ function HakiLayerCake(): React.ReactElement {
             title: 'Poster Studio',
             subtitle: 'Customize & export training card',
             fillHeight: true,
-            content: <PosterStudioScreen target={entry.target} onClose={closePhase5Sheet} />,
+            content: (
+              <PosterStudioScreen
+                key={getPosterTargetKey(entry.target)}
+                target={entry.target}
+                onClose={closePhase5Sheet}
+              />
+            ),
           };
 
         case 'weight_trend':

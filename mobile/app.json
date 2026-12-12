@@ -15,7 +15,7 @@
     },
     "android": {
       "package": "com.mxohaki.app",
-      "versionCode": 1,
+      "versionCode": 2,
       "edgeToEdgeEnabled": true,
       "softwareKeyboardLayoutMode": "resize",
       "blockedPermissions": [
@@ -63,6 +63,15 @@
           "photosPermission": "HAKI accesses your photo library to set your profile avatar and training poster background.",
           "cameraPermission": false,
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "HAKI saves exported workout posters to your photo gallery.",
+          "savePhotosPermission": "HAKI saves exported workout posters to your photo gallery.",
+          "isAccessMediaLocationEnabled": false,
+          "granularPermissions": ["photo"]
         }
       ],
       "expo-sharing"

@@ -16,10 +16,15 @@ import type { RegionRecoveryState } from '../domain/fatigue';
 import {
   BACK_ANATOMY_REGIONS,
   FRONT_ANATOMY_REGIONS,
+  LATERAL_LEFT_ANATOMY_REGIONS,
+  LATERAL_RIGHT_ANATOMY_REGIONS,
+  hitTestAnatomyQuadrant,
   hitTestAnatomyRegion,
+  type AnatomyQuadrant,
   type AnatomyRegionId,
   type AnatomyRegionSpec,
   type AnatomySide,
+  type LateralAnatomyRegionSpec,
 } from '../graphics/anatomy/anatomyVectors';
 
 export type AnatomyThemeMode = 'dark' | 'light';
@@ -62,8 +67,81 @@ export const ANATOMY_CALIBRATED_VIEWBOX: Readonly<
   back: { x: 22, y: 14, w: 196, h: 476 },
 };
 
+export const ANATOMY_QUADRANT_ASPECT: Readonly<Record<AnatomyQuadrant, number>> = {
+  front: 373 / 791,
+  right: 373 / 791,
+  back: 359 / 792,
+  left: 373 / 791,
+};
+
+export const ANATOMY_QUADRANT_VIEWBOX: Readonly<
+  Record<AnatomyQuadrant, { readonly x: number; readonly y: number; readonly w: number; readonly h: number }>
+> = {
+  front: { x: 20, y: 13, w: 200, h: 456 },
+  right: { x: 20, y: 13, w: 200, h: 456 },
+  back: { x: 22, y: 14, w: 196, h: 476 },
+  left: { x: 20, y: 13, w: 200, h: 456 },
+};
+
+export const ANATOMY_QUADRANT_LABELS: Readonly<Record<AnatomyQuadrant, string>> = {
+  front: 'Front',
+  right: 'Right',
+  back: 'Back',
+  left: 'Left',
+};
+
+/**
+ * Normalizes any continuous 360° turntable angle into `[0, 360)`.
+ */
+export function normalizeAnatomyAngle(deg: number): number {
+  'worklet';
+  if (!Number.isFinite(deg)) return 0;
+  return ((deg % 360) + 360) % 360;
+}
+
+/**
+ * Resolves the active anatomical viewing quadrant for any continuous turntable angle:
+ * - `315°..45°` -> `front` (0°)
+ * - `45°..135°` -> `right` (90°)
+ * - `135°..225°` -> `back` (180°)
+ * - `225°..315°` -> `left` (270°)
+ */
+export function resolveAnatomyQuadrant(deg: number): AnatomyQuadrant {
+  'worklet';
+  const norm = normalizeAnatomyAngle(deg);
+  if (norm >= 45 && norm < 135) return 'right';
+  if (norm >= 135 && norm < 225) return 'back';
+  if (norm >= 225 && norm < 315) return 'left';
+  return 'front';
+}
+
+/**
+ * Snaps a continuous projected turntable angle to the nearest 90° cardinal face
+ * without wrapping backwards across the 0°/360° boundary.
+ */
+export function snapAnatomyAngleToQuadrant(deg: number): number {
+  'worklet';
+  if (!Number.isFinite(deg)) return 0;
+  return Math.round(deg / 90) * 90;
+}
+
 export function getRegionsForSide(side: AnatomySide): readonly AnatomyRegionSpec[] {
   return side === 'front' ? FRONT_ANATOMY_REGIONS : BACK_ANATOMY_REGIONS;
+}
+
+export type AnyAnatomyRegionSpec = AnatomyRegionSpec | LateralAnatomyRegionSpec;
+
+export function getRegionsForQuadrant(quadrant: AnatomyQuadrant): readonly AnyAnatomyRegionSpec[] {
+  switch (quadrant) {
+    case 'front':
+      return FRONT_ANATOMY_REGIONS;
+    case 'back':
+      return BACK_ANATOMY_REGIONS;
+    case 'right':
+      return LATERAL_RIGHT_ANATOMY_REGIONS;
+    case 'left':
+      return LATERAL_LEFT_ANATOMY_REGIONS;
+  }
 }
 
 function clamp01(value: number): number {
@@ -279,6 +357,75 @@ export function resolveAnatomyHitFallback(
   side: AnatomySide
 ): AnatomyRegionId | null {
   return hitTestAnatomyRegion(side, nx, ny, 10);
+}
+
+export function resolveAnatomyQuadrantHitFallback(
+  nx: number,
+  ny: number,
+  quadrant: AnatomyQuadrant
+): AnatomyRegionId | null {
+  return hitTestAnatomyQuadrant(quadrant, nx, ny, 12);
+}
+
+export function computeAnatomyQuadrantRect(
+  stageWidth: number,
+  stageHeight: number,
+  quadrant: AnatomyQuadrant,
+  verticalPadding: number = 6
+): AspectFitRect {
+  const safeW = Math.max(1, Number.isFinite(stageWidth) ? stageWidth : 1);
+  const safeH = Math.max(1, Number.isFinite(stageHeight) ? stageHeight : 1);
+  const innerH = Math.max(1, safeH - verticalPadding * 2);
+  const aspect = ANATOMY_QUADRANT_ASPECT[quadrant];
+
+  let height = innerH;
+  let width = height * aspect;
+  if (width > safeW - 12) {
+    width = Math.max(1, safeW - 12);
+    height = width / aspect;
+  }
+
+  return {
+    x: Math.round(((safeW - width) / 2) * 100) / 100,
+    y: Math.round(((safeH - height) / 2) * 100) / 100,
+    width: Math.round(width * 100) / 100,
+    height: Math.round(height * 100) / 100,
+  };
+}
+
+export function computeAnatomyQuadrantTransform(
+  imageRect: AspectFitRect,
+  quadrant: AnatomyQuadrant
+): AnatomyPathTransform {
+  const vb = ANATOMY_QUADRANT_VIEWBOX[quadrant];
+  const scaleX = imageRect.width / vb.w;
+  const scaleY = imageRect.height / vb.h;
+  const translateX = imageRect.x - vb.x * scaleX;
+  const translateY = imageRect.y - vb.y * scaleY;
+  return { translateX, translateY, scaleX, scaleY };
+}
+
+export function projectTouchToAnatomyQuadrant(
+  touchX: number,
+  touchY: number,
+  imageRect: AspectFitRect,
+  quadrant: AnatomyQuadrant
+): ProjectedAnatomyPoint {
+  const vb = ANATOMY_QUADRANT_VIEWBOX[quadrant];
+  const insideImage =
+    touchX >= imageRect.x - 10 &&
+    touchX <= imageRect.x + imageRect.width + 10 &&
+    touchY >= imageRect.y - 10 &&
+    touchY <= imageRect.y + imageRect.height + 10;
+
+  const u = (touchX - imageRect.x) / Math.max(1, imageRect.width);
+  const v = (touchY - imageRect.y) / Math.max(1, imageRect.height);
+
+  return {
+    nx: Math.round((vb.x + u * vb.w) * 100) / 100,
+    ny: Math.round((vb.y + v * vb.h) * 100) / 100,
+    insideImage,
+  };
 }
 
 export interface MuscleInspectorCopy {

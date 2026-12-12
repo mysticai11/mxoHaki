@@ -3,9 +3,11 @@ import { motion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Calendar,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardPaste,
   FileText,
@@ -170,10 +172,89 @@ export function SmartTextImportScreen({
   const [rawText, setRawText] = useState('');
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
   const [showExamples, setShowExamples] = useState(false);
-  const [retroDateKey, setRetroDateKey] = useState(todayKey);
+  const [selectedDateKey, setSelectedDateKey] = useState(todayKey);
+  const [dateCalendarOpen, setDateCalendarOpen] = useState(false);
+  const [calYear, setCalYear] = useState(() => Number(todayKey.slice(0, 4)));
+  const [calMonth, setCalMonth] = useState(() => Number(todayKey.slice(5, 7)) - 1);
   const [retroTime, setRetroTime] = useState(currentLocalHHMM);
   const [markTodayComplete, setMarkTodayComplete] = useState(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const shiftDateKey = (dateKey: string, deltaDays: number): string => {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const dt = new Date(y || 2026, (m || 1) - 1, (d || 1) + deltaDays);
+    return getLocalDateKey(dt.getTime());
+  };
+
+  const yesterdayKey = useMemo(() => shiftDateKey(todayKey, -1), [todayKey]);
+
+  const setClampedDateKey = (nextKey: string) => {
+    const clamped = nextKey > todayKey ? todayKey : nextKey;
+    setSelectedDateKey(clamped);
+    const y = Number(clamped.slice(0, 4));
+    const m = Number(clamped.slice(5, 7)) - 1;
+    if (Number.isFinite(y) && Number.isFinite(m)) {
+      setCalYear(y);
+      setCalMonth(m);
+    }
+  };
+
+  const formatSessionDateLabel = (dateKey: string): string => {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    const dt = new Date(y || 2026, (m || 1) - 1, d || 1);
+    const short = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    if (dateKey === todayKey) return `Today · ${short}`;
+    if (dateKey === yesterdayKey) return `Yesterday · ${short}`;
+    const weekday = dt.toLocaleDateString('en-US', { weekday: 'short' });
+    return `${weekday}, ${short}`;
+  };
+
+  const calendarCells = useMemo(() => {
+    const firstOfMonth = new Date(calYear, calMonth, 1);
+    const startOffset = firstOfMonth.getDay();
+    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+    const cells: Array<{ readonly key: string; readonly day: number | null; readonly dateKey: string | null }> = [];
+    for (let i = 0; i < startOffset; i++) {
+      cells.push({ key: `pad-${i}`, day: null, dateKey: null });
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dk = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      cells.push({ key: dk, day: d, dateKey: dk });
+    }
+    return cells;
+  }, [calYear, calMonth]);
+
+  const calendarMonthLabel = useMemo(() => {
+    return new Date(calYear, calMonth, 1).toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+    });
+  }, [calYear, calMonth]);
+
+  const evaluateDuplicateForDate = (
+    dateKey: string,
+    exerciseIds: readonly (string | null)[]
+  ): { readonly isDuplicate: boolean; readonly duplicateReason: string | null } => {
+    const sameDay = workouts.filter((w) => w.dateKey === dateKey);
+    if (sameDay.length === 0) {
+      return { isDuplicate: false, duplicateReason: null };
+    }
+    const validIds = new Set(exerciseIds.filter((id): id is string => Boolean(id)));
+    for (const existing of sameDay) {
+      const existingIds = new Set(existing.exercises.map((e) => e.exerciseId));
+      let overlap = 0;
+      for (const id of validIds) {
+        if (existingIds.has(id)) overlap += 1;
+      }
+      if (overlap >= 2 || (validIds.size === 1 && overlap === 1)) {
+        return {
+          isDuplicate: true,
+          duplicateReason: `Matches "${existing.name}" already saved on ${dateKey}.`,
+        };
+      }
+    }
+    return { isDuplicate: false, duplicateReason: null };
+  };
 
   // Step 2 Preview state
   const [detectedFormat, setDetectedFormat] = useState<string>('freeform');
@@ -253,7 +334,7 @@ export function SmartTextImportScreen({
     const res = parseWorkoutTextOffline({
       rawText: trimmed,
       defaultUnit: unit,
-      anchorDateKey: mode === 'retro_session' ? retroDateKey : todayKey,
+      anchorDateKey: mode === 'baseline' ? todayKey : selectedDateKey,
       existingWorkouts: workouts,
       customExercises,
     });
@@ -262,7 +343,7 @@ export function SmartTextImportScreen({
       mode === 'retro_session'
         ? {
             ...s,
-            dateKey: retroDateKey,
+            dateKey: selectedDateKey,
             completedTime: retroTime,
             title:
               s.title === 'Imported Workout' && markTodayComplete && todayScheduledDay
@@ -552,83 +633,285 @@ export function SmartTextImportScreen({
               </div>
             </div>
 
-            {/* Retro Session Controls */}
-            {mode === 'retro_session' && (
-              <CardSurface className="rounded-[18px] p-4 space-y-3">
-                <div className="grid grid-cols-2 gap-2.5">
+            {/* Compact Session Date Picker Bar (History & Forgot My Phone modes) */}
+            {(mode === 'history' || mode === 'retro_session') && (
+              <CardSurface className="rounded-[18px] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <label
-                      htmlFor="retro-date-input"
-                      className="block text-[11.5px] font-semibold mb-1"
-                      style={{ color: palette.inkSecondary }}
+                    <div
+                      className="text-[10.5px] font-semibold uppercase tracking-[0.06em]"
+                      style={{ color: palette.inkTertiary }}
                     >
-                      Workout Date
-                    </label>
-                    <input
-                      id="retro-date-input"
-                      type="date"
-                      max={todayKey}
-                      value={retroDateKey}
-                      onChange={(e) => setRetroDateKey(e.target.value || todayKey)}
-                      className="w-full min-w-0 h-[42px] rounded-[11px] border px-2.5 font-mono-num text-[13px] outline-none"
-                      style={{
-                        backgroundColor: palette.well,
-                        borderColor: palette.hairline,
-                        color: palette.inkPrimary,
-                      }}
-                    />
+                      Session Date
+                    </div>
+                    <div
+                      className="font-mono-num text-[14px] font-semibold leading-tight mt-0.5"
+                      style={{ color: palette.inkPrimary }}
+                    >
+                      {formatSessionDateLabel(selectedDateKey)}
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <label
-                      htmlFor="retro-time-input"
-                      className="block text-[11.5px] font-semibold mb-1"
-                      style={{ color: palette.inkSecondary }}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        haptic.tick();
+                        setClampedDateKey(todayKey);
+                      }}
+                      className="h-[30px] px-2.5 rounded-[8px] border text-[11.5px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          selectedDateKey === todayKey ? palette.ctaFill : palette.well,
+                        borderColor:
+                          selectedDateKey === todayKey ? palette.ctaFill : palette.wellBorder,
+                        color: selectedDateKey === todayKey ? palette.ctaInk : palette.inkSecondary,
+                      }}
                     >
-                      Finished At
-                    </label>
-                    <input
-                      id="retro-time-input"
-                      type="time"
-                      value={retroTime}
-                      onChange={(e) => setRetroTime(e.target.value || currentLocalHHMM())}
-                      className="w-full h-[42px] rounded-[11px] border px-3 font-mono-num text-[13.5px] outline-none"
+                      Today
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        haptic.tick();
+                        setClampedDateKey(yesterdayKey);
+                      }}
+                      className="h-[30px] px-2.5 rounded-[8px] border text-[11.5px] font-semibold cursor-pointer"
+                      style={{
+                        backgroundColor:
+                          selectedDateKey === yesterdayKey ? palette.ctaFill : palette.well,
+                        borderColor:
+                          selectedDateKey === yesterdayKey ? palette.ctaFill : palette.wellBorder,
+                        color:
+                          selectedDateKey === yesterdayKey ? palette.ctaInk : palette.inkSecondary,
+                      }}
+                    >
+                      Yesterday
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Previous day"
+                      onClick={() => {
+                        haptic.tick();
+                        setClampedDateKey(shiftDateKey(selectedDateKey, -1));
+                      }}
+                      className="w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center cursor-pointer"
                       style={{
                         backgroundColor: palette.well,
-                        borderColor: palette.hairline,
+                        borderColor: palette.wellBorder,
                         color: palette.inkPrimary,
                       }}
-                    />
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next day"
+                      disabled={selectedDateKey >= todayKey}
+                      onClick={() => {
+                        haptic.tick();
+                        setClampedDateKey(shiftDateKey(selectedDateKey, 1));
+                      }}
+                      className="w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center cursor-pointer disabled:opacity-35"
+                      style={{
+                        backgroundColor: palette.well,
+                        borderColor: palette.wellBorder,
+                        color: palette.inkPrimary,
+                      }}
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Toggle date calendar"
+                      aria-expanded={dateCalendarOpen}
+                      onClick={() => {
+                        haptic.tick();
+                        setDateCalendarOpen((v) => !v);
+                      }}
+                      className="w-[30px] h-[30px] rounded-[8px] border flex items-center justify-center cursor-pointer"
+                      style={{
+                        backgroundColor: dateCalendarOpen ? palette.accentSoft : palette.well,
+                        borderColor: dateCalendarOpen ? palette.accent : palette.wellBorder,
+                        color: dateCalendarOpen ? palette.accent : palette.inkPrimary,
+                      }}
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
 
-                {todayScheduledDay && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      haptic.tick();
-                      setMarkTodayComplete((v) => !v);
-                    }}
-                    className="w-full flex items-center justify-between gap-2 pt-2 border-t text-left cursor-pointer"
+                {/* Compact Toggleable Calendar Grid (capped <= todayKey) */}
+                {dateCalendarOpen && (
+                  <div
+                    className="rounded-[12px] border p-2.5 space-y-2"
+                    style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        aria-label="Previous month"
+                        onClick={() => {
+                          haptic.tick();
+                          if (calMonth === 0) {
+                            setCalYear((y) => y - 1);
+                            setCalMonth(11);
+                          } else {
+                            setCalMonth((m) => m - 1);
+                          }
+                        }}
+                        className="w-7 h-7 rounded-[8px] border flex items-center justify-center cursor-pointer"
+                        style={{
+                          backgroundColor: palette.surface,
+                          borderColor: palette.hairline,
+                          color: palette.inkPrimary,
+                        }}
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span
+                        className="text-[12px] font-semibold"
+                        style={{ color: palette.inkPrimary }}
+                      >
+                        {calendarMonthLabel}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Next month"
+                        disabled={
+                          calYear > Number(todayKey.slice(0, 4)) ||
+                          (calYear === Number(todayKey.slice(0, 4)) &&
+                            calMonth >= Number(todayKey.slice(5, 7)) - 1)
+                        }
+                        onClick={() => {
+                          haptic.tick();
+                          if (calMonth === 11) {
+                            setCalYear((y) => y + 1);
+                            setCalMonth(0);
+                          } else {
+                            setCalMonth((m) => m + 1);
+                          }
+                        }}
+                        className="w-7 h-7 rounded-[8px] border flex items-center justify-center cursor-pointer disabled:opacity-35"
+                        style={{
+                          backgroundColor: palette.surface,
+                          borderColor: palette.hairline,
+                          color: palette.inkPrimary,
+                        }}
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-7 gap-1 text-center">
+                      {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((wd, i) => (
+                        <div
+                          key={`${wd}-${i}`}
+                          className="text-[10px] font-semibold py-0.5"
+                          style={{ color: palette.inkMuted }}
+                        >
+                          {wd}
+                        </div>
+                      ))}
+                      {calendarCells.map((cell) => {
+                        if (!cell.dateKey || cell.day === null) {
+                          return <div key={cell.key} className="h-7" />;
+                        }
+                        const isFuture = cell.dateKey > todayKey;
+                        const isSelected = cell.dateKey === selectedDateKey;
+                        const isToday = cell.dateKey === todayKey;
+                        return (
+                          <button
+                            key={cell.key}
+                            type="button"
+                            disabled={isFuture}
+                            onClick={() => {
+                              haptic.tick();
+                              setClampedDateKey(cell.dateKey!);
+                              setDateCalendarOpen(false);
+                            }}
+                            className="h-7 rounded-[7px] font-mono-num text-[11.5px] font-medium flex items-center justify-center cursor-pointer disabled:opacity-25 disabled:cursor-not-allowed"
+                            style={{
+                              backgroundColor: isSelected
+                                ? palette.accent
+                                : isToday
+                                  ? palette.surface
+                                  : 'transparent',
+                              color: isSelected
+                                ? '#FFFFFF'
+                                : isToday
+                                  ? palette.inkPrimary
+                                  : palette.inkSecondary,
+                              border:
+                                isToday && !isSelected
+                                  ? `1px solid ${palette.hairlineStrong}`
+                                  : '1px solid transparent',
+                            }}
+                          >
+                            {cell.day}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Retro-session extra controls: Finished At + Mark planned workout complete */}
+                {mode === 'retro_session' && (
+                  <div
+                    className="pt-2.5 border-t space-y-2.5"
                     style={{ borderColor: palette.hairline }}
                   >
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-medium" style={{ color: palette.inkPrimary }}>
-                        Mark today&apos;s planned workout complete
-                      </div>
-                      <div className="text-[11.5px]" style={{ color: palette.inkTertiary }}>
-                        Links to {todayScheduledDay.title}
-                      </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <label
+                        htmlFor="retro-time-input"
+                        className="text-[12px] font-medium"
+                        style={{ color: palette.inkSecondary }}
+                      >
+                        Finished At
+                      </label>
+                      <input
+                        id="retro-time-input"
+                        type="time"
+                        value={retroTime}
+                        onChange={(e) => setRetroTime(e.target.value || currentLocalHHMM())}
+                        className="h-[36px] rounded-[9px] border px-2.5 font-mono-num text-[13px] outline-none"
+                        style={{
+                          backgroundColor: palette.well,
+                          borderColor: palette.hairline,
+                          color: palette.inkPrimary,
+                        }}
+                      />
                     </div>
-                    <span
-                      className="font-mono-num text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0"
-                      style={{
-                        backgroundColor: markTodayComplete ? palette.sageSoft : palette.well,
-                        color: markTodayComplete ? palette.sage : palette.inkMuted,
-                      }}
-                    >
-                      {markTodayComplete ? 'YES' : 'NO'}
-                    </span>
-                  </button>
+
+                    {todayScheduledDay && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          haptic.tick();
+                          setMarkTodayComplete((v) => !v);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 pt-2 border-t text-left cursor-pointer"
+                        style={{ borderColor: palette.hairline }}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-medium" style={{ color: palette.inkPrimary }}>
+                            Mark today&apos;s planned workout complete
+                          </div>
+                          <div className="text-[11.5px]" style={{ color: palette.inkTertiary }}>
+                            Links to {todayScheduledDay.title}
+                          </div>
+                        </div>
+                        <span
+                          className="font-mono-num text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: markTodayComplete ? palette.sageSoft : palette.well,
+                            color: markTodayComplete ? palette.sage : palette.inkMuted,
+                          }}
+                        >
+                          {markTodayComplete ? 'YES' : 'NO'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </CardSurface>
             )}
@@ -775,7 +1058,6 @@ export function SmartTextImportScreen({
             <TactilePress
               surfaceVariant="keycap"
               showSpecularRim
-              switchAudio
               disabled={!rawText.trim()}
               onPress={handleParse}
               className="w-full h-[54px] rounded-full text-[15px] font-semibold flex items-center justify-center gap-2 shadow-lg"
@@ -972,12 +1254,23 @@ export function SmartTextImportScreen({
                               type="date"
                               max={todayKey}
                               value={sess.dateKey}
-                              onChange={(e) =>
-                                updateSession(sess.id, (cur) => ({
-                                  ...cur,
-                                  dateKey: e.target.value || cur.dateKey,
-                                }))
-                              }
+                              onChange={(e) => {
+                                const rawNext = e.target.value || sess.dateKey;
+                                const nextDateKey = rawNext > todayKey ? todayKey : rawNext;
+                                updateSession(sess.id, (cur) => {
+                                  const dup = evaluateDuplicateForDate(
+                                    nextDateKey,
+                                    cur.exercises.map((b) => b.match.exerciseId)
+                                  );
+                                  return {
+                                    ...cur,
+                                    dateKey: nextDateKey,
+                                    isDuplicate: dup.isDuplicate,
+                                    duplicateReason: dup.duplicateReason,
+                                    skipDuplicate: dup.isDuplicate,
+                                  };
+                                });
+                              }}
                               className="w-full min-w-0 h-[36px] rounded-[9px] border px-1.5 font-mono-num text-[11.5px] outline-none"
                               style={{
                                 backgroundColor: palette.well,

@@ -17,11 +17,11 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import Animated, {
+  cancelAnimation,
   Easing,
   ReduceMotion,
   useAnimatedProps,
   useSharedValue,
-  withDelay,
   withSequence,
   withSpring,
   withTiming,
@@ -89,23 +89,30 @@ const AnimatedLine = Animated.createAnimatedComponent(
 );
 
 const SPRING_IRON: WithSpringConfig = {
-  stiffness: 250,
-  damping: 20,
-  mass: 0.92,
+  stiffness: 440,
+  damping: 30,
+  mass: 0.65,
   reduceMotion: ReduceMotion.System,
 };
 
 const SPRING_WHIP: WithSpringConfig = {
-  stiffness: 310,
-  damping: 14,
-  mass: 0.8,
+  stiffness: 420,
+  damping: 26,
+  mass: 0.62,
+  reduceMotion: ReduceMotion.System,
+};
+
+const SPRING_PIN: WithSpringConfig = {
+  stiffness: 460,
+  damping: 32,
+  mass: 0.62,
   reduceMotion: ReduceMotion.System,
 };
 
 const SPRING_SWING: WithSpringConfig = {
-  stiffness: 160,
-  damping: 10,
-  mass: 1.05,
+  stiffness: 280,
+  damping: 18,
+  mass: 0.78,
   reduceMotion: ReduceMotion.System,
 };
 
@@ -283,43 +290,41 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
     prevWeightRef.current = currentWeight;
     const weightChanged = prevW !== currentWeight;
 
+    cancelAnimation(slideOffset);
+    cancelAnimation(collarSlide);
+    cancelAnimation(sagVal);
+    cancelAnimation(clackXSV);
+    cancelAnimation(clackYSV);
+    cancelAnimation(clackGlintSV);
+
     if (weightChanged) {
       const heavier = currentWeight > prevW;
-      slideOffset.value = heavier ? 14 : -5;
+      slideOffset.value = heavier ? 10 : -4;
       slideOffset.value = withSpring(0, SPRING_IRON);
-      collarSlide.value = heavier ? 16 : 5;
-      collarSlide.value = withDelay(35, withSpring(0, SPRING_IRON));
+      collarSlide.value = heavier ? 12 : 4;
+      collarSlide.value = withSpring(0, SPRING_PIN);
       sagVal.value = withSequence(
-        withTiming(staticSag + (heavier ? 2.4 : -0.9), {
-          duration: 110,
+        withTiming(staticSag + (heavier ? 2.1 : -0.8), {
+          duration: 55,
           easing: Easing.out(Easing.quad),
           reduceMotion: ReduceMotion.System,
         }),
         withSpring(staticSag, SPRING_WHIP)
       );
-      // High-frequency iron plate clack recoil when plate meets sleeve collar
-      clackXSV.value = withDelay(
-        52,
-        withSequence(
-          withTiming(heavier ? -2.2 : 1.4, { duration: 28, reduceMotion: ReduceMotion.System }),
-          withTiming(heavier ? 1.1 : -0.7, { duration: 32, reduceMotion: ReduceMotion.System }),
-          withTiming(0, { duration: 48, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
-        )
+      // Immediate crisp iron plate clack recoil (zero sluggish delay)
+      clackXSV.value = withSequence(
+        withTiming(heavier ? -2.0 : 1.2, { duration: 22, reduceMotion: ReduceMotion.System }),
+        withTiming(heavier ? 0.9 : -0.5, { duration: 24, reduceMotion: ReduceMotion.System }),
+        withTiming(0, { duration: 36, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
       );
-      clackYSV.value = withDelay(
-        52,
-        withSequence(
-          withTiming(heavier ? 1.35 : -0.6, { duration: 30, reduceMotion: ReduceMotion.System }),
-          withTiming(-0.45, { duration: 34, reduceMotion: ReduceMotion.System }),
-          withTiming(0, { duration: 50, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
-        )
+      clackYSV.value = withSequence(
+        withTiming(heavier ? 1.15 : -0.5, { duration: 22, reduceMotion: ReduceMotion.System }),
+        withTiming(-0.35, { duration: 24, reduceMotion: ReduceMotion.System }),
+        withTiming(0, { duration: 38, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
       );
-      clackGlintSV.value = withDelay(
-        48,
-        withSequence(
-          withTiming(0.62, { duration: 32, reduceMotion: ReduceMotion.System }),
-          withTiming(0, { duration: 150, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
-        )
+      clackGlintSV.value = withSequence(
+        withTiming(0.65, { duration: 24, reduceMotion: ReduceMotion.System }),
+        withTiming(0, { duration: 110, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
       );
     } else {
       sagVal.value = withSpring(staticSag, SPRING_IRON);
@@ -329,9 +334,13 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
   useEffect(() => {
     if (logPulseKey === prevPulseRef.current) return;
     prevPulseRef.current = logPulseKey;
+    cancelAnimation(sagVal);
+    cancelAnimation(clackXSV);
+    cancelAnimation(clackYSV);
+    cancelAnimation(clackGlintSV);
     sagVal.value = withSequence(
-      withTiming(staticSag + 3.4, {
-        duration: 95,
+      withTiming(staticSag + 3.2, {
+        duration: 60,
         easing: Easing.out(Easing.quad),
         reduceMotion: ReduceMotion.System,
       }),
@@ -339,19 +348,19 @@ const BarbellRigStage = React.memo(function BarbellRigStage({
     );
     // Heavy rack-slam barbell clack recoil on set commit
     clackXSV.value = withSequence(
-      withTiming(-2.8, { duration: 28, reduceMotion: ReduceMotion.System }),
-      withTiming(1.6, { duration: 34, reduceMotion: ReduceMotion.System }),
-      withTiming(-0.8, { duration: 34, reduceMotion: ReduceMotion.System }),
-      withTiming(0, { duration: 55, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
+      withTiming(-2.6, { duration: 22, reduceMotion: ReduceMotion.System }),
+      withTiming(1.4, { duration: 26, reduceMotion: ReduceMotion.System }),
+      withTiming(-0.6, { duration: 26, reduceMotion: ReduceMotion.System }),
+      withTiming(0, { duration: 42, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
     );
     clackYSV.value = withSequence(
-      withTiming(2.1, { duration: 32, reduceMotion: ReduceMotion.System }),
-      withTiming(-0.9, { duration: 38, reduceMotion: ReduceMotion.System }),
-      withTiming(0, { duration: 60, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
+      withTiming(1.9, { duration: 24, reduceMotion: ReduceMotion.System }),
+      withTiming(-0.8, { duration: 28, reduceMotion: ReduceMotion.System }),
+      withTiming(0, { duration: 45, easing: Easing.out(Easing.quad), reduceMotion: ReduceMotion.System })
     );
     clackGlintSV.value = withSequence(
-      withTiming(0.8, { duration: 36, reduceMotion: ReduceMotion.System }),
-      withTiming(0, { duration: 190, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
+      withTiming(0.82, { duration: 28, reduceMotion: ReduceMotion.System }),
+      withTiming(0, { duration: 145, easing: Easing.out(Easing.cubic), reduceMotion: ReduceMotion.System })
     );
   }, [logPulseKey, staticSag, sagVal, clackXSV, clackYSV, clackGlintSV]);
 
@@ -750,42 +759,30 @@ const CableStackRigStage = React.memo(function CableStackRigStage({
   useEffect(() => {
     if (prevPinYRef.current !== win.pinTargetY) {
       prevPinYRef.current = win.pinTargetY;
+      cancelAnimation(pinExtractX);
+      cancelAnimation(pinY);
       pinExtractX.value = withSequence(
-        withTiming(13, {
-          duration: 85,
+        withTiming(9, {
+          duration: 38,
           easing: Easing.out(Easing.quad),
           reduceMotion: ReduceMotion.System,
         }),
-        withDelay(
-          115,
-          withSpring(0, {
-            stiffness: 320,
-            damping: 22,
-            mass: 0.7,
-            reduceMotion: ReduceMotion.System,
-          })
-        )
+        withSpring(0, SPRING_PIN)
       );
-      pinY.value = withDelay(
-        70,
-        withSpring(win.pinTargetY, {
-          stiffness: 240,
-          damping: 22,
-          mass: 0.85,
-          reduceMotion: ReduceMotion.System,
-        })
-      );
+      pinY.value = withSpring(win.pinTargetY, SPRING_PIN);
     }
 
     if (prevAdderRef.current !== win.hasMicroAdder) {
       prevAdderRef.current = win.hasMicroAdder;
+      cancelAnimation(adderDropY);
+      cancelAnimation(adderOpacity);
       if (win.hasMicroAdder) {
-        adderDropY.value = -14;
-        adderOpacity.value = withTiming(1, { duration: 120, reduceMotion: ReduceMotion.System });
+        adderDropY.value = -10;
+        adderOpacity.value = withTiming(1, { duration: 80, reduceMotion: ReduceMotion.System });
         adderDropY.value = withSpring(0, SPRING_IRON);
       } else {
-        adderOpacity.value = withTiming(0, { duration: 120, reduceMotion: ReduceMotion.System });
-        adderDropY.value = withTiming(-14, { duration: 120, reduceMotion: ReduceMotion.System });
+        adderOpacity.value = withTiming(0, { duration: 80, reduceMotion: ReduceMotion.System });
+        adderDropY.value = withTiming(-10, { duration: 80, reduceMotion: ReduceMotion.System });
       }
     }
   }, [win.pinTargetY, win.hasMicroAdder, pinExtractX, pinY, adderDropY, adderOpacity]);
@@ -793,9 +790,11 @@ const CableStackRigStage = React.memo(function CableStackRigStage({
   useEffect(() => {
     if (logPulseKey === prevPulseRef.current) return;
     prevPulseRef.current = logPulseKey;
+    cancelAnimation(stackLiftY);
+    cancelAnimation(pulleyRotDeg);
     stackLiftY.value = withSequence(
       withTiming(-7.5, {
-        duration: 155,
+        duration: 105,
         easing: Easing.out(Easing.cubic),
         reduceMotion: ReduceMotion.System,
       }),
@@ -803,7 +802,7 @@ const CableStackRigStage = React.memo(function CableStackRigStage({
     );
     pulleyRotDeg.value = withSequence(
       withTiming(46, {
-        duration: 155,
+        duration: 105,
         easing: Easing.out(Easing.cubic),
         reduceMotion: ReduceMotion.System,
       }),
@@ -1058,9 +1057,10 @@ const DumbbellRigStage = React.memo(function DumbbellRigStage({
   useEffect(() => {
     if (prevWeightRef.current !== solution.singleHandDisplayWeight) {
       prevWeightRef.current = solution.singleHandDisplayWeight;
+      cancelAnimation(scaleBounce);
       scaleBounce.value = withSequence(
-        withTiming(1.06, {
-          duration: 90,
+        withTiming(1.055, {
+          duration: 50,
           easing: Easing.out(Easing.quad),
           reduceMotion: ReduceMotion.System,
         }),
@@ -1072,9 +1072,11 @@ const DumbbellRigStage = React.memo(function DumbbellRigStage({
   useEffect(() => {
     if (logPulseKey === prevPulseRef.current) return;
     prevPulseRef.current = logPulseKey;
+    cancelAnimation(clinkShift);
+    cancelAnimation(clinkTilt);
     clinkShift.value = withSequence(
       withTiming(6.5, {
-        duration: 85,
+        duration: 55,
         easing: Easing.in(Easing.quad),
         reduceMotion: ReduceMotion.System,
       }),
@@ -1082,7 +1084,7 @@ const DumbbellRigStage = React.memo(function DumbbellRigStage({
     );
     clinkTilt.value = withSequence(
       withTiming(4.5, {
-        duration: 85,
+        duration: 55,
         easing: Easing.out(Easing.quad),
         reduceMotion: ReduceMotion.System,
       }),
@@ -1274,14 +1276,16 @@ const SledRigStage = React.memo(function SledRigStage({
   const prevPulseRef = useRef<number>(logPulseKey);
 
   useEffect(() => {
+    cancelAnimation(hornPlateSlide);
+    cancelAnimation(carriageTravel);
     if (prevWeightRef.current !== currentWeight) {
       const heavier = currentWeight > prevWeightRef.current;
       prevWeightRef.current = currentWeight;
-      hornPlateSlide.value = heavier ? 11 : -4;
+      hornPlateSlide.value = heavier ? 9 : -3.5;
       hornPlateSlide.value = withSpring(0, SPRING_IRON);
       carriageTravel.value = withSequence(
-        withTiming(-loadSag - (heavier ? 3.5 : -1.5), {
-          duration: 110,
+        withTiming(-loadSag - (heavier ? 3.2 : -1.4), {
+          duration: 60,
           reduceMotion: ReduceMotion.System,
         }),
         withSpring(-loadSag, SPRING_IRON)
@@ -1294,9 +1298,10 @@ const SledRigStage = React.memo(function SledRigStage({
   useEffect(() => {
     if (logPulseKey === prevPulseRef.current) return;
     prevPulseRef.current = logPulseKey;
+    cancelAnimation(carriageTravel);
     carriageTravel.value = withSequence(
       withTiming(16 - loadSag, {
-        duration: 170,
+        duration: 110,
         easing: Easing.out(Easing.cubic),
         reduceMotion: ReduceMotion.System,
       }),
@@ -1459,10 +1464,12 @@ const WeightedBeltRigStage = React.memo(function WeightedBeltRigStage({
     if (prevWeightRef.current !== addedWeight) {
       const heavier = addedWeight > prevWeightRef.current;
       prevWeightRef.current = addedWeight;
-      const impulse = clampBeltSwingDeg(heavier ? 10.5 : -7.5);
+      cancelAnimation(swingDeg);
+      cancelAnimation(chainStretch);
+      const impulse = clampBeltSwingDeg(heavier ? 10.0 : -7.0);
       swingDeg.value = withSequence(
         withTiming(impulse, {
-          duration: 130,
+          duration: 75,
           easing: Easing.out(Easing.quad),
           reduceMotion: ReduceMotion.System,
         }),
@@ -1475,10 +1482,11 @@ const WeightedBeltRigStage = React.memo(function WeightedBeltRigStage({
   useEffect(() => {
     if (logPulseKey === prevPulseRef.current) return;
     prevPulseRef.current = logPulseKey;
-    const impulse = clampBeltSwingDeg(13.2);
+    cancelAnimation(swingDeg);
+    const impulse = clampBeltSwingDeg(13.0);
     swingDeg.value = withSequence(
       withTiming(impulse, {
-        duration: 120,
+        duration: 75,
         easing: Easing.out(Easing.quad),
         reduceMotion: ReduceMotion.System,
       }),
@@ -1653,9 +1661,10 @@ const KettlebellRigStage = React.memo(function KettlebellRigStage({
     if (prevWeightRef.current !== currentWeight) {
       const heavier = currentWeight > prevWeightRef.current;
       prevWeightRef.current = currentWeight;
+      cancelAnimation(rockDeg);
       rockDeg.value = withSequence(
-        withTiming(heavier ? 8 : -6, {
-          duration: 110,
+        withTiming(heavier ? 7.5 : -5.5, {
+          duration: 65,
           easing: Easing.out(Easing.quad),
           reduceMotion: ReduceMotion.System,
         }),
@@ -1667,9 +1676,10 @@ const KettlebellRigStage = React.memo(function KettlebellRigStage({
   useEffect(() => {
     if (logPulseKey === prevPulseRef.current) return;
     prevPulseRef.current = logPulseKey;
+    cancelAnimation(rockDeg);
     rockDeg.value = withSequence(
-      withTiming(9.5, {
-        duration: 115,
+      withTiming(9.2, {
+        duration: 70,
         easing: Easing.out(Easing.quad),
         reduceMotion: ReduceMotion.System,
       }),

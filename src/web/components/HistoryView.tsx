@@ -42,6 +42,7 @@ import { computePassport } from '../../domain/passport';
 import { getLocalDateKey } from '../../domain/program';
 import type { ImportMode } from '../../domain/textImport';
 import { computeExerciseRepMaxTable } from '../../domain/progression';
+import { compareExerciseToPriorSession } from '../../domain/workout';
 import { buildConsistencyGridModel } from '../../domain/selectors/consistency';
 import {
   selectMonthlyHistoryBlocks,
@@ -142,6 +143,9 @@ export function HistoryView({
   const deleteWeightEntry = useActiveSessionStore((s) => s.deleteWeightEntry);
   const undoDeleteWeight = useActiveSessionStore((s) => s.undoDeleteWeight);
   const lastDeletedWeight = useActiveSessionStore((s) => s.lastDeletedWeight);
+  const setManualExerciseBaseline = useActiveSessionStore((s) => s.setManualExerciseBaseline);
+  const clearExerciseBaseline = useActiveSessionStore((s) => s.clearExerciseBaseline);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
 
   const reduced = prefersReducedMotion();
   const [tab, setTab] = useState<HistoryTab>('timeline');
@@ -219,6 +223,32 @@ export function HistoryView({
   const [visiblePrCount, setVisiblePrCount] = useState(30);
 
   const activeDossierId = focusedExerciseId ?? localDossierExerciseId;
+  const activeDossierBaseline = activeDossierId ? exerciseBaselines[activeDossierId] ?? null : null;
+  const [baselineWeightInput, setBaselineWeightInput] = useState<string>('');
+  const [baselineRepsInput, setBaselineRepsInput] = useState<string>('');
+  const [baselineSavedToast, setBaselineSavedToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeDossierId) {
+      setBaselineWeightInput('');
+      setBaselineRepsInput('');
+      setBaselineSavedToast(null);
+      return;
+    }
+    const base = exerciseBaselines[activeDossierId];
+    if (base) {
+      const displayW =
+        base.workingWeightKg !== null && base.workingWeightKg > 0
+          ? String(Math.round(kgToUnit(base.workingWeightKg, unit) * 10) / 10)
+          : '';
+      setBaselineWeightInput(displayW);
+      setBaselineRepsInput(base.workingReps > 0 ? String(base.workingReps) : '');
+    } else {
+      setBaselineWeightInput('');
+      setBaselineRepsInput('');
+    }
+    setBaselineSavedToast(null);
+  }, [activeDossierId, activeDossierBaseline?.updatedAt, unit]);
 
   const workouts = useMemo(
     () =>
@@ -503,7 +533,6 @@ export function HistoryView({
           <TactilePress
             surfaceVariant="card"
             showSpecularRim
-            switchAudio
             tiltMax={1.4}
             scrollSafe
             hapticFeedback="tick"
@@ -534,7 +563,6 @@ export function HistoryView({
           <TactilePress
             surfaceVariant="card"
             showSpecularRim
-            switchAudio
             tiltMax={1.4}
             scrollSafe
             hapticFeedback="tick"
@@ -1834,39 +1862,48 @@ export function HistoryView({
               </div>
             ) : (
               <>
-                {prLedger.slice(0, visiblePrCount).map((entry) => (
-                  <TactilePress
-                    key={entry.exerciseId}
-                    hapticFeedback="tick"
-                    onPress={() => setLocalDossierExerciseId(entry.exerciseId)}
-                    className="w-full min-w-0 rounded-[16px] border p-4 text-left flex items-start justify-between gap-3"
-                    style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div
-                        className="text-[14.5px] font-semibold leading-snug break-words line-clamp-2"
-                        style={{ color: palette.inkPrimary }}
+                <div
+                  className="rounded-[18px] border overflow-hidden"
+                  style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
+                >
+                  {prLedger.slice(0, visiblePrCount).map((entry, idx) => (
+                    <div key={entry.exerciseId}>
+                      {idx > 0 && (
+                        <div className="mx-4 h-px" style={{ backgroundColor: palette.hairline }} />
+                      )}
+                      <TactilePress
+                        hapticFeedback="tick"
+                        onPress={() => setLocalDossierExerciseId(entry.exerciseId)}
+                        className="w-full min-w-0 px-4 py-3.5 text-left flex items-start justify-between gap-3"
+                        style={{ backgroundColor: 'transparent' }}
                       >
-                        {entry.exerciseName}
-                      </div>
-                      <div className="font-mono-num text-[11.5px] mt-1 leading-snug break-words" style={{ color: palette.inkTertiary }}>
-                        Best:{' '}
-                        {entry.topWeightKg && entry.topWeightKg > 0
-                          ? `${formatInlineLoad(entry.topWeightKg, unit)} × ${entry.topReps}`
-                          : `Bodyweight × ${entry.topReps}`}{' '}
-                        · {formatDateShort(entry.dateKey)}
-                      </div>
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="text-[14.5px] font-semibold leading-snug break-words line-clamp-2"
+                            style={{ color: palette.inkPrimary }}
+                          >
+                            {entry.exerciseName}
+                          </div>
+                          <div className="font-mono-num text-[11.5px] mt-1 leading-snug break-words" style={{ color: palette.inkTertiary }}>
+                            Best:{' '}
+                            {entry.topWeightKg && entry.topWeightKg > 0
+                              ? `${formatInlineLoad(entry.topWeightKg, unit)} × ${entry.topReps}`
+                              : `Bodyweight × ${entry.topReps}`}{' '}
+                            · {formatDateShort(entry.dateKey)}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-mono-num text-[15px] font-bold whitespace-nowrap" style={{ color: palette.sage }}>
+                            {entry.e1rmKg !== null ? formatE1RM(entry.e1rmKg, unit) : `${entry.topReps} reps`}
+                          </div>
+                          <div className="text-[10.5px] whitespace-nowrap" style={{ color: palette.inkTertiary }}>
+                            {entry.e1rmKg !== null ? 'Est. 1-Rep Max' : 'Best reps'}
+                          </div>
+                        </div>
+                      </TactilePress>
                     </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-mono-num text-[15px] font-bold whitespace-nowrap" style={{ color: palette.sage }}>
-                        {entry.e1rmKg !== null ? formatE1RM(entry.e1rmKg, unit) : `${entry.topReps} reps`}
-                      </div>
-                      <div className="text-[10.5px] whitespace-nowrap" style={{ color: palette.inkTertiary }}>
-                        {entry.e1rmKg !== null ? 'Est. 1-Rep Max' : 'Best reps'}
-                      </div>
-                    </div>
-                  </TactilePress>
-                ))}
+                  ))}
+                </div>
                 {prLedger.length > visiblePrCount && (
                   <TactilePress
                     hapticFeedback="tick"
@@ -1962,47 +1999,85 @@ export function HistoryView({
               </TactilePress>
             </div>
 
-            <div className="space-y-2">
-              {selectedWorkout.exercises.map((ex) => (
-                <div
-                  key={ex.id}
-                  className="rounded-[14px] border p-3 space-y-1.5"
-                  style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedWorkout(null);
-                      setLocalDossierExerciseId(ex.exerciseId);
-                    }}
-                    className="w-full flex items-center justify-between text-left cursor-pointer"
-                  >
-                    <span className="text-[14px] font-semibold" style={{ color: palette.inkPrimary }}>
-                      {ex.name}
-                    </span>
-                    <ChevronRight className="w-4 h-4" style={{ color: palette.inkMuted }} />
-                  </button>
-                  <div className="space-y-1">
-                    {ex.sets
-                      .filter((s) => s.isCompleted)
-                      .map((s) => (
-                        <div
-                          key={s.id}
-                          className="flex items-center justify-between font-mono-num text-[12px]"
-                          style={{ color: palette.inkSecondary }}
+            <div
+              className="rounded-[16px] border overflow-hidden"
+              style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
+            >
+              {selectedWorkout.exercises.map((ex, idx) => {
+                const delta = compareExerciseToPriorSession({
+                  workouts,
+                  targetWorkoutId: selectedWorkout.id,
+                  exerciseId: ex.exerciseId,
+                  customExercises: profile?.customExercises ?? [],
+                  unit,
+                });
+                const deltaColor =
+                  delta.status === 'up'
+                    ? palette.sage
+                    : delta.status === 'down'
+                      ? palette.accent
+                      : palette.inkTertiary;
+                const deltaBg =
+                  delta.status === 'up'
+                    ? palette.sageSoft
+                    : delta.status === 'down'
+                      ? palette.accentSoft
+                      : palette.surface;
+                return (
+                  <div key={ex.id}>
+                    {idx > 0 && (
+                      <div className="mx-3.5 h-px" style={{ backgroundColor: palette.hairline }} />
+                    )}
+                    <div className="px-3.5 py-3 space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedWorkout(null);
+                          setLocalDossierExerciseId(ex.exerciseId);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                      >
+                        <span
+                          className="text-[14px] font-semibold min-w-0 truncate"
+                          style={{ color: palette.inkPrimary }}
                         >
-                          <span>Set {s.setNumber}</span>
-                          <span style={{ color: s.isPR ? palette.sage : palette.inkPrimary }}>
-                            {s.weightKg && s.weightKg > 0
-                              ? `${formatInlineLoad(s.weightKg, unit)} × ${s.reps}`
-                              : `Bodyweight × ${s.reps}`}
-                            {s.isPR ? ' · Personal Best' : ''}
-                          </span>
+                          {ex.name}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {delta.status !== 'first' && delta.deltaLabel && (
+                            <span
+                              className="font-mono-num text-[11px] font-semibold px-2 py-0.5 rounded-[7px] whitespace-nowrap"
+                              style={{ backgroundColor: deltaBg, color: deltaColor }}
+                            >
+                              {delta.deltaLabel}
+                            </span>
+                          )}
+                          <ChevronRight className="w-4 h-4 shrink-0" style={{ color: palette.inkMuted }} />
                         </div>
-                      ))}
+                      </button>
+                      <div className="space-y-1">
+                        {ex.sets
+                          .filter((s) => s.isCompleted)
+                          .map((s) => (
+                            <div
+                              key={s.id}
+                              className="flex items-center justify-between font-mono-num text-[12px]"
+                              style={{ color: palette.inkSecondary }}
+                            >
+                              <span>Set {s.setNumber}</span>
+                              <span style={{ color: s.isPR ? palette.sage : palette.inkPrimary }}>
+                                {s.weightKg && s.weightKg > 0
+                                  ? `${formatInlineLoad(s.weightKg, unit)} × ${s.reps}`
+                                  : `Bodyweight × ${s.reps}`}
+                                {s.isPR ? ' · Personal Best' : ''}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -2368,7 +2443,138 @@ export function HistoryView({
                 </div>
               )}
 
-            <div className="space-y-1.5">
+            {/* Working Baseline Editor (Manual Override for Ghost Targets & Prefills) */}
+            <div
+              className="rounded-[15px] border p-3.5 space-y-2.5"
+              style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[12px] font-semibold" style={{ color: palette.inkPrimary }}>
+                    Working Baseline
+                  </div>
+                  <div className="text-[11px]" style={{ color: palette.inkTertiary }}>
+                    Prefills Ghost Targets before split history exists
+                  </div>
+                </div>
+                {activeDossierBaseline && (
+                  <span
+                    className="font-mono-num text-[11.5px] font-semibold px-2 py-0.5 rounded-[7px] shrink-0"
+                    style={{
+                      backgroundColor: palette.accentSoft,
+                      color: palette.accent,
+                    }}
+                  >
+                    {activeDossierBaseline.workingWeightKg && activeDossierBaseline.workingWeightKg > 0
+                      ? `${formatLoadWithUnit(activeDossierBaseline.workingWeightKg, unit)}${activeDossierBaseline.workingReps > 0 ? ` × ${activeDossierBaseline.workingReps}` : ''}`
+                      : activeDossierBaseline.workingReps > 0
+                        ? `BW × ${activeDossierBaseline.workingReps}`
+                        : 'Saved'}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block min-w-0">
+                  <span className="block text-[10.5px] mb-1" style={{ color: palette.inkTertiary }}>
+                    Weight ({unit})
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step={unit === 'lb' ? '2.5' : '0.5'}
+                    min="0"
+                    placeholder={dossierExercise.bodyweight ? 'BW (0)' : 'e.g. 80'}
+                    value={baselineWeightInput}
+                    onChange={(e) => setBaselineWeightInput(e.target.value)}
+                    className="w-full h-[38px] rounded-[10px] border px-2.5 font-mono-num text-[13.5px] outline-none"
+                    style={{
+                      backgroundColor: palette.surface,
+                      borderColor: palette.hairlineStrong,
+                      color: palette.inkPrimary,
+                    }}
+                  />
+                </label>
+                <label className="block min-w-0">
+                  <span className="block text-[10.5px] mb-1" style={{ color: palette.inkTertiary }}>
+                    Target Reps
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    max="100"
+                    placeholder="e.g. 8"
+                    value={baselineRepsInput}
+                    onChange={(e) => setBaselineRepsInput(e.target.value)}
+                    className="w-full h-[38px] rounded-[10px] border px-2.5 font-mono-num text-[13.5px] outline-none"
+                    style={{
+                      backgroundColor: palette.surface,
+                      borderColor: palette.hairlineStrong,
+                      color: palette.inkPrimary,
+                    }}
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <TactilePress
+                  hapticFeedback="light"
+                  onPress={async () => {
+                    if (!activeDossierId) return;
+                    const parsedW =
+                      parseSanitizedNumber(baselineWeightInput, { min: 0, max: 2000, decimals: 2 }) ?? 0;
+                    const parsedR = parseSanitizedNumber(baselineRepsInput, {
+                      min: 1,
+                      max: 100,
+                      decimals: 0,
+                    });
+                    const weightKg =
+                      parsedW > 0 ? Math.round(unitToKg(parsedW, unit) * 100) / 100 : 0;
+                    const reps = parsedR !== null && parsedR > 0 ? Math.round(parsedR) : undefined;
+                    if (weightKg <= 0 && reps === undefined) return;
+                    await setManualExerciseBaseline({
+                      exerciseId: activeDossierId,
+                      weightKg,
+                      reps,
+                    });
+                    setBaselineSavedToast('Working baseline saved');
+                  }}
+                  className="flex-1 h-[38px] rounded-[10px] text-[12.5px] font-semibold flex items-center justify-center"
+                  style={{ backgroundColor: palette.ctaFill, color: palette.ctaInk }}
+                >
+                  Save Baseline
+                </TactilePress>
+                {activeDossierBaseline && (
+                  <TactilePress
+                    hapticFeedback="tick"
+                    onPress={async () => {
+                      if (!activeDossierId) return;
+                      await clearExerciseBaseline(activeDossierId);
+                      setBaselineWeightInput('');
+                      setBaselineRepsInput('');
+                      setBaselineSavedToast('Baseline cleared');
+                    }}
+                    className="h-[38px] px-3.5 rounded-[10px] border text-[12px] font-semibold flex items-center justify-center"
+                    style={{
+                      backgroundColor: palette.surface,
+                      borderColor: palette.hairlineStrong,
+                      color: palette.inkSecondary,
+                    }}
+                  >
+                    Clear
+                  </TactilePress>
+                )}
+              </div>
+
+              {baselineSavedToast && (
+                <div className="text-[11.5px] font-medium" style={{ color: palette.sage }}>
+                  {baselineSavedToast}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2">
               <p className="text-[12px] font-semibold" style={{ color: palette.inkSecondary }}>
                 Recent Sessions
               </p>
@@ -2382,29 +2588,37 @@ export function HistoryView({
                 for (const pt of recent) {
                   dateCounts.set(pt.dateKey, (dateCounts.get(pt.dateKey) ?? 0) + 1);
                 }
-                return recent.map((pt) => {
-                  const duplicateDate = (dateCounts.get(pt.dateKey) ?? 0) > 1;
-                  const timeOfDay = duplicateDate
-                    ? formatSessionTimeOfDay(workoutById.get(pt.workoutId))
-                    : null;
-                  return (
-                    <div
-                      key={`${pt.workoutId}-${pt.dateKey}`}
-                      className="rounded-[13px] border px-3.5 py-2.5 flex items-center justify-between font-mono-num text-[12.5px]"
-                      style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
-                    >
-                      <span style={{ color: palette.inkTertiary }}>
-                        {formatDateShort(pt.dateKey)}
-                        {timeOfDay ? ` · ${timeOfDay}` : ''}
-                      </span>
-                      <span className="font-semibold" style={{ color: palette.inkPrimary }}>
-                        {pt.topWeightKg && pt.topWeightKg > 0
-                          ? `${formatInlineLoad(pt.topWeightKg, unit)} × ${pt.topReps}`
-                          : `Bodyweight × ${pt.topReps}`}
-                      </span>
-                    </div>
-                  );
-                });
+                return (
+                  <div
+                    className="rounded-[14px] border overflow-hidden"
+                    style={{ backgroundColor: palette.surface, borderColor: palette.hairline }}
+                  >
+                    {recent.map((pt, idx) => {
+                      const duplicateDate = (dateCounts.get(pt.dateKey) ?? 0) > 1;
+                      const timeOfDay = duplicateDate
+                        ? formatSessionTimeOfDay(workoutById.get(pt.workoutId))
+                        : null;
+                      return (
+                        <div key={`${pt.workoutId}-${pt.dateKey}`}>
+                          {idx > 0 && (
+                            <div className="mx-3.5 h-px" style={{ backgroundColor: palette.hairline }} />
+                          )}
+                          <div className="px-3.5 py-2.5 flex items-center justify-between font-mono-num text-[12.5px]">
+                            <span style={{ color: palette.inkTertiary }}>
+                              {formatDateShort(pt.dateKey)}
+                              {timeOfDay ? ` · ${timeOfDay}` : ''}
+                            </span>
+                            <span className="font-semibold" style={{ color: palette.inkPrimary }}>
+                              {pt.topWeightKg && pt.topWeightKg > 0
+                                ? `${formatInlineLoad(pt.topWeightKg, unit)} × ${pt.topReps}`
+                                : `Bodyweight × ${pt.topReps}`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
               })()}
             </div>
           </div>

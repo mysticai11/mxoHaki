@@ -59,21 +59,33 @@ half4 main(float2 fragCoord) {
   float3 col = mix(lightBg, darkBg, uIsDark);
 
   // 2. Seismic displacement field (touch gravity well + expanding commit wavefront)
-  float2 toTouch = fragCoord - uTouch;
-  float distTouch = length(toTouch);
-  float2 touchDir = toTouch / max(distTouch, 0.001);
-  float touchWell = exp(-(distTouch * distTouch) / 14500.0) * uEnergy;
-  float2 disp = touchDir * (touchWell * 5.2);
+  // Short-circuit exp() work when energy/bloom are asleep at rest (Android mid-tier GPU boost)
+  float2 disp = float2(0.0, 0.0);
+  float touchWell = 0.0;
+  float distTouch = 9999.0;
+  if (uEnergy > 0.004) {
+    float2 toTouch = fragCoord - uTouch;
+    distTouch = length(toTouch);
+    float2 touchDir = toTouch / max(distTouch, 0.001);
+    touchWell = exp(-(distTouch * distTouch) / 14500.0) * uEnergy;
+    disp += touchDir * (touchWell * 5.2);
+  }
 
   float bloomR = 24.0 + uBloomProg * maxDim * 0.56;
-  float2 toBloom = fragCoord - uBloomPos;
-  float distBloom = length(toBloom);
-  float2 bloomDir = toBloom / max(distBloom, 0.001);
-  float bloomDelta = (distBloom - bloomR) / 28.0;
-  float waveBand = exp(-(bloomDelta * bloomDelta));
-  float waveFade = (1.0 - uBloomProg * 0.82) * uBloomInt;
-  float seismicCrest = waveBand * waveFade;
-  disp += bloomDir * (seismicCrest * 7.5);
+  float distBloom = 9999.0;
+  float waveBand = 0.0;
+  float waveFade = 0.0;
+  float seismicCrest = 0.0;
+  if (uBloomInt > 0.004) {
+    float2 toBloom = fragCoord - uBloomPos;
+    distBloom = length(toBloom);
+    float2 bloomDir = toBloom / max(distBloom, 0.001);
+    float bloomDelta = (distBloom - bloomR) / 28.0;
+    waveBand = exp(-(bloomDelta * bloomDelta));
+    waveFade = (1.0 - uBloomProg * 0.82) * uBloomInt;
+    seismicCrest = waveBand * waveFade;
+    disp += bloomDir * (seismicCrest * 7.5);
+  }
 
   // 3. Calibrated 26dp machined knurl-grid with parallax & seismic deflection
   float pitch = 26.0;
@@ -121,14 +133,18 @@ half4 main(float2 fragCoord) {
   col = mix(col, finalKnurlInk, clamp(finalKnurlAlpha, 0.0, 0.48));
 
   // 4. Low-luminance touch micro-glow (~65% reduced vs legacy 187dp aura)
-  float microGlow = exp(-(distTouch * distTouch) / 2900.0) * uEnergy;
-  float microGlowAlpha = microGlow * mix(0.034, 0.050, uIsDark);
-  col = mix(col, copperInk, microGlowAlpha);
+  if (uEnergy > 0.004) {
+    float microGlow = exp(-(distTouch * distTouch) / 2900.0) * uEnergy;
+    float microGlowAlpha = microGlow * mix(0.034, 0.050, uIsDark);
+    col = mix(col, copperInk, microGlowAlpha);
+  }
 
   // 5. Expanding hairline seismic crest ring on set commit / PR
-  float crestHairline = (1.0 - smoothstep(0.4, 1.8, abs(distBloom - bloomR))) * waveFade;
-  float crestFill = waveBand * waveFade * mix(0.045, 0.068, uIsDark);
-  col = mix(col, copperInk, clamp(crestFill + crestHairline * mix(0.32, 0.42, uIsDark), 0.0, 0.48));
+  if (uBloomInt > 0.004) {
+    float crestHairline = (1.0 - smoothstep(0.4, 1.8, abs(distBloom - bloomR))) * waveFade;
+    float crestFill = waveBand * waveFade * mix(0.045, 0.068, uIsDark);
+    col = mix(col, copperInk, clamp(crestFill + crestHairline * mix(0.32, 0.42, uIsDark), 0.0, 0.48));
+  }
 
   // Keep slight ambient frame stability for subtle corner depth
   float cornerVignette = clamp(length(fragCoord - res * 0.5) / (minDim * 1.15), 0.0, 1.0);
@@ -161,17 +177,27 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
 
   const shaderUniforms = useDerivedValue(() => {
     'worklet';
+    const rawEnergy = depth.impulseEnergy.value;
+    const rawBloom = depth.bloomIntensity.value;
+    const rawScroll = depth.scrollImpulse.value;
+    const rawTiltX = depth.tiltX.value;
+    const rawTiltY = depth.tiltY.value;
+    const energy = rawEnergy < 0.005 ? 0 : rawEnergy;
+    const bloomInt = rawBloom < 0.005 ? 0 : rawBloom;
+    const scroll = Math.abs(rawScroll) < 0.003 ? 0 : rawScroll;
+    const tiltX = Math.abs(rawTiltX) < 0.002 ? 0 : rawTiltX;
+    const tiltY = Math.abs(rawTiltY) < 0.002 ? 0 : rawTiltY;
     return {
       uRes: [safeW, safeH],
       uIsDark: isDarkSV.value,
       uPager: depth.pagerProgress.value,
-      uTilt: [depth.tiltX.value, depth.tiltY.value],
-      uScroll: depth.scrollImpulse.value,
+      uTilt: [tiltX, tiltY],
+      uScroll: scroll,
       uTouch: [depth.touchX.value, depth.touchY.value],
-      uEnergy: depth.impulseEnergy.value,
+      uEnergy: energy,
       uBloomPos: [depth.bloomX.value * safeW, depth.bloomY.value * safeH],
-      uBloomProg: depth.bloomProgress.value,
-      uBloomInt: depth.bloomIntensity.value,
+      uBloomProg: bloomInt === 0 ? 0 : depth.bloomProgress.value,
+      uBloomInt: bloomInt,
     };
   }, [safeW, safeH]);
 

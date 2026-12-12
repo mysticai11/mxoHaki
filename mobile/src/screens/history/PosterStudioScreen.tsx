@@ -24,11 +24,17 @@ import {
   View,
   type LayoutChangeEvent,
 } from 'react-native';
-import { ImageFormat, makeImageFromView } from '@shopify/react-native-skia';
-import { File, Paths } from 'expo-file-system';
+import {
+  Canvas as SkiaCanvas,
+  Image as SkiaImage,
+  ImageFormat,
+  makeImageFromView,
+  useImage as useSkiaImage,
+} from '@shopify/react-native-skia';
 import {
   Camera,
   Check,
+  Download,
   Image as ImageIcon,
   Settings,
   Share2,
@@ -53,7 +59,9 @@ import {
 import {
   deleteCacheMediaFile,
   pickMirrorSelfieImage,
+  saveImageToGallery,
   shareImageFile,
+  writeFreshPosterPng,
 } from '../../native/files';
 import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
@@ -115,16 +123,29 @@ function getPosterPalette(cardTheme: PosterCardTheme, hasFullPhoto: boolean): Po
   };
 }
 
-function getTargetSlug(target: PosterExportTarget): string {
+export function getTargetSlug(target: PosterExportTarget): string {
   switch (target.scope) {
     case 'day':
-      return `haki-session-${target.workout.dateKey}.png`;
+      return `haki-session-${target.workout.id}-${target.workout.dateKey}`;
     case 'week':
-      return `haki-week-${target.block.weekStartKey}.png`;
+      return `haki-week-${target.block.weekStartKey}`;
     case 'month':
-      return `haki-month-${target.block.monthPrefix}.png`;
+      return `haki-month-${target.block.monthPrefix}`;
     case 'quarter':
-      return `haki-quarter-${target.block.id}.png`;
+      return `haki-quarter-${target.block.id}`;
+  }
+}
+
+export function getPosterTargetKey(target: PosterExportTarget): string {
+  switch (target.scope) {
+    case 'day':
+      return `day:${target.workout.id}:${target.workout.dateKey}`;
+    case 'week':
+      return `week:${target.block.weekStartKey}:${target.block.sessionCount}`;
+    case 'month':
+      return `month:${target.block.monthPrefix}:${target.block.sessionCount}`;
+    case 'quarter':
+      return `quarter:${target.block.id}:${target.block.sessionCount}`;
   }
 }
 
@@ -148,17 +169,35 @@ export function PosterStudioScreen({
   const [focal, setFocal] = useState<PosterFocalAnchor>('center');
   const [scrim, setScrim] = useState<PosterScrimStrength>('balanced');
   const [showAuthor, setShowAuthor] = useState<boolean>(true);
-  const [exporting, setExporting] = useState<boolean>(false);
-  const [posterLayoutReady, setPosterLayoutReady] = useState<boolean>(false);
+  const [busyAction, setBusyAction] = useState<'save' | 'share' | null>(null);
+  const [posterSize, setPosterSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [framedBoxSize, setFramedBoxSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
   const [notice, setNotice] = useState<{
     readonly tone: 'ok' | 'err';
     readonly text: string;
     readonly permissionDenied?: boolean;
   } | null>(null);
 
+  const skiaPhoto = useSkiaImage(photoUri);
+  const posterLayoutReady = posterSize.width > 0 && posterSize.height > 0;
+  const photoDecodeReady = !photoUri || skiaPhoto !== null;
+  const exporting = busyAction !== null;
+
+  const scrollRef = useRef<ScrollView | null>(null);
   const posterRef = useRef<React.ComponentRef<typeof View> | null>(null);
   const mountedRef = useRef<boolean>(true);
   const photoUriRef = useRef<string | null>(null);
+
+  const targetKey = getPosterTargetKey(target);
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [targetKey]);
 
   useEffect(() => {
     photoUriRef.current = photoUri;
@@ -190,7 +229,16 @@ export function PosterStudioScreen({
 
   const handlePosterLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
-    setPosterLayoutReady(width > 0 && height > 0);
+    if (width > 0 && height > 0) {
+      setPosterSize({ width, height });
+    }
+  }, []);
+
+  const handleFramedBoxLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (width > 0 && height > 0) {
+      setFramedBoxSize({ width, height });
+    }
   }, []);
 
   const handlePickPhoto = useCallback(async () => {
@@ -230,36 +278,91 @@ export function PosterStudioScreen({
     tactile.hydraulicRelease();
   }, [photoUri]);
 
-  const handleExportPng = useCallback(async () => {
-    if (exporting) return;
+  const captureFreshPosterUri = useCallback(async (): Promise<string | null> => {
     if (!posterRef.current || !posterLayoutReady) {
       tactile.validationReject();
       setNotice({ tone: 'err', text: 'Poster canvas is still rendering. Please try again.' });
-      return;
+      return null;
     }
-    setExporting(true);
-    setNotice(null);
+    if (!photoDecodeReady) {
+      tactile.validationReject();
+      setNotice({ tone: 'err', text: 'Photo is finishing decode. Try again in a moment.' });
+      return null;
+    }
     let snapshot: Awaited<ReturnType<typeof makeImageFromView>> = null;
     try {
+      // Yield 2 animation frames so Android Skia surface & layout settle cleanly before snapshot
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+      if (!mountedRef.current || !posterRef.current) return null;
+
       snapshot = await makeImageFromView(
         posterRef as unknown as Parameters<typeof makeImageFromView>[0]
       );
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) return null;
       if (!snapshot) {
         tactile.validationReject();
         setNotice({ tone: 'err', text: 'Could not capture poster snapshot on this device.' });
-        return;
+        return null;
       }
       const pngBytes = snapshot.encodeToBytes(ImageFormat.PNG, 100);
-      const fileName = getTargetSlug(target);
-      const outFile = new File(Paths.cache, fileName);
-      if (!outFile.exists) {
-        outFile.create({ intermediates: true, overwrite: true });
+      return writeFreshPosterPng(getTargetSlug(target), pngBytes);
+    } finally {
+      if (snapshot) {
+        try {
+          snapshot.dispose();
+        } catch {
+          // Ignore double-dispose
+        }
       }
-      await outFile.write(pngBytes);
+    }
+  }, [photoDecodeReady, posterLayoutReady, target]);
 
+  const handleSaveToGallery = useCallback(async () => {
+    if (busyAction !== null) return;
+    setBusyAction('save');
+    setNotice(null);
+    try {
+      const fileUri = await captureFreshPosterUri();
+      if (!fileUri || !mountedRef.current) return;
+      const saveRes = await saveImageToGallery(fileUri);
+      if (!mountedRef.current) return;
+      if (saveRes.status === 'saved') {
+        tactile.setLatch(0.6, false);
+        setNotice({ tone: 'ok', text: 'Saved to Photos.' });
+      } else {
+        tactile.validationReject();
+        setNotice({
+          tone: 'err',
+          text: saveRes.message,
+          permissionDenied: saveRes.status === 'permission_denied',
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        tactile.validationReject();
+        setNotice({
+          tone: 'err',
+          text: err instanceof Error ? err.message : 'Unable to save poster to Photos.',
+        });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setBusyAction(null);
+      }
+    }
+  }, [busyAction, captureFreshPosterUri]);
+
+  const handleSharePng = useCallback(async () => {
+    if (busyAction !== null) return;
+    setBusyAction('share');
+    setNotice(null);
+    try {
+      const fileUri = await captureFreshPosterUri();
+      if (!fileUri || !mountedRef.current) return;
       const shareRes = await shareImageFile({
-        uri: outFile.uri,
+        uri: fileUri,
         mimeType: 'image/png',
         dialogTitle: 'Share HAKI Training Poster',
       });
@@ -280,18 +383,11 @@ export function PosterStudioScreen({
         });
       }
     } finally {
-      if (snapshot) {
-        try {
-          snapshot.dispose();
-        } catch {
-          // Ignore double-dispose
-        }
-      }
       if (mountedRef.current) {
-        setExporting(false);
+        setBusyAction(null);
       }
     }
-  }, [exporting, posterLayoutReady, target]);
+  }, [busyAction, captureFreshPosterUri]);
 
   const dayDetails = useMemo(() => {
     if (target.scope !== 'day') return null;
@@ -313,22 +409,22 @@ export function PosterStudioScreen({
     };
   }, [target, unit]);
 
-  // EXIF footer telemetry strip across all 4 poster tiers
+  // EXIF footer telemetry strip across all 4 poster tiers (clean Swiss dot punctuation)
   const exifFooterLine = useMemo(() => {
     if (target.scope === 'day') {
       if (!dayDetails) {
-        return `HAKI // ${formatExifDate(target.workout.dateKey)}`;
+        return `HAKI · ${formatExifDate(target.workout.dateKey)}`;
       }
       const prPart =
         dayDetails.prCount > 0
           ? `${dayDetails.prCount} ${dayDetails.prCount === 1 ? 'PR' : 'PRS'}`
           : `${dayDetails.workingSets} SETS`;
-      return `HAKI // ${dayDetails.durationText.toUpperCase()} · ${dayDetails.tonnageText.toUpperCase()} · ${prPart} · ${formatExifDate(
+      return `HAKI · ${dayDetails.durationText.toUpperCase()} · ${dayDetails.tonnageText.toUpperCase()} · ${prPart} · ${formatExifDate(
         target.workout.dateKey
       )}`;
     }
     if (target.scope === 'week') {
-      return `HAKI // ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
+      return `HAKI · ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
         target.block.totalVolumeKg,
         unit
       ).toUpperCase()} · ${target.block.totalSets} SETS · ${formatExifDate(
@@ -336,14 +432,14 @@ export function PosterStudioScreen({
       )}`;
     }
     if (target.scope === 'month') {
-      return `HAKI // ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
+      return `HAKI · ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
         target.block.totalVolumeKg,
         unit
       ).toUpperCase()} · ${target.block.totalPRs} PRS · ${formatExifDate(
         target.block.monthPrefix
       )}`;
     }
-    return `HAKI // ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
+    return `HAKI · ${target.block.sessionCount} SESSIONS · ${formatInlineTonnageNoBreak(
       target.block.totalVolumeKg,
       unit
     ).toUpperCase()} · ${target.block.totalPRs} PRS · ${target.block.title.toUpperCase()}`;
@@ -359,12 +455,31 @@ export function PosterStudioScreen({
         ? styles.photoAlignBottom
         : styles.photoAlignCenter;
 
+  // Compute Skia cover-crop rect honoring Top / Center / Bottom focal point (capture-safe on Android)
+  const fullBleedSkiaRect = useMemo(() => {
+    const cw = posterSize.width;
+    const ch = posterSize.height;
+    if (!skiaPhoto || cw <= 0 || ch <= 0) {
+      return { x: 0, y: 0, width: cw, height: ch };
+    }
+    const iw = Math.max(1, skiaPhoto.width());
+    const ih = Math.max(1, skiaPhoto.height());
+    const scale = Math.max(cw / iw, ch / ih);
+    const drawW = iw * scale;
+    const drawH = ih * scale;
+    const x = (cw - drawW) * 0.5;
+    const extraY = Math.max(0, drawH - ch);
+    const y = focal === 'top' ? 0 : focal === 'bottom' ? -extraY : -extraY * 0.5;
+    return { x, y, width: drawW, height: drawH };
+  }, [focal, posterSize.height, posterSize.width, skiaPhoto]);
+
   const isStory = aspect === '9:16';
   const framedHeightPct = isStory ? '42%' : '46%';
 
   return (
     <View style={styles.root}>
       <ScrollView
+        ref={scrollRef}
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -386,16 +501,30 @@ export function PosterStudioScreen({
                 },
               ]}
             >
-              {/* Full-Bleed Photo Layer + Automatic Dark Legibility Scrim */}
+              {/* Full-Bleed Photo Layer rendered through Skia Canvas so Android makeImageFromView NEVER drops Fresco bitmaps */}
               {photoUri && framing === 'full' ? (
                 <View pointerEvents="none" style={styles.fillLayer}>
-                  <View style={[styles.fillLayer, photoAlignStyle]}>
-                    <Image
-                      source={{ uri: photoUri }}
-                      style={styles.fullBleedImage}
-                      resizeMode="cover"
-                    />
-                  </View>
+                  {skiaPhoto && posterSize.width > 0 && posterSize.height > 0 ? (
+                    <SkiaCanvas style={styles.fillLayer}>
+                      <SkiaImage
+                        image={skiaPhoto}
+                        x={fullBleedSkiaRect.x}
+                        y={fullBleedSkiaRect.y}
+                        width={fullBleedSkiaRect.width}
+                        height={fullBleedSkiaRect.height}
+                        fit="fill"
+                      />
+                    </SkiaCanvas>
+                  ) : (
+                    <View style={[styles.fillLayer, photoAlignStyle]}>
+                      <Image
+                        source={{ uri: photoUri }}
+                        fadeDuration={0}
+                        style={styles.fullBleedImage}
+                        resizeMode="cover"
+                      />
+                    </View>
+                  )}
                   <View style={[styles.fillLayer, { backgroundColor: scrimOverlayColor }]} />
                 </View>
               ) : null}
@@ -451,10 +580,11 @@ export function PosterStudioScreen({
                   ) : null}
                 </View>
 
-                {/* Balanced Framed Portrait Photo (46% height cap on 4:5 so list never crushes) */}
+                {/* Balanced Framed Portrait Photo (Skia Canvas for Android capture reliability) */}
                 {photoUri && framing === 'framed' ? (
                   <View style={[styles.framedPhotoWrap, { height: framedHeightPct }]}>
                     <View
+                      onLayout={handleFramedBoxLayout}
                       style={[
                         styles.framedPhotoBox,
                         {
@@ -463,11 +593,25 @@ export function PosterStudioScreen({
                         },
                       ]}
                     >
-                      <Image
-                        source={{ uri: photoUri }}
-                        style={styles.framedPhotoImg}
-                        resizeMode="cover"
-                      />
+                      {skiaPhoto && framedBoxSize.width > 0 && framedBoxSize.height > 0 ? (
+                        <SkiaCanvas style={styles.fillLayer}>
+                          <SkiaImage
+                            image={skiaPhoto}
+                            x={0}
+                            y={0}
+                            width={framedBoxSize.width}
+                            height={framedBoxSize.height}
+                            fit="cover"
+                          />
+                        </SkiaCanvas>
+                      ) : (
+                        <Image
+                          source={{ uri: photoUri }}
+                          fadeDuration={0}
+                          style={styles.framedPhotoImg}
+                          resizeMode="cover"
+                        />
+                      )}
                     </View>
                   </View>
                 ) : null}
@@ -1473,7 +1617,7 @@ export function PosterStudioScreen({
         ) : null}
       </ScrollView>
 
-      {/* Sticky Opaque Export Footer — Single Tier-1 CTA */}
+      {/* Sticky Opaque Export Footer — Split Save to Gallery + Share */}
       <View
         style={[
           styles.stickyFooter,
@@ -1483,15 +1627,30 @@ export function PosterStudioScreen({
           },
         ]}
       >
-        <TactileButton
-          label={exporting ? 'Rendering Poster…' : 'Export & Share PNG'}
-          variant="primary"
-          size="lg"
-          fullWidth
-          disabled={exporting || !posterLayoutReady}
-          leftIcon={<Share2 size={17} color={palette.ctaText} strokeWidth={2.2} />}
-          onPress={handleExportPng}
-        />
+        <View style={styles.footerActionRow}>
+          <View style={styles.footerActionCol}>
+            <TactileButton
+              label={busyAction === 'save' ? 'Saving…' : 'Save to Gallery'}
+              variant="secondary"
+              size="lg"
+              fullWidth
+              disabled={exporting || !posterLayoutReady || !photoDecodeReady}
+              leftIcon={<Download size={16} color={palette.textPrimary} strokeWidth={2.1} />}
+              onPress={handleSaveToGallery}
+            />
+          </View>
+          <View style={styles.footerActionCol}>
+            <TactileButton
+              label={busyAction === 'share' ? 'Rendering…' : 'Share'}
+              variant="primary"
+              size="lg"
+              fullWidth
+              disabled={exporting || !posterLayoutReady || !photoDecodeReady}
+              leftIcon={<Share2 size={16} color={palette.ctaText} strokeWidth={2.2} />}
+              onPress={handleSharePng}
+            />
+          </View>
+        </View>
       </View>
     </View>
   );
@@ -1863,5 +2022,13 @@ const styles = StyleSheet.create({
   stickyFooter: {
     paddingTop: 12,
     borderTopWidth: 1,
+  },
+  footerActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  footerActionCol: {
+    flex: 1,
   },
 });

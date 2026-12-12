@@ -7,7 +7,7 @@
  * - `OverwriteConfirmSheetBody` (destructive confirm for replacing active session)
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
   Pressable,
@@ -20,11 +20,11 @@ import {
 import {
   BookmarkCheck,
   Check,
-  ChevronDown,
-  ChevronUp,
   Copy,
   Flame,
+  Pin,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
 } from 'lucide-react-native';
@@ -39,7 +39,8 @@ import {
   splitBalancer,
   swap,
 } from '../../domain';
-import { TactileButton } from '../../kit';
+import type { WorkoutExercise } from '../../domain/types';
+import { DraggableReorderRow, SwipeableRow, TactileButton } from '../../kit';
 import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -66,10 +67,85 @@ export function WorkoutQueueSheetBody({
   const moveExercise = useActiveSessionStore((s) => s.moveExercise);
   const removeExercise = useActiveSessionStore((s) => s.removeExercise);
 
+  const [removedUndo, setRemovedUndo] = useState<{
+    readonly exercise: WorkoutExercise;
+    readonly index: number;
+  } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const handleRemoveWithUndo = useCallback(
+    (idx: number) => {
+      if (!activeSession || activeSession.exercises.length <= 1) return;
+      const target = activeSession.exercises[idx];
+      if (!target) return;
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      setRemovedUndo({
+        exercise: { ...target, sets: target.sets.map((s) => ({ ...s })) },
+        index: idx,
+      });
+      undoTimerRef.current = setTimeout(() => {
+        setRemovedUndo(null);
+        undoTimerRef.current = null;
+      }, 6000);
+      tactile.hydraulicRelease();
+      void removeExercise(idx);
+    },
+    [activeSession, removeExercise]
+  );
+
+  const handleUndoRemove = useCallback(() => {
+    if (!removedUndo) return;
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    const curr = useActiveSessionStore.getState().activeSession;
+    if (curr) {
+      const nextExercises = [...curr.exercises];
+      const insertAt = Math.max(0, Math.min(nextExercises.length, removedUndo.index));
+      nextExercises.splice(insertAt, 0, removedUndo.exercise);
+      useActiveSessionStore.setState({
+        activeSession: { ...curr, exercises: nextExercises },
+      });
+      void useActiveSessionStore.getState().flushPendingSessionWrites();
+      tactile.magneticSnap();
+    }
+    setRemovedUndo(null);
+  }, [removedUndo]);
+
   if (!activeSession) return null;
 
   return (
     <View style={styles.fillContainer}>
+      {removedUndo ? (
+        <View
+          style={[
+            styles.queueUndoBanner,
+            { backgroundColor: palette.surface, borderColor: palette.borderStrong },
+          ]}
+        >
+          <Text numberOfLines={1} style={[styles.queueUndoText, { color: palette.textSecondary }]}>
+            Removed {removedUndo.exercise.name}
+          </Text>
+          <Pressable
+            onPress={handleUndoRemove}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Undo remove exercise"
+            style={styles.queueUndoBtn}
+          >
+            <RotateCcw size={13} strokeWidth={2.2} color={palette.accentBright} />
+            <Text style={[styles.queueUndoBtnText, { color: palette.accentBright }]}>Undo</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       <ScrollView
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -82,109 +158,88 @@ export function WorkoutQueueSheetBody({
           const isAllDone = total > 0 && done === total;
           const isCurrent = idx === focusedExerciseIndex;
           const isLast = idx === activeSession.exercises.length - 1;
+          const canRemove = activeSession.exercises.length > 1;
 
           return (
-            <View
+            <DraggableReorderRow
               key={ex.id}
-              style={[
-                styles.queueCard,
-                isCurrent
-                  ? {
-                      backgroundColor: palette.copperSoft,
-                      borderColor: palette.copper,
-                      borderWidth: 1,
-                      borderRadius: 13,
-                      paddingLeft: 12,
-                      paddingRight: 6,
-                      marginVertical: 2,
-                    }
-                  : !isLast
-                    ? {
-                        borderBottomWidth: 1,
-                        borderBottomColor: palette.borderSubtle,
-                      }
-                    : undefined,
-              ]}
+              index={idx}
+              totalCount={activeSession.exercises.length}
+              estimatedRowHeight={62}
+              onReorder={(fromIdx, toIdx) => {
+                void moveExercise(fromIdx, toIdx);
+              }}
             >
-              <Pressable
-                onPress={() => {
-                  tactile.navTap();
-                  const nextUnlogged = ex.sets.findIndex((s) => !s.isCompleted);
-                  setActiveFocusCursor(idx, nextUnlogged >= 0 ? nextUnlogged : Math.max(0, total - 1));
-                  onClose();
-                }}
-                style={styles.queueMainPress}
-              >
-                <View style={styles.queueTitleRow}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.queueTitle, { color: palette.textPrimary }]}
+              {(dragHandle, isDragging) => (
+                <SwipeableRow
+                  deleteLabel="Remove"
+                  disabled={!canRemove || isDragging}
+                  radius={isCurrent ? 13 : 8}
+                  onDelete={() => handleRemoveWithUndo(idx)}
+                >
+                  <View
+                    style={[
+                      styles.queueCard,
+                      isCurrent
+                        ? {
+                            backgroundColor: palette.copperSoft,
+                            borderColor: palette.copper,
+                            borderWidth: 1,
+                            borderRadius: 13,
+                            paddingLeft: 10,
+                            paddingRight: 12,
+                            marginVertical: 2,
+                          }
+                        : {
+                            backgroundColor: isDragging ? palette.surface : palette.elevated,
+                            ...(!isLast
+                              ? {
+                                  borderBottomWidth: 1,
+                                  borderBottomColor: palette.borderSubtle,
+                                }
+                              : {}),
+                          },
+                    ]}
                   >
-                    {idx + 1}. {ex.name}
-                  </Text>
-                  {isAllDone ? (
-                    <Check size={14} strokeWidth={2.5} color={palette.accentBright} />
-                  ) : null}
-                </View>
-                <Text
-                  style={[
-                    styles.queueMeta,
-                    TABULAR_NUMS_STYLE,
-                    { color: palette.textMuted },
-                  ]}
-                >
-                  {done}/{total} sets logged
-                </Text>
-              </Pressable>
+                    {dragHandle}
 
-              <View style={styles.queueControls}>
-                <Pressable
-                  disabled={idx === 0}
-                  onPress={() => {
-                    tactile.navTap();
-                    void moveExercise(idx, idx - 1);
-                  }}
-                  hitSlop={8}
-                  style={[styles.iconBtn, { opacity: idx === 0 ? 0.28 : 1 }]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Move ${ex.name} up`}
-                >
-                  <ChevronUp size={16} strokeWidth={2.2} color={palette.textSecondary} />
-                </Pressable>
-
-                <Pressable
-                  disabled={idx === activeSession.exercises.length - 1}
-                  onPress={() => {
-                    tactile.navTap();
-                    void moveExercise(idx, idx + 1);
-                  }}
-                  hitSlop={8}
-                  style={[
-                    styles.iconBtn,
-                    { opacity: idx === activeSession.exercises.length - 1 ? 0.28 : 1 },
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Move ${ex.name} down`}
-                >
-                  <ChevronDown size={16} strokeWidth={2.2} color={palette.textSecondary} />
-                </Pressable>
-
-                {activeSession.exercises.length > 1 ? (
-                  <Pressable
-                    onPress={() => {
-                      tactile.hydraulicRelease();
-                      void removeExercise(idx);
-                    }}
-                    hitSlop={8}
-                    style={styles.iconBtn}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Remove ${ex.name}`}
-                  >
-                    <Trash2 size={15} strokeWidth={2} color={palette.dangerText} />
-                  </Pressable>
-                ) : null}
-              </View>
-            </View>
+                    <Pressable
+                      onPress={() => {
+                        tactile.navTap();
+                        const nextUnlogged = ex.sets.findIndex((s) => !s.isCompleted);
+                        setActiveFocusCursor(
+                          idx,
+                          nextUnlogged >= 0 ? nextUnlogged : Math.max(0, total - 1)
+                        );
+                        onClose();
+                      }}
+                      style={styles.queueMainPress}
+                    >
+                      <View style={styles.queueTitleRow}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.queueTitle, { color: palette.textPrimary }]}
+                        >
+                          {idx + 1}. {ex.name}
+                        </Text>
+                        {isAllDone ? (
+                          <Check size={14} strokeWidth={2.5} color={palette.accentBright} />
+                        ) : null}
+                      </View>
+                      <Text
+                        style={[
+                          styles.queueMeta,
+                          TABULAR_NUMS_STYLE,
+                          { color: palette.textMuted },
+                        ]}
+                      >
+                        {done}/{total} sets logged
+                      </Text>
+                    </Pressable>
+                  </View>
+                </SwipeableRow>
+              )}
+            </DraggableReorderRow>
           );
         })}
       </ScrollView>
@@ -660,9 +715,12 @@ export function WorkoutLiftOptionsSheetBody({
   const { palette } = useTheme();
   const unit = usePreferencesStore((s) => s.unit);
   const activeSession = useActiveSessionStore((s) => s.activeSession);
+  const exerciseSetupPins = useActiveSessionStore((s) => s.exerciseSetupPins);
+  const saveExerciseSetupPin = useActiveSessionStore((s) => s.saveExerciseSetupPin);
   const exerciseStickyNotes = useActiveSessionStore((s) => s.exerciseStickyNotes);
   const saveExerciseStickyNote = useActiveSessionStore((s) => s.saveExerciseStickyNote);
   const setManualExerciseBaseline = useActiveSessionStore((s) => s.setManualExerciseBaseline);
+  const updateSetType = useActiveSessionStore((s) => s.updateSetType);
   const insertWarmupRamp = useActiveSessionStore((s) => s.insertWarmupRamp);
   const duplicateSet = useActiveSessionStore((s) => s.duplicateSet);
   const deleteSet = useActiveSessionStore((s) => s.deleteSet);
@@ -670,6 +728,10 @@ export function WorkoutLiftOptionsSheetBody({
 
   const exercise = activeSession?.exercises[exerciseIndex] ?? null;
   const currentSet = exercise?.sets[setIndex] ?? null;
+  const isWarmup = currentSet?.setType === 'warmup';
+  const [pinDraft, setPinDraft] = useState<string>(
+    exercise ? (exerciseSetupPins[exercise.exerciseId] ?? '') : ''
+  );
   const [noteDraft, setNoteDraft] = useState<string>(
     exercise ? (exerciseStickyNotes[exercise.exerciseId] ?? '') : ''
   );
@@ -719,11 +781,33 @@ export function WorkoutLiftOptionsSheetBody({
       ) : null}
 
       <View style={styles.subSection}>
+        <Text style={[styles.eyebrow, { color: palette.textMuted }]}>SETUP PIN</Text>
+        <View
+          style={[
+            styles.searchBox,
+            { backgroundColor: palette.well, borderColor: palette.border },
+          ]}
+        >
+          <Pin size={14} strokeWidth={2} color={palette.accentBright} />
+          <TextInput
+            value={pinDraft}
+            onChangeText={setPinDraft}
+            onBlur={() => void saveExerciseSetupPin(exercise.exerciseId, pinDraft.trim())}
+            placeholder="Seat height, cable notch, grip width..."
+            placeholderTextColor={palette.textMuted}
+            returnKeyType="done"
+            maxLength={72}
+            style={[styles.searchInput, { color: palette.textPrimary }]}
+          />
+        </View>
+      </View>
+
+      <View style={styles.subSection}>
         <Text style={[styles.eyebrow, { color: palette.textMuted }]}>EXERCISE NOTE</Text>
         <TextInput
           value={noteDraft}
           onChangeText={setNoteDraft}
-          onBlur={() => void saveExerciseStickyNote(exercise.exerciseId, noteDraft)}
+          onBlur={() => void saveExerciseStickyNote(exercise.exerciseId, noteDraft.trim())}
           placeholder="Form cues, grip width, tempo..."
           placeholderTextColor={palette.textMuted}
           multiline
@@ -740,6 +824,31 @@ export function WorkoutLiftOptionsSheetBody({
       </View>
 
       <View style={styles.actionStack}>
+        {currentSet ? (
+          <TactileButton
+            label={
+              isWarmup
+                ? `Switch Set ${setIndex + 1} to Working Set`
+                : `Mark Set ${setIndex + 1} as Warm-Up`
+            }
+            variant="secondary"
+            size="md"
+            fullWidth
+            leftIcon={
+              <Flame
+                size={15}
+                strokeWidth={2}
+                color={isWarmup ? palette.warningText : palette.textPrimary}
+              />
+            }
+            onPress={() =>
+              void runAction(() =>
+                updateSetType(exerciseIndex, setIndex, isWarmup ? 'working' : 'warmup')
+              )
+            }
+          />
+        ) : null}
+
         {!exercise.bodyweight && activeWeightKg > 0 ? (
           <TactileButton
             label={
@@ -825,7 +934,10 @@ export function WorkoutLiftOptionsSheetBody({
         fullWidth
         onPress={async () => {
           Keyboard.dismiss();
-          await runAction(() => saveExerciseStickyNote(exercise.exerciseId, noteDraft));
+          await runAction(async () => {
+            await saveExerciseSetupPin(exercise.exerciseId, pinDraft.trim());
+            await saveExerciseStickyNote(exercise.exerciseId, noteDraft.trim());
+          });
         }}
       />
     </ScrollView>
@@ -983,11 +1095,34 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.monoRegular,
     fontSize: 12,
   },
-  queueControls: {
+  queueUndoBanner: {
+    marginHorizontal: 20,
+    marginTop: 10,
+    marginBottom: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 12,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
-    flexShrink: 0,
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  queueUndoText: {
+    flex: 1,
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 13,
+  },
+  queueUndoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  queueUndoBtnText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13,
   },
   iconBtn: {
     width: 32,

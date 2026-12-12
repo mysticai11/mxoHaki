@@ -139,6 +139,7 @@ export function HistoryScreen({
 
   const unit = usePreferencesStore((s) => s.unit);
   const profile = useActiveSessionStore((s) => s.profile);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
   const deleteWorkoutRecord = useActiveSessionStore((s) => s.deleteWorkoutRecord);
   const restoreWorkout = useActiveSessionStore((s) => s.restoreWorkout);
   const lastDeletedWorkout = useActiveSessionStore((s) => s.lastDeletedWorkout);
@@ -156,6 +157,17 @@ export function HistoryScreen({
   const [bestsLimit, setBestsLimit] = useState<number>(BESTS_PAGE_SIZE);
   const [statsRange, setStatsRange] = useState<StatsRangeKey>('30d');
   const [selectedBarId, setSelectedBarId] = useState<string | null>(null);
+  const timelineListRef = useRef<any>(null);
+  const subTabScrollRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (subTab === 'timeline') {
+      timelineListRef.current?.scrollToOffset?.({ offset: 0, animated: false });
+    } else {
+      subTabScrollRef.current?.scrollTo?.({ y: 0, animated: false });
+    }
+  }, [isActive, subTab, periodTier]);
 
   // Calendar month navigation
   const initialCalDate = useMemo(() => new Date(), []);
@@ -175,10 +187,10 @@ export function HistoryScreen({
   const cachedPrLedgerRef = useRef<ReturnType<typeof selectPRLedgerEntries>>([]);
   const prLedger = useMemo(() => {
     if (!isActive) return cachedPrLedgerRef.current;
-    const next = selectPRLedgerEntries(workouts, customExercises);
+    const next = selectPRLedgerEntries(workouts, customExercises, exerciseBaselines);
     cachedPrLedgerRef.current = next;
     return next;
-  }, [isActive, workouts, customExercises]);
+  }, [isActive, workouts, customExercises, exerciseBaselines]);
 
   const cachedPassportRef = useRef<ReturnType<typeof passport.computePassport> | null>(null);
   const ironPassport = useMemo(() => {
@@ -733,6 +745,7 @@ export function HistoryScreen({
     return (
       <SafeScreen>
         <Animated.FlatList
+          ref={timelineListRef}
           data={timelineItems}
           keyExtractor={(item) => item.key}
           renderItem={renderTimelineItem}
@@ -830,6 +843,7 @@ export function HistoryScreen({
   return (
     <SafeScreen>
       <Animated.ScrollView
+        ref={subTabScrollRef}
         onScroll={scrollHandler}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}

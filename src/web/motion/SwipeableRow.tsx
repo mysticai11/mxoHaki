@@ -73,6 +73,9 @@ export function SwipeableRow({
     pointerId: number | null;
     startX: number;
     startY: number;
+    lastX: number;
+    lastTime: number;
+    velocityX: number;
     startOffset: number;
     crossedThreshold: boolean;
   }>({
@@ -81,6 +84,9 @@ export function SwipeableRow({
     pointerId: null,
     startX: 0,
     startY: 0,
+    lastX: 0,
+    lastTime: 0,
+    velocityX: 0,
     startOffset: 0,
     crossedThreshold: false,
   });
@@ -129,14 +135,20 @@ export function SwipeableRow({
     if ((e.target as HTMLElement | null)?.closest('[data-drag-handle="true"]')) {
       return;
     }
+    const liveX = x.get();
+    const startOffset = Number.isFinite(liveX) ? liveX : isOpen ? -ACTION_WIDTH : 0;
+    xRaw.set(startOffset);
     dragRef.current = {
       active: true,
       axis: 'none',
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      startOffset: isOpen ? -ACTION_WIDTH : 0,
-      crossedThreshold: isOpen,
+      lastX: e.clientX,
+      lastTime: performance.now(),
+      velocityX: 0,
+      startOffset,
+      crossedThreshold: startOffset <= -SNAP_THRESHOLD,
     };
   };
 
@@ -148,15 +160,13 @@ export function SwipeableRow({
     const dy = e.clientY - st.startY;
 
     if (st.axis === 'none') {
-      // Guardrail #3 strict deadzone: |dx| > 10 && |dx| > |dy| * 1.6
       if (Math.abs(dy) > 9 && Math.abs(dy) >= Math.abs(dx) * 0.75) {
         st.axis = 'vertical';
         st.active = false;
         return;
       }
       if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.6) {
-        // Only start opening on left swipe (or closing on right swipe when already open)
-        if (!isOpen && dx > 0) {
+        if (!isOpen && st.startOffset >= -2 && dx > 0) {
           st.axis = 'vertical';
           st.active = false;
           return;
@@ -176,6 +186,12 @@ export function SwipeableRow({
     }
 
     if (st.axis !== 'horizontal') return;
+    const now = performance.now();
+    const dt = Math.max(4, now - st.lastTime);
+    st.velocityX = ((e.clientX - st.lastX) / dt) * 1000;
+    st.lastX = e.clientX;
+    st.lastTime = now;
+
     const raw = st.startOffset + dx;
     let clamped = raw;
     if (raw > 0) {
@@ -188,7 +204,9 @@ export function SwipeableRow({
     const past = clamped <= -SNAP_THRESHOLD;
     if (past !== st.crossedThreshold) {
       st.crossedThreshold = past;
-      haptic.tick();
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(4);
+      }
     }
   };
 
@@ -196,6 +214,7 @@ export function SwipeableRow({
     const st = dragRef.current;
     if (!st.active) return;
     const wasHorizontal = st.axis === 'horizontal';
+    const vx = st.velocityX;
     st.active = false;
 
     if (st.pointerId !== null) {
@@ -215,7 +234,8 @@ export function SwipeableRow({
       suppressNextClickRef.current = false;
     }, 80);
     const currentX = xRaw.get();
-    if (currentX <= -SNAP_THRESHOLD) {
+    const projectedX = currentX + vx * 0.1;
+    if (projectedX <= -SNAP_THRESHOLD || vx < -480) {
       setIsOpen(true);
       xRaw.set(-ACTION_WIDTH);
       broadcastOpenRow(rowId);

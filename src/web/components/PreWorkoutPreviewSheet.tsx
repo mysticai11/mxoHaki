@@ -44,6 +44,7 @@ interface PreviewRowProps {
   readonly muscleLabel: string;
   readonly equipmentLabel: string;
   readonly prefillLabel: string;
+  readonly showTopHairline: boolean;
   readonly palette: ReturnType<typeof useTheme>['palette'];
   readonly onChangeSets: (delta: number) => void;
   readonly onOpenSwap: () => void;
@@ -56,6 +57,7 @@ function PreviewLiftReorderRow({
   muscleLabel,
   equipmentLabel,
   prefillLabel,
+  showTopHairline,
   palette,
   onChangeSets,
   onOpenSwap,
@@ -69,12 +71,15 @@ function PreviewLiftReorderRow({
       dragControls={dragControls}
       as="div"
       className="list-none"
+      style={{ backgroundColor: palette.surface }}
     >
+      {showTopHairline && (
+        <div className="ml-[44px] mr-3 h-px" style={{ backgroundColor: palette.hairline }} />
+      )}
       <div
-        className="rounded-[14px] border pr-3 py-2.5 flex items-start gap-1.5"
+        className="pr-3 py-3 flex items-start gap-1.5"
         style={{
-          backgroundColor: palette.surface,
-          borderColor: lift.changeKind ? palette.sage : palette.hairline,
+          backgroundColor: lift.changeKind ? palette.sageSoft : 'transparent',
         }}
       >
         <div
@@ -570,7 +575,7 @@ export function PreWorkoutPreviewSheet({
             </div>
           )}
 
-          {/* Reorderable Exercise List */}
+          {/* Reorderable Exercise List — Unified Hairline-Divided Group */}
           <Reorder.Group
             axis="y"
             values={draftLifts.map((l) => l.draftId)}
@@ -587,7 +592,11 @@ export function PreWorkoutPreviewSheet({
               }
             }}
             as="div"
-            className="space-y-2"
+            className="rounded-[18px] border overflow-hidden"
+            style={{
+              backgroundColor: palette.surface,
+              borderColor: palette.hairline,
+            }}
           >
             {draftLifts.map((lift, idx) => {
               const def = getExerciseById(lift.exerciseId, customExercises);
@@ -614,6 +623,7 @@ export function PreWorkoutPreviewSheet({
                   muscleLabel={(def?.primaryMuscle ?? 'strength').replace(/_/g, ' ')}
                   equipmentLabel={def?.equipment ?? 'barbell'}
                   prefillLabel={prefillLabel}
+                  showTopHairline={idx > 0}
                   palette={palette}
                   onChangeSets={(delta) => {
                     haptic.tick();

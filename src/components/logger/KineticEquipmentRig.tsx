@@ -379,6 +379,8 @@ function BarbellCoupledRigSvg({
     incomingOffsetY: 0,
     incomingBounce: 0,
     ejectProgress: 1,
+    clackX: 0,
+    clackGlint: 0,
   });
 
   const ejectDiskRef = useRef<RigSleeveDisk | null>(null);
@@ -397,6 +399,8 @@ function BarbellCoupledRigSvg({
     incomingX: { x: 0, v: 0, t: 0, k: 285, c: 22 } as Spring1D,
     incomingBounce: { x: 0, v: 0, t: 0, k: 420, c: 24 } as Spring1D,
     eject: { x: 1, v: 0, t: 1, k: 210, c: 22 } as Spring1D,
+    clackX: { x: 0, v: 0, t: 0, k: 680, c: 26 } as Spring1D,
+    clackGlint: { x: 0, v: 0, t: 0, k: 220, c: 24 } as Spring1D,
   });
   const rafRef = useRef<number | null>(null);
 
@@ -410,6 +414,8 @@ function BarbellCoupledRigSvg({
       s.incomingX.x = 0;
       s.incomingBounce.x = 0;
       s.eject.x = 1;
+      s.clackX.x = 0;
+      s.clackGlint.x = 0;
       setFrame({
         whip: 0,
         staticSag: s.staticSag.t,
@@ -418,6 +424,8 @@ function BarbellCoupledRigSvg({
         incomingOffsetY: 0,
         incomingBounce: 0,
         ejectProgress: 1,
+        clackX: 0,
+        clackGlint: 0,
       });
       return;
     }
@@ -434,14 +442,19 @@ function BarbellCoupledRigSvg({
       active = stepSpring(s.incomingX, dt) || active;
       active = stepSpring(s.incomingBounce, dt) || active;
       active = stepSpring(s.eject, dt) || active;
+      active = stepSpring(s.clackX, dt) || active;
+      active = stepSpring(s.clackGlint, dt) || active;
 
       // Coupled collision detection: incoming plate hits flange/inner stack at offsetX <= 1.2
       if (!hasImpactedRef.current && s.incomingX.x <= 1.2) {
         hasImpactedRef.current = true;
         s.incomingX.x = 0;
         s.incomingX.v = 0;
-        // (a) 2px damped rebound bounce
+        // (a) 2px damped rebound bounce + metallic clack recoil & inner collar glint
         s.incomingBounce.v = 48;
+        s.clackX.v = -64;
+        s.clackGlint.x = 1;
+        s.clackGlint.v = -2.2;
         // (b) Transfer momentum directly into knurled shaft bending spring
         const mKg = incomingMassKgRef.current;
         s.whip.v += Math.min(96, mKg * 4.2);
@@ -466,6 +479,8 @@ function BarbellCoupledRigSvg({
         incomingOffsetY,
         incomingBounce: clampRigValue(s.incomingBounce.x, 0, RIG_VISUAL_CAPS.maxPlateBouncePx),
         ejectProgress: clampRigValue(s.eject.x, 0, 1),
+        clackX: clampRigValue(s.clackX.x, -3.2, 3.2),
+        clackGlint: clampRigValue(s.clackGlint.x, 0, 1),
       });
 
       if (active) {
@@ -507,6 +522,8 @@ function BarbellCoupledRigSvg({
           hasImpactedRef.current = false;
         } else {
           s.whip.v += 28;
+          s.clackX.v = -42;
+          s.clackGlint.x = 0.85;
           playBarbellPlateRing(massKg);
         }
       } else {
@@ -519,8 +536,10 @@ function BarbellCoupledRigSvg({
           s.eject.v = 1.6;
           s.eject.t = 1;
         }
-        // Upward spring rebound as static load unloads
+        // Upward spring rebound + outward clack relief
         s.whip.v -= 38;
+        s.clackX.v = 36;
+        s.clackGlint.x = 0.65;
         s.collarX.x = Math.max(s.collarX.x, targetStackWidth + 10);
         s.collarX.t = targetStackWidth;
       }
@@ -538,8 +557,11 @@ function BarbellCoupledRigSvg({
   useEffect(() => {
     if (impulseKey !== prevImpulseRef.current) {
       prevImpulseRef.current = impulseKey;
-      // Sympathetic harmonic shaft rack oscillation on Log Set commit
+      // Sympathetic harmonic shaft rack oscillation + metallic clack recoil & copper collar glint on Log Set commit
       springsRef.current.whip.v += 88;
+      springsRef.current.clackX.v = -78;
+      springsRef.current.clackGlint.x = 1;
+      springsRef.current.clackGlint.v = -1.6;
       playBarbellPlateRing(Math.min(25, (solution.weightKg ?? 40) / 4));
       startLoop();
     }
@@ -583,9 +605,10 @@ function BarbellCoupledRigSvg({
     const dir = side === 'right' ? 1 : -1;
     const flangeX = side === 'right' ? rightFlangeX : leftFlangeX;
     const rot = side === 'right' ? sleeveDeg : -sleeveDeg;
+    const clackShift = dir * frame.clackX;
 
     return (
-      <g transform={`translate(${flangeX} ${barY}) rotate(${rot})`}>
+      <g transform={`translate(${flangeX + clackShift} ${barY}) rotate(${rot})`}>
         {/* Turned-steel Olympic sleeve */}
         <rect
           x={dir === 1 ? 0 : -82}
@@ -608,6 +631,19 @@ function BarbellCoupledRigSvg({
           stroke={rigPalette.ironEdge}
           strokeWidth={0.7}
         />
+        {/* Inner flange metallic clack glint on plate impact & set commit */}
+        {frame.clackGlint > 0.04 && (
+          <line
+            x1={dir === 1 ? 5.2 : -5.2}
+            y1={-11}
+            x2={dir === 1 ? 5.2 : -5.2}
+            y2={11}
+            stroke={isDark ? '#D48754' : '#B85D2A'}
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            opacity={frame.clackGlint * 0.92}
+          />
+        )}
 
         {/* Loaded IPF plates */}
         {placedDisks.map(({ disk, x, isOuter }) => {

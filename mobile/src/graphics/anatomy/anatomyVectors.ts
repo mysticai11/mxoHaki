@@ -32,6 +32,7 @@ export const ANATOMY_VIEWBOX_HEIGHT = 460;
 export const ANATOMY_AXIS_X = 120;
 
 export type AnatomySide = 'front' | 'back';
+export type AnatomyQuadrant = 'front' | 'right' | 'back' | 'left';
 
 export type AnatomyRegionId =
   // Front (6)
@@ -521,6 +522,238 @@ export const ANATOMY_REGIONS: readonly AnatomyRegionSpec[] = [
 export const FRONT_ANATOMY_REGIONS = ANATOMY_REGIONS.filter((r) => r.side === 'front');
 export const BACK_ANATOMY_REGIONS = ANATOMY_REGIONS.filter((r) => r.side === 'back');
 
+// ============================================================================
+// 360° LATERAL PROFILE SILHOUETTE & MUSCLE REGIONS (90° RIGHT & 270° LEFT)
+// Athletic side profile in the same 240 × 460 viewBox (facing right at 90°,
+// mirrored cleanly around x = 120 for 270° left profile).
+// ============================================================================
+
+const LATERAL_RIGHT_SILHOUETTE =
+  'M 124 14 ' +
+  'C 138 14 146 24 146 37 ' +
+  'C 146 44 144 49 147 54 ' +
+  'C 148 58 143 62 138 64 ' +
+  'C 136 69 135 74 136 80 ' +
+  'C 145 86 156 97 158 112 ' +
+  'C 160 125 154 138 148 148 ' +
+  'C 149 165 147 184 144 202 ' +
+  'C 143 214 146 225 148 238 ' +
+  'C 151 258 150 284 144 310 ' +
+  'C 141 324 141 336 142 350 ' +
+  'C 144 372 142 396 138 418 ' +
+  'C 144 426 154 434 156 442 ' +
+  'C 157 447 150 449 134 449 ' +
+  'C 118 449 109 446 108 438 ' +
+  'C 107 430 112 421 112 409 ' +
+  'C 105 391 101 372 104 352 ' +
+  'C 107 336 108 322 104 304 ' +
+  'C 97 282 95 256 97 234 ' +
+  'C 98 220 103 206 105 190 ' +
+  'C 103 171 97 152 94 133 ' +
+  'C 92 117 95 101 103 88 ' +
+  'C 108 81 110 73 108 66 ' +
+  'C 102 58 99 48 100 37 ' +
+  'C 101 23 111 14 124 14 Z';
+
+const LATERAL_RIGHT_ARM_CONTOUR =
+  'M 122 95 ' +
+  'C 132 98 138 110 137 126 ' +
+  'C 136 144 135 164 134 182 ' +
+  'C 135 200 137 218 138 236 ' +
+  'C 139 248 136 259 130 262 ' +
+  'C 124 263 120 256 120 244 ' +
+  'C 118 224 115 204 113 184 ' +
+  'C 110 165 108 145 110 126 ' +
+  'C 111 110 115 98 122 95 Z';
+
+export const ANATOMY_LATERAL_SILHOUETTES: Readonly<
+  Record<'right' | 'left', readonly string[]>
+> = {
+  right: [LATERAL_RIGHT_SILHOUETTE, LATERAL_RIGHT_ARM_CONTOUR],
+  left: [
+    mirrorSvgPathX(LATERAL_RIGHT_SILHOUETTE, ANATOMY_AXIS_X),
+    mirrorSvgPathX(LATERAL_RIGHT_ARM_CONTOUR, ANATOMY_AXIS_X),
+  ],
+};
+
+export const ANATOMY_LATERAL_GUIDES: Readonly<
+  Record<'right' | 'left', readonly string[]>
+> = {
+  right: [
+    'M 110 82 C 102 112 104 146 111 180 C 115 200 111 218 106 232', // Spinal curvature
+    'M 122 94 L 123 182 L 128 242', // Arm lateral axis
+    'M 124 236 L 125 326 L 124 416', // Femur/tibia plumb line
+  ],
+  left: [
+    mirrorSvgPathX('M 110 82 C 102 112 104 146 111 180 C 115 200 111 218 106 232', ANATOMY_AXIS_X),
+    mirrorSvgPathX('M 122 94 L 123 182 L 128 242', ANATOMY_AXIS_X),
+    mirrorSvgPathX('M 124 236 L 125 326 L 124 416', ANATOMY_AXIS_X),
+  ],
+};
+
+export interface LateralAnatomyRegionSpec extends Omit<AnatomyRegionSpec, 'side'> {
+  readonly quadrant: 'right' | 'left';
+}
+
+const LATERAL_RIGHT_REGIONS_RAW: readonly Omit<LateralAnatomyRegionSpec, 'quadrant'>[] = [
+  {
+    id: 'traps',
+    label: 'Traps',
+    shortLabel: 'TRAPS',
+    canonicalMuscle: 'back',
+    paths: ['M 114 77 C 107 82 101 90 99 101 C 106 104 114 102 119 95 C 121 88 120 81 114 77 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 96, y: 76, w: 26, h: 28 }],
+    centroid: { x: 110, y: 90 },
+  },
+  {
+    id: 'chest',
+    label: 'Chest',
+    shortLabel: 'CHEST',
+    canonicalMuscle: 'chest',
+    paths: ['M 136 94 C 148 97 156 108 156 122 C 155 133 149 140 139 141 C 137 127 137 110 136 94 Z'],
+    detailPaths: ['M 138 118 C 145 120 151 119 155 116'],
+    hitBoxes: [{ x: 135, y: 92, w: 24, h: 52 }],
+    centroid: { x: 147, y: 118 },
+  },
+  {
+    id: 'front_delts',
+    label: 'Front Delts',
+    shortLabel: 'DELTS',
+    canonicalMuscle: 'shoulders',
+    paths: ['M 122 94 C 132 95 139 105 139 119 C 138 129 133 136 125 137 C 123 124 122 108 122 94 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 121, y: 93, w: 20, h: 46 }],
+    centroid: { x: 131, y: 115 },
+  },
+  {
+    id: 'rear_delts',
+    label: 'Rear Delts',
+    shortLabel: 'REAR DELTS',
+    canonicalMuscle: 'shoulders',
+    paths: ['M 121 95 C 113 98 108 107 107 119 C 107 128 111 135 118 137 C 121 124 122 109 121 95 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 105, y: 94, w: 18, h: 45 }],
+    centroid: { x: 114, y: 116 },
+  },
+  {
+    id: 'lats',
+    label: 'Lats & Upper Back',
+    shortLabel: 'LATS / BACK',
+    canonicalMuscle: 'back',
+    paths: ['M 105 107 C 96 118 95 136 98 156 C 101 169 106 179 112 183 C 115 167 114 148 111 130 C 109 121 107 113 105 107 Z'],
+    detailPaths: ['M 99 138 C 104 144 108 150 112 156'],
+    hitBoxes: [{ x: 93, y: 106, w: 22, h: 78 }],
+    centroid: { x: 104, y: 146 },
+  },
+  {
+    id: 'biceps',
+    label: 'Biceps',
+    shortLabel: 'BICEPS',
+    canonicalMuscle: 'biceps',
+    paths: ['M 125 138 C 133 141 137 154 136 168 C 135 177 131 182 125 182 C 123 168 123 152 125 138 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 123, y: 137, w: 16, h: 47 }],
+    centroid: { x: 130, y: 160 },
+  },
+  {
+    id: 'triceps',
+    label: 'Triceps',
+    shortLabel: 'TRICEPS',
+    canonicalMuscle: 'triceps',
+    paths: ['M 122 138 C 114 141 110 153 111 168 C 112 177 116 182 122 182 C 123 168 123 152 122 138 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 109, y: 137, w: 15, h: 47 }],
+    centroid: { x: 117, y: 160 },
+  },
+  {
+    id: 'forearms',
+    label: 'Forearms',
+    shortLabel: 'FOREARMS',
+    canonicalMuscle: 'biceps',
+    paths: ['M 116 186 C 124 185 132 186 135 190 C 137 205 138 222 136 237 C 132 241 125 241 121 236 C 118 220 116 203 116 186 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 114, y: 184, w: 26, h: 58 }],
+    centroid: { x: 127, y: 212 },
+  },
+  {
+    id: 'abs',
+    label: 'Abs & Obliques',
+    shortLabel: 'CORE',
+    canonicalMuscle: 'core',
+    paths: ['M 136 146 C 143 147 148 152 148 164 C 148 182 146 202 144 218 C 139 221 134 218 134 206 C 135 186 136 164 136 146 Z'],
+    detailPaths: ['M 137 168 L 146 168', 'M 137 186 L 146 186'],
+    hitBoxes: [{ x: 133, y: 145, w: 18, h: 76 }],
+    centroid: { x: 142, y: 182 },
+  },
+  {
+    id: 'lower_back',
+    label: 'Lower Back',
+    shortLabel: 'LOWER BACK',
+    canonicalMuscle: 'back',
+    paths: ['M 105 178 C 111 181 115 186 116 198 C 116 210 113 219 107 223 C 103 218 102 206 103 194 C 103 187 104 182 105 178 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 100, y: 176, w: 18, h: 49 }],
+    centroid: { x: 109, y: 201 },
+  },
+  {
+    id: 'glutes',
+    label: 'Glutes',
+    shortLabel: 'GLUTES',
+    canonicalMuscle: 'glutes',
+    paths: ['M 104 224 C 114 225 121 232 122 246 C 122 260 116 271 106 274 C 98 269 95 256 97 242 C 98 232 100 227 104 224 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 94, y: 223, w: 30, h: 54 }],
+    centroid: { x: 109, y: 249 },
+  },
+  {
+    id: 'quads',
+    label: 'Quads',
+    shortLabel: 'QUADS',
+    canonicalMuscle: 'quads',
+    paths: ['M 126 232 C 138 234 147 248 148 272 C 148 294 144 314 137 325 C 130 326 125 318 124 303 C 124 281 124 256 126 232 Z'],
+    detailPaths: ['M 136 248 C 138 272 137 296 134 318'],
+    hitBoxes: [{ x: 124, y: 230, w: 26, h: 98 }],
+    centroid: { x: 137, y: 279 },
+  },
+  {
+    id: 'hamstrings',
+    label: 'Hamstrings',
+    shortLabel: 'HAMSTRINGS',
+    canonicalMuscle: 'hamstrings',
+    paths: ['M 103 276 C 112 276 119 280 121 294 C 122 310 120 326 114 334 C 107 332 103 318 101 302 C 100 291 101 282 103 276 Z'],
+    detailPaths: ['M 111 286 C 111 302 110 318 109 330'],
+    hitBoxes: [{ x: 99, y: 275, w: 24, h: 62 }],
+    centroid: { x: 111, y: 305 },
+  },
+  {
+    id: 'calves',
+    label: 'Calves',
+    shortLabel: 'CALVES',
+    canonicalMuscle: 'calves',
+    paths: ['M 107 346 C 116 346 124 352 126 368 C 127 386 123 403 116 411 C 108 405 104 388 104 370 C 104 358 105 351 107 346 Z'],
+    detailPaths: [],
+    hitBoxes: [{ x: 102, y: 344, w: 27, h: 70 }],
+    centroid: { x: 115, y: 378 },
+  },
+];
+
+export const LATERAL_RIGHT_ANATOMY_REGIONS: readonly LateralAnatomyRegionSpec[] =
+  LATERAL_RIGHT_REGIONS_RAW.map((r) => ({ ...r, quadrant: 'right' as const }));
+
+export const LATERAL_LEFT_ANATOMY_REGIONS: readonly LateralAnatomyRegionSpec[] =
+  LATERAL_RIGHT_REGIONS_RAW.map((r) => ({
+    ...r,
+    quadrant: 'left' as const,
+    paths: r.paths.map((p) => mirrorSvgPathX(p, ANATOMY_AXIS_X)),
+    detailPaths: r.detailPaths.map((p) => mirrorSvgPathX(p, ANATOMY_AXIS_X)),
+    hitBoxes: r.hitBoxes.map(mirrorHitBox),
+    centroid: {
+      x: Math.round((2 * ANATOMY_AXIS_X - r.centroid.x) * 10) / 10,
+      y: r.centroid.y,
+    },
+  }));
+
 const PRIMARY_REGION_BY_CANONICAL: Readonly<
   Record<CanonicalMuscleId, { readonly regionId: AnatomyRegionId; readonly side: AnatomySide }>
 > = {
@@ -680,6 +913,53 @@ export function hitTestAnatomyRegion(
   }
 
   // Pass 2: Expanded tolerance hit (picks closest box center)
+  let bestId: AnatomyRegionId | null = null;
+  let bestDistSq = Infinity;
+  for (const region of candidates) {
+    for (const box of region.hitBoxes) {
+      if (
+        x >= box.x - tolerance &&
+        x <= box.x + box.w + tolerance &&
+        y >= box.y - tolerance &&
+        y <= box.y + box.h + tolerance
+      ) {
+        const cx = box.x + box.w / 2;
+        const cy = box.y + box.h / 2;
+        const dSq = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestId = region.id;
+        }
+      }
+    }
+  }
+
+  return bestId;
+}
+
+/**
+ * Deterministic 4-quadrant touch hit-test (`front | right | back | left`) in `240×460` viewBox coordinates.
+ */
+export function hitTestAnatomyQuadrant(
+  quadrant: AnatomyQuadrant,
+  x: number,
+  y: number,
+  tolerance = 12
+): AnatomyRegionId | null {
+  if (quadrant === 'front' || quadrant === 'back') {
+    return hitTestAnatomyRegion(quadrant, x, y, tolerance);
+  }
+  const candidates =
+    quadrant === 'right' ? LATERAL_RIGHT_ANATOMY_REGIONS : LATERAL_LEFT_ANATOMY_REGIONS;
+
+  for (const region of candidates) {
+    for (const box of region.hitBoxes) {
+      if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
+        return region.id;
+      }
+    }
+  }
+
   let bestId: AnatomyRegionId | null = null;
   let bestDistSq = Infinity;
   for (const region of candidates) {

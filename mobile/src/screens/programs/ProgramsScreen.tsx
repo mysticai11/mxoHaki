@@ -22,14 +22,13 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   FileUp,
   Play,
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
 } from 'lucide-react-native';
 import Animated from 'react-native-reanimated';
@@ -52,6 +51,7 @@ import type {
 } from '../../domain/types';
 import {
   DepthCard,
+  DraggableReorderRow,
   EmptySearchState,
   MachinedCard,
   RecessedWell,
@@ -138,6 +138,17 @@ export function ProgramsScreen({
   const [libraryQuery, setLibraryQuery] = useState('');
   const [libraryMuscle, setLibraryMuscle] = useState<CanonicalMuscleId | 'all'>('all');
   const [libraryVisibleCount, setLibraryVisibleCount] = useState<number>(LIBRARY_PAGE_SIZE);
+  const splitScrollRef = useRef<any>(null);
+  const libraryListRef = useRef<any>(null);
+
+  useEffect(() => {
+    if (!isActive) return;
+    if (subTab === 'library') {
+      libraryListRef.current?.scrollToOffset?.({ offset: 0, animated: false });
+    } else {
+      splitScrollRef.current?.scrollTo?.({ y: 0, animated: false });
+    }
+  }, [isActive, subTab]);
 
   useEffect(() => {
     if (!program) {
@@ -452,6 +463,7 @@ export function ProgramsScreen({
     return (
       <SafeScreen>
         <Animated.FlatList
+          ref={libraryListRef}
           data={visibleLibraryItems}
           keyExtractor={(item) => item.id}
           renderItem={renderLibraryItem}
@@ -472,24 +484,45 @@ export function ProgramsScreen({
             <View style={styles.libraryHeaderWrap}>
               {headerAndControls}
 
-              <View
-                style={[
-                  styles.librarySearchBox,
-                  { backgroundColor: palette.well, borderColor: palette.border },
-                ]}
-              >
-                <Search size={15} strokeWidth={2} color={palette.textMuted} />
-                <TextInput
-                  value={libraryQuery}
-                  onChangeText={(txt) => {
-                    setLibraryQuery(txt);
-                    setLibraryVisibleCount(LIBRARY_PAGE_SIZE);
+              <View style={styles.librarySearchRow}>
+                <View
+                  style={[
+                    styles.librarySearchBox,
+                    styles.flexMin,
+                    { backgroundColor: palette.well, borderColor: palette.border },
+                  ]}
+                >
+                  <Search size={15} strokeWidth={2} color={palette.textMuted} />
+                  <TextInput
+                    value={libraryQuery}
+                    onChangeText={(txt) => {
+                      setLibraryQuery(txt);
+                      setLibraryVisibleCount(LIBRARY_PAGE_SIZE);
+                    }}
+                    placeholder="Search exercises or equipment..."
+                    placeholderTextColor={palette.textMuted}
+                    accessibilityLabel="Search exercises or equipment"
+                    style={[styles.librarySearchInput, { color: palette.textPrimary }]}
+                  />
+                </View>
+
+                <Pressable
+                  onPress={() => {
+                    tactile.navTap();
+                    openFullscreenOverlay({ id: 'exercise_baselines' });
                   }}
-                  placeholder="Search exercises or equipment..."
-                  placeholderTextColor={palette.textMuted}
-                  accessibilityLabel="Search exercises or equipment"
-                  style={[styles.librarySearchInput, { color: palette.textPrimary }]}
-                />
+                  accessibilityRole="button"
+                  accessibilityLabel="Manage Exercise Baselines"
+                  style={[
+                    styles.baselinesQuickBtn,
+                    { backgroundColor: palette.surface, borderColor: palette.border },
+                  ]}
+                >
+                  <SlidersHorizontal size={14} strokeWidth={2} color={palette.copperText} />
+                  <Text style={[styles.baselinesQuickBtnText, { color: palette.textPrimary }]}>
+                    Baselines
+                  </Text>
+                </Pressable>
               </View>
 
               {/* Horizontal Muscle Filter Chips with Theme-Aware Soft Right-Edge Fade */}
@@ -611,6 +644,7 @@ export function ProgramsScreen({
   return (
     <SafeScreen>
       <Animated.ScrollView
+        ref={splitScrollRef}
         onScroll={scrollHandler}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
@@ -773,7 +807,7 @@ export function ProgramsScreen({
                   </Pressable>
                 </View>
 
-                {/* Exercise Rows — clean hairline separators, zero nested boxes */}
+                {/* Exercise Rows — gesture-first drag reorder + swipe-to-remove */}
                 <View style={[styles.liftList, { borderTopColor: palette.borderSubtle }]}>
                   {activeDay.lifts.map((lift, idx) => {
                     const def = getExerciseById(lift.exerciseId, customExercises);
@@ -781,90 +815,74 @@ export function ProgramsScreen({
                     const canRemove = activeDay.lifts.length > 1;
                     const isLast = idx === activeDay.lifts.length - 1;
                     return (
-                      <SwipeableRow
+                      <DraggableReorderRow
                         key={`${activeDay.id}-${lift.exerciseId}-${idx}`}
-                        deleteLabel="Remove"
-                        disabled={!canRemove}
-                        radius={10}
-                        onDelete={() => void handleRemoveLift(activeDay.id, idx, exName)}
+                        index={idx}
+                        totalCount={activeDay.lifts.length}
+                        estimatedRowHeight={62}
+                        onReorder={(fromIdx, toIdx) => {
+                          void handleReorderLift(activeDay.id, fromIdx, toIdx);
+                        }}
                       >
-                        <View
-                          style={[
-                            styles.liftRowCard,
-                            !isLast && styles.liftRowDivider,
-                            {
-                              backgroundColor: palette.surface,
-                              borderBottomColor: palette.borderSubtle,
-                            },
-                          ]}
-                        >
-                          <Pressable
-                            onPress={() => {
-                              tactile.navTap();
-                              openPhase5Sheet({
-                                id: 'lift_dossier',
-                                exerciseId: lift.exerciseId,
-                              });
-                            }}
-                            accessibilityRole="button"
-                            accessibilityLabel={`${exName}, ${formatProgramExerciseSubtitle(lift)}`}
-                            style={styles.liftRowBody}
+                        {(dragHandle, isDragging) => (
+                          <SwipeableRow
+                            deleteLabel="Remove"
+                            disabled={!canRemove || isDragging}
+                            radius={10}
+                            onDelete={() => void handleRemoveLift(activeDay.id, idx, exName)}
                           >
-                            <Text
-                              style={[styles.liftRowTitle, { color: palette.textPrimary }]}
-                              numberOfLines={2}
-                            >
-                              {exName}
-                            </Text>
-                            <Text
+                            <View
                               style={[
-                                styles.liftRowSub,
-                                TABULAR_NUMS_STYLE,
-                                { color: palette.textMuted },
+                                styles.liftRowCard,
+                                !isLast && styles.liftRowDivider,
+                                {
+                                  backgroundColor: isDragging
+                                    ? palette.elevated
+                                    : palette.surface,
+                                  borderBottomColor: palette.borderSubtle,
+                                },
                               ]}
                             >
-                              {formatProgramExerciseSubtitle(lift)}
-                            </Text>
-                          </Pressable>
+                              {dragHandle}
 
-                          <View style={styles.reorderCol}>
-                            <Pressable
-                              disabled={idx === 0}
-                              onPress={() => void handleReorderLift(activeDay.id, idx, idx - 1)}
-                              hitSlop={8}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Move ${exName} up`}
-                              style={[
-                                styles.reorderBtn,
-                                {
-                                  opacity: idx === 0 ? 0.3 : 1,
-                                  backgroundColor: palette.well,
-                                  borderColor: palette.borderSubtle,
-                                },
-                              ]}
-                            >
-                              <ChevronUp size={13} strokeWidth={2.2} color={palette.textSecondary} />
-                            </Pressable>
-                            <Pressable
-                              disabled={idx === activeDay.lifts.length - 1}
-                              onPress={() => void handleReorderLift(activeDay.id, idx, idx + 1)}
-                              hitSlop={8}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Move ${exName} down`}
-                              style={[
-                                styles.reorderBtn,
-                                {
-                                  opacity: idx === activeDay.lifts.length - 1 ? 0.3 : 1,
-                                  backgroundColor: palette.well,
-                                  borderColor: palette.borderSubtle,
-                                },
-                              ]}
-                            >
-                              <ChevronDown size={13} strokeWidth={2.2} color={palette.textSecondary} />
-                            </Pressable>
-                          </View>
-                        </View>
-                      </SwipeableRow>
+                              <Pressable
+                                onPress={() => {
+                                  tactile.navTap();
+                                  openPhase5Sheet({
+                                    id: 'lift_dossier',
+                                    exerciseId: lift.exerciseId,
+                                  });
+                                }}
+                                accessibilityRole="button"
+                                accessibilityLabel={`${exName}, ${formatProgramExerciseSubtitle(lift)}`}
+                                style={styles.liftRowBody}
+                              >
+                                <Text
+                                  style={[styles.liftRowTitle, { color: palette.textPrimary }]}
+                                  numberOfLines={2}
+                                >
+                                  {exName}
+                                </Text>
+                                <Text
+                                  style={[
+                                    styles.liftRowSub,
+                                    TABULAR_NUMS_STYLE,
+                                    { color: palette.textMuted },
+                                  ]}
+                                >
+                                  {formatProgramExerciseSubtitle(lift)}
+                                </Text>
+                              </Pressable>
+
+                              <ChevronRight
+                                size={15}
+                                strokeWidth={1.9}
+                                color={palette.textMuted}
+                              />
+                            </View>
+                          </SwipeableRow>
+                        )}
+                      </DraggableReorderRow>
                     );
                   })}
                 </View>
@@ -1222,6 +1240,11 @@ const styles = StyleSheet.create({
     height: '100%',
     borderRadius: 3,
   },
+  librarySearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   librarySearchBox: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1230,6 +1253,20 @@ const styles = StyleSheet.create({
     borderRadius: 13,
     borderWidth: 1,
     paddingHorizontal: 13,
+  },
+  baselinesQuickBtn: {
+    height: 44,
+    paddingHorizontal: 12,
+    borderRadius: 13,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  baselinesQuickBtnText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 12.5,
   },
   librarySearchInput: {
     flex: 1,

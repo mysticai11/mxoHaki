@@ -29,6 +29,11 @@ export {
 } from './PhysicsSheet';
 export { SwipeableRow, type SwipeableRowProps } from './SwipeableRow';
 export {
+  DraggableReorderRow,
+  moveArrayItem,
+  type DraggableReorderRowProps,
+} from './DraggableReorderList';
+export {
   SafeScreen,
   useBottomDockClearance,
   type SafeScreenProps,

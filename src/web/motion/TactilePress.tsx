@@ -9,7 +9,7 @@ import {
 } from 'motion/react';
 import { cardSurfacePhysics } from '../../motion/cardSurfacePhysics';
 import { useTheme } from '../../theme';
-import { prefersReducedMotion, squashX } from './engine';
+import { prefersReducedMotion } from './engine';
 import { haptic } from './haptics';
 import { SPRING } from './tokens';
 
@@ -18,19 +18,19 @@ export interface TactilePressProps
   readonly onPress?: (origin: { x: number; y: number }, event: React.MouseEvent<HTMLButtonElement>) => void;
   readonly onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
   readonly pressScale?: number;
-  /** Physical Z-axis downward depression in px (default 1.6px). */
+  /** Physical Z-axis downward depression in px (default 1.5px). */
   readonly zTravelPx?: number;
   /** Surface hardware profile: 'button' | 'keycap' | 'card'. */
   readonly surfaceVariant?: 'button' | 'keycap' | 'card';
   /** Anisotropic 1px milled-bevel edge glint along perimeter (0.00 at rest). */
   readonly showSpecularRim?: boolean;
-  /** Dual-phase machined switch acoustics (press thud + release click). */
+  /** Dual-phase machined switch acoustics (default FALSE for audio-silent UI nav; opt-in on workout keycaps/commits). */
   readonly switchAudio?: boolean;
   /** Load-weighted mass factor (0.55..2.25; default 1.0). */
   readonly massFactor?: number;
   /** Optional commit debounce window in ms (e.g. 320 for Log Set / Finish / Save). */
   readonly debounceMs?: number;
-  /** Weighted touch-origin leverage tilt (capped <= 1.6deg). */
+  /** Weighted touch-origin leverage tilt (capped <= 1.4deg). */
   readonly tiltMax?: number;
   readonly scrollSafe?: boolean;
   /** Strictly clipped 180ms internal diagonal CTA sheen on earned commits (Log Set / Finish). */
@@ -41,13 +41,23 @@ export interface TactilePressProps
   readonly children: React.ReactNode;
 }
 
+interface ImpactMark {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+const IMPACT_MARK_SIZE = 44;
+
 /**
- * TactilePress v6 — Clean Machined Hardware Switch
+ * TactilePress v7 — Low-Luminance Sakuga Hardware Switch (1:1 Parity with Mobile TactilePressable)
  *
- * - True physical Z-axis depression (+1.6px) + shadow collapse + subtle recessed inner shadow.
- * - Dual-phase switch acoustics weighted by `massFactor` (press thud + release click).
- * - Strictly clipped 180ms internal sheen ONLY on explicit earned commits (`sakugaCommit`).
- * - ZERO circular ripples, ZERO vernier crosshairs, ZERO hold-charge RAF loops, ZERO protruding ticks.
+ * - Snappy 45ms asymmetric press compression (`scaleX: 0.952, scaleY: 0.935`) + subtle overshoot
+ *   spring rebound (`1.035 -> 1.0`) weighted by `massFactor`.
+ * - Strict `> 8px` scroll-intent cancellation so vertical page scrolling never misfires taps.
+ * - Low-luminance clipped tap impact mark: crisp detent ring + 4 radial hash-ticks
+ *   (copper/titanium in Dark Carbon, sumi-ink/terracotta in Daylight Paper).
+ * - Audio-silent UI navigation by default (`switchAudio` only fires when explicitly enabled or on workout keycaps/commits).
  */
 export function TactilePress({
   onPress,
@@ -85,25 +95,22 @@ export function TactilePress({
   const enableRim =
     showSpecularRim ??
     (surfaceVariant === 'card' || surfaceVariant === 'keycap' || Boolean(sakugaCommit));
-  const enableSwitchAudio =
-    switchAudio ??
-    (surfaceVariant === 'keycap' ||
-      surfaceVariant === 'card' ||
-      Boolean(sakugaCommit) ||
-      hapticFeedback !== 'none');
+  // Strictly audio-silent UI navigation by default; workout commits opt in explicitly
+  const enableSwitchAudio = Boolean(switchAudio);
 
+  // Snappy asymmetric Sakuga press compression (buttons/keycaps: 0.952 / 0.935; large cards: 0.986 / 0.978)
   const targetScaleY =
     pressScale !== undefined
-      ? Math.max(0.96, Math.min(0.992, pressScale))
+      ? Math.max(0.92, Math.min(0.992, pressScale))
       : surfaceVariant === 'card'
-        ? 0.988
-        : 0.978;
+        ? 0.978
+        : 0.935;
   const targetScaleX =
-    surfaceVariant === 'card'
-      ? 1.003
-      : pressScale !== undefined
-        ? Math.min(1.01, squashX(targetScaleY, 0.28))
-        : 1.006;
+    pressScale !== undefined
+      ? Math.max(0.935, Math.min(0.995, pressScale + 0.017))
+      : surfaceVariant === 'card'
+        ? 0.986
+        : 0.952;
 
   const scaleY = useMotionValue(1);
   const scaleX = useMotionValue(1);
@@ -121,6 +128,7 @@ export function TactilePress({
 
   const [pressed, setPressed] = useState(false);
   const [commitPulseId, setCommitPulseId] = useState<number>(0);
+  const [impactMark, setImpactMark] = useState<ImpactMark | null>(null);
 
   const downPosRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const cancelledByScrollRef = useRef(false);
@@ -128,6 +136,8 @@ export function TactilePress({
   const tiltDelayTimerRef = useRef<number | null>(null);
   const lastRecoilRef = useRef(recoilKey);
   const commitClearTimerRef = useRef<number | null>(null);
+  const impactClearTimerRef = useRef<number | null>(null);
+  const impactSeqRef = useRef(0);
 
   useEffect(() => {
     const el = btnRef.current;
@@ -160,24 +170,57 @@ export function TactilePress({
     }
   }, []);
 
+  const spawnImpactMark = useCallback(
+    (clientX: number, clientY: number) => {
+      if (reduced || !btnRef.current) return;
+      const rect = btnRef.current.getBoundingClientRect();
+      const lx =
+        clientX > 0
+          ? Math.max(0, Math.min(rect.width, clientX - rect.left))
+          : rect.width * 0.5;
+      const ly =
+        clientY > 0
+          ? Math.max(0, Math.min(rect.height, clientY - rect.top))
+          : rect.height * 0.5;
+      impactSeqRef.current += 1;
+      setImpactMark({ id: impactSeqRef.current, x: lx, y: ly });
+      if (impactClearTimerRef.current !== null) {
+        window.clearTimeout(impactClearTimerRef.current);
+      }
+      impactClearTimerRef.current = window.setTimeout(() => {
+        setImpactMark(null);
+        impactClearTimerRef.current = null;
+      }, 240);
+    },
+    [reduced]
+  );
+
   const releaseSpring = useCallback(
     (cancelled: boolean) => {
       clearTiltDelay();
-      const holdMs = downPosRef.current ? performance.now() - downPosRef.current.at : 110;
-      const adaptiveDamping =
-        holdMs <= 90 ? 22 : holdMs >= 280 ? 30 : 22 + ((holdMs - 90) / 190) * 8;
-      const weightedMass = Math.max(0.8, Math.min(1.65, 0.85 + massFactor * 0.25));
-      const releaseCfg = {
-        type: 'spring' as const,
-        stiffness: 380,
-        damping: adaptiveDamping,
-        mass: weightedMass,
-      };
+      const weightedMass = Math.max(0.72, Math.min(1.45, 0.72 + massFactor * 0.18));
 
       if (!reduced) {
-        animate(pressY, 0, releaseCfg);
-        animate(scaleY, 1, releaseCfg);
-        animate(scaleX, 1, releaseCfg);
+        if (cancelled) {
+          const cancelCfg = { type: 'spring' as const, stiffness: 460, damping: 34, mass: 0.8 };
+          animate(pressY, 0, cancelCfg);
+          animate(scaleY, 1, cancelCfg);
+          animate(scaleX, 1, cancelCfg);
+        } else {
+          // Overshoot Sakuga rebound (1.035 -> 1.0 for buttons/keycaps; 1.012 -> 1.0 for cards)
+          const peak = surfaceVariant === 'card' ? 1.012 : 1.035;
+          animate(pressY, 0, { type: 'spring', stiffness: 460, damping: 24, mass: weightedMass });
+          animate(scaleX, [scaleX.get(), peak, 1], {
+            duration: 0.24,
+            times: [0, 0.42, 1],
+            ease: [0.22, 1, 0.36, 1],
+          });
+          animate(scaleY, [scaleY.get(), peak, 1], {
+            duration: 0.24,
+            times: [0, 0.42, 1],
+            ease: [0.22, 1, 0.36, 1],
+          });
+        }
       } else {
         pressY.set(0);
         scaleY.set(1);
@@ -195,6 +238,7 @@ export function TactilePress({
       clearTiltDelay,
       reduced,
       massFactor,
+      surfaceVariant,
       pressY,
       scaleY,
       scaleX,
@@ -221,6 +265,9 @@ export function TactilePress({
       if (commitClearTimerRef.current !== null) {
         window.clearTimeout(commitClearTimerRef.current);
       }
+      if (impactClearTimerRef.current !== null) {
+        window.clearTimeout(impactClearTimerRef.current);
+      }
     };
   }, [releaseSpring, clearTiltDelay]);
 
@@ -242,6 +289,7 @@ export function TactilePress({
     cancelledByScrollRef.current = false;
     downPosRef.current = { x: e.clientX, y: e.clientY, at: performance.now() };
     setPressed(true);
+    spawnImpactMark(e.clientX, e.clientY);
 
     if (enableSwitchAudio) {
       haptic.pressDown(0, massFactor);
@@ -259,9 +307,10 @@ export function TactilePress({
     }
 
     if (!reduced) {
-      animate(pressY, zTravelPx, SPRING.pressDown);
-      animate(scaleY, targetScaleY, SPRING.pressDown);
-      animate(scaleX, targetScaleX, SPRING.pressDown);
+      // Snappy 45ms asymmetric Sakuga compression
+      animate(pressY, zTravelPx, { duration: 0.045, ease: [0.2, 0, 0, 1] });
+      animate(scaleY, targetScaleY, { duration: 0.045, ease: [0.2, 0, 0, 1] });
+      animate(scaleX, targetScaleX, { duration: 0.045, ease: [0.2, 0, 0, 1] });
 
       if (clampedTiltMax > 0) {
         clearTiltDelay();
@@ -285,7 +334,8 @@ export function TactilePress({
     onPointerMove?.(e);
     if (!downPosRef.current || disabled) return;
     const dist = Math.hypot(e.clientX - downPosRef.current.x, e.clientY - downPosRef.current.y);
-    if (scrollSafe && dist > 10) {
+    // Strict > 8px scroll-intent cancellation matching mobile TactilePressable
+    if (scrollSafe && dist > 8) {
       cancelledByScrollRef.current = true;
       releaseSpring(true);
       return;
@@ -339,10 +389,10 @@ export function TactilePress({
       if (hapticFeedback === 'medium') {
         haptic.medium();
       }
-    } else {
-      if (hapticFeedback === 'tick') haptic.tick();
-      else if (hapticFeedback === 'light') haptic.light();
-      else if (hapticFeedback === 'medium') haptic.medium();
+    } else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      // Audio-silent UI navigation: subtle vibration only on supported mobile browsers
+      if (hapticFeedback === 'medium') navigator.vibrate(10);
+      else if (hapticFeedback === 'light') navigator.vibrate(5);
     }
 
     if (sakugaCommit && !reduced) {
@@ -366,8 +416,13 @@ export function TactilePress({
   const transformPerspective = useTransform(rotateX, () => (clampedTiltMax > 0 ? 960 : 0));
 
   const pressedBoxShadow = isDark
-    ? 'inset 0 1.5px 3px rgba(0,0,0,0.32), inset 0 1px 0 rgba(255,255,255,0.035), 0 1px 2px rgba(0,0,0,0.34)'
+    ? 'inset 0 1.5px 3px rgba(0,0,0,0.34), inset 0 1px 0 rgba(255,255,255,0.035), 0 1px 2px rgba(0,0,0,0.34)'
     : 'inset 0 1.5px 3px rgba(20,21,24,0.12), inset 0 1px 0 rgba(255,255,255,0.42), 0 1px 2px rgba(20,21,24,0.05)';
+
+  // Low-luminance tap impact palette (copper/titanium in Dark, sumi-ink/terracotta in Light)
+  const impactRingStroke = isDark ? 'rgba(212, 135, 84, 0.28)' : 'rgba(184, 93, 42, 0.24)';
+  const impactHashStroke = isDark ? 'rgba(243, 241, 234, 0.22)' : 'rgba(20, 21, 24, 0.18)';
+  const impactFill = isDark ? 'rgba(212, 135, 84, 0.06)' : 'rgba(28, 25, 21, 0.045)';
 
   return (
     <motion.button
@@ -398,6 +453,49 @@ export function TactilePress({
       } ${className}`}
       {...(rest as Record<string, unknown>)}
     >
+      {/* Low-Luminance Clipped Sakuga Tap Impact Mark (detent ring + 4 radial hash-ticks) */}
+      {!reduced && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[1] overflow-hidden rounded-[inherit]"
+        >
+          <AnimatePresence>
+            {impactMark && (
+              <motion.svg
+                key={`imp-${impactMark.id}`}
+                width={IMPACT_MARK_SIZE}
+                height={IMPACT_MARK_SIZE}
+                viewBox="0 0 44 44"
+                fill="none"
+                initial={{ scale: 0.32, opacity: 0.9 }}
+                animate={{ scale: 1.55, opacity: 0 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                style={{
+                  position: 'absolute',
+                  left: impactMark.x - IMPACT_MARK_SIZE / 2,
+                  top: impactMark.y - IMPACT_MARK_SIZE / 2,
+                  willChange: 'transform, opacity',
+                }}
+              >
+                <circle
+                  cx="22"
+                  cy="22"
+                  r="12"
+                  fill={impactFill}
+                  stroke={impactRingStroke}
+                  strokeWidth="1.15"
+                />
+                <line x1="22" y1="3" x2="22" y2="7.5" stroke={impactHashStroke} strokeWidth="1.1" strokeLinecap="round" />
+                <line x1="22" y1="36.5" x2="22" y2="41" stroke={impactHashStroke} strokeWidth="1.1" strokeLinecap="round" />
+                <line x1="3" y1="22" x2="7.5" y2="22" stroke={impactHashStroke} strokeWidth="1.1" strokeLinecap="round" />
+                <line x1="36.5" y1="22" x2="41" y2="22" stroke={impactHashStroke} strokeWidth="1.1" strokeLinecap="round" />
+              </motion.svg>
+            )}
+          </AnimatePresence>
+        </span>
+      )}
+
       {/* Strictly clipped 180ms internal diagonal sheen on earned commits only */}
       {sakugaCommit && !reduced && (
         <span

@@ -13,6 +13,7 @@
 import { create } from 'zustand';
 import type { VaultRepository } from '../data/vaultRepository';
 import {
+  computeE1RM,
   loadModes,
   resolveBodyweightKgAt,
   tapeReview,
@@ -89,6 +90,7 @@ export interface LastLoggedSetCursor {
   readonly exerciseIndex: number;
   readonly setIndex: number;
   readonly setId: string;
+  readonly setNumber: number;
   readonly exerciseName: string;
   readonly prevIsCompleted: boolean;
   readonly prevCompletedAtMs: number | null;
@@ -97,6 +99,7 @@ export interface LastLoggedSetCursor {
   readonly prevRir: number | null;
   readonly prevEffortSelected: boolean;
   readonly prevSetType: SetType;
+  readonly carriedSetIds?: readonly string[];
 }
 
 export interface CompletedWorkoutSummary {
@@ -286,6 +289,13 @@ export interface ActiveSessionStoreState {
   saveExerciseStickyNote: (exerciseId: string, note: string) => Promise<void>;
   saveExerciseSetupPin: (exerciseId: string, pinText: string) => Promise<void>;
   updateProgram: (program: TrainingProgram) => Promise<void>;
+  setManualExerciseBaseline: (params: {
+    readonly exerciseId: string;
+    readonly weightKg: number;
+    readonly reps?: number;
+    readonly nowIso?: string;
+  }) => Promise<ExerciseBaseline | null>;
+  clearExerciseBaseline: (exerciseId: string) => Promise<void>;
   addCustomExercise: (def: ExerciseDefinition) => Promise<void>;
   commitImportedWorkouts: (params: {
     readonly workouts: readonly WorkoutRecord[];
@@ -822,6 +832,8 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       Number.isFinite(weightKg) &&
       weightKg > 0;
 
+    const carriedSetIds: string[] = [];
+
     const updatedExercises = baseSession.exercises.map((ex, eIdx) => {
       if (eIdx !== exerciseIndex) return ex;
       return {
@@ -850,6 +862,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
             s.setType !== 'warmup' &&
             (s.weightKg === null || s.weightKg <= 0)
           ) {
+            carriedSetIds.push(s.id);
             return {
               ...s,
               weightKg,
@@ -865,6 +878,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       exerciseIndex,
       setIndex,
       setId: targetSet.id,
+      setNumber: targetSet.setNumber,
       exerciseName: targetEx.name,
       prevIsCompleted: targetSet.isCompleted,
       prevCompletedAtMs: targetSet.completedAtMs ?? null,
@@ -873,6 +887,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       prevRir: targetSet.rir ?? null,
       prevEffortSelected: Boolean(targetSet.effortSelected),
       prevSetType: targetSet.setType,
+      carriedSetIds,
     };
 
     const nextSession: ActiveSession = { ...baseSession, exercises: updatedExercises };
@@ -1170,24 +1185,32 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       return;
     }
     const nowMs = Date.now();
+    const carriedIds = new Set(cursor.carriedSetIds ?? []);
     const updatedExercises = current.exercises.map((item, eIdx) => {
       if (eIdx !== resolvedExIdx) return item;
       return {
         ...item,
-        sets: item.sets.map((s, sIdx) =>
-          sIdx === targetSetIdx
-            ? {
-                ...s,
-                weightKg: cursor.prevWeightKg,
-                reps: cursor.prevReps,
-                rir: cursor.prevRir,
-                effortSelected: cursor.prevEffortSelected,
-                setType: cursor.prevSetType,
-                isCompleted: cursor.prevIsCompleted,
-                completedAtMs: cursor.prevCompletedAtMs,
-              }
-            : s
-        ),
+        sets: item.sets.map((s, sIdx) => {
+          if (sIdx === targetSetIdx) {
+            return {
+              ...s,
+              weightKg: cursor.prevWeightKg,
+              reps: cursor.prevReps,
+              rir: cursor.prevRir,
+              effortSelected: cursor.prevEffortSelected,
+              setType: cursor.prevSetType,
+              isCompleted: cursor.prevIsCompleted,
+              completedAtMs: cursor.prevCompletedAtMs,
+            };
+          }
+          if (!s.isCompleted && carriedIds.has(s.id)) {
+            return {
+              ...s,
+              weightKg: null,
+            };
+          }
+          return s;
+        }),
       };
     });
     const nextSession: ActiveSession = { ...current, exercises: updatedExercises };
@@ -1245,7 +1268,11 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       eIdx === exerciseIndex ? { ...item, sets: renumberSets([...ramp, ...nonWarmupExisting]) } : item
     );
     const nextSession: ActiveSession = { ...current, exercises: updatedExercises };
-    set({ activeSession: nextSession });
+    set({
+      activeSession: nextSession,
+      focusedExerciseIndex: exerciseIndex,
+      focusedSetIndex: 0,
+    });
     await persistSessionWriteThrough(nextSession, nowMs);
   },
 
@@ -2195,6 +2222,58 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
         await boundRepo.saveProfile(updated);
       }
       set({ profile: updated });
+    }),
+
+  setManualExerciseBaseline: async ({ exerciseId, weightKg, reps, nowIso }) =>
+    enqueueProfileMutation(async () => {
+      const cleanId = exerciseId.trim();
+      if (!cleanId || !Number.isFinite(weightKg) || weightKg <= 0) return null;
+      const roundedKg = Math.round(weightKg * 100) / 100;
+      const prev = get().exerciseBaselines[cleanId];
+      const safeReps = Math.max(
+        1,
+        Math.min(100, Math.round(reps && Number.isFinite(reps) && reps > 0 ? reps : (prev?.workingReps ?? 8)))
+      );
+      const timestamp = nowIso ?? new Date().toISOString();
+      const nextBaseline: ExerciseBaseline = {
+        exerciseId: cleanId,
+        workingWeightKg: roundedKg,
+        workingReps: safeReps,
+        workingSets: prev?.workingSets ?? 3,
+        loadMode: prev?.loadMode ?? null,
+        estimated1RmKg: computeE1RM(roundedKg, safeReps),
+        updatedAt: timestamp,
+        source: 'manual',
+        importBatchId: null,
+        seedPR: false,
+      };
+      const nextBaselines: Record<string, ExerciseBaseline> = {
+        ...get().exerciseBaselines,
+        [cleanId]: nextBaseline,
+      };
+      if (boundRepo) {
+        await boundRepo.setSetting<Record<string, ExerciseBaseline>>(
+          'exercise_baselines',
+          nextBaselines
+        );
+      }
+      set({ exerciseBaselines: nextBaselines });
+      return nextBaseline;
+    }),
+
+  clearExerciseBaseline: async (exerciseId) =>
+    enqueueProfileMutation(async () => {
+      const cleanId = exerciseId.trim();
+      if (!cleanId || !(cleanId in get().exerciseBaselines)) return;
+      const nextBaselines: Record<string, ExerciseBaseline> = { ...get().exerciseBaselines };
+      delete nextBaselines[cleanId];
+      if (boundRepo) {
+        await boundRepo.setSetting<Record<string, ExerciseBaseline>>(
+          'exercise_baselines',
+          nextBaselines
+        );
+      }
+      set({ exerciseBaselines: nextBaselines });
     }),
 
   addCustomExercise: async (def) =>

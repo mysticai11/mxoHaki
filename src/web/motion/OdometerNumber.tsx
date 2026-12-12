@@ -1,5 +1,5 @@
-import React from 'react';
-import { motion } from 'motion/react';
+import React, { useEffect, useRef } from 'react';
+import { animate, motion, useMotionValue } from 'motion/react';
 import { prefersReducedMotion } from './engine';
 import { SPRING } from './tokens';
 
@@ -13,7 +13,38 @@ export interface OdometerNumberProps {
 
 const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'] as const;
 
-function DigitReel({ digit, reduced }: { digit: number; reduced: boolean }) {
+const DigitReel = React.memo(function DigitReel({
+  digit,
+  reduced,
+}: {
+  readonly digit: number;
+  readonly reduced: boolean;
+}) {
+  const prevDigitRef = useRef<number>(digit);
+  const scaleY = useMotionValue(1);
+  const scaleX = useMotionValue(1);
+
+  useEffect(() => {
+    if (digit === prevDigitRef.current) return;
+    prevDigitRef.current = digit;
+    if (reduced) {
+      scaleY.set(1);
+      scaleX.set(1);
+      return;
+    }
+    // Directional vertical Sakuga smear-snap on detent change (matches mobile DigitDrum)
+    animate(scaleY, [1, 1.16, 0.96, 1], {
+      duration: 0.2,
+      times: [0, 0.35, 0.72, 1],
+      ease: [0.22, 1, 0.36, 1],
+    });
+    animate(scaleX, [1, 0.935, 1.02, 1], {
+      duration: 0.2,
+      times: [0, 0.35, 0.72, 1],
+      ease: [0.22, 1, 0.36, 1],
+    });
+  }, [digit, reduced, scaleX, scaleY]);
+
   return (
     <span
       className="relative inline-block overflow-hidden align-top"
@@ -22,7 +53,12 @@ function DigitReel({ digit, reduced }: { digit: number; reduced: boolean }) {
       <motion.span
         aria-hidden="true"
         className="flex flex-col items-center"
-        style={{ willChange: 'transform' }}
+        style={{
+          willChange: 'transform',
+          scaleY: reduced ? 1 : scaleY,
+          scaleX: reduced ? 1 : scaleX,
+          transformOrigin: 'center center',
+        }}
         initial={false}
         animate={{ y: `${-digit * 1.16}em` }}
         transition={reduced ? { duration: 0 } : SPRING.drum}
@@ -39,11 +75,11 @@ function DigitReel({ digit, reduced }: { digit: number; reduced: boolean }) {
       </motion.span>
     </span>
   );
-}
+});
 
 /**
- * OdometerNumber — Per-digit vertical spring drum (`SPRING.drum`) with tabular-nums.
- * Numbers roll vertically like a precision mechanical dial without horizontal layout jitter.
+ * OdometerNumber — Per-digit vertical Sakuga smear-snap spring drum (`SPRING.drum`) with tabular-nums.
+ * Numbers roll vertically with brief vertical smear compression like a precision mechanical dial.
  */
 export function OdometerNumber({ value, suffix, className = '', style }: OdometerNumberProps) {
   const reduced = prefersReducedMotion();

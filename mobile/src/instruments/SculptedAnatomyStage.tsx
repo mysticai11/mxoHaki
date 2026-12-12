@@ -32,6 +32,7 @@ import {
   ColorMatrix,
   Group,
   Image as SkiaImage,
+  LinearGradient,
   Mask,
   Paint,
   Path as SkiaPath,
@@ -54,22 +55,28 @@ import {
 import { scheduleOnRN } from 'react-native-worklets';
 import type { FatigueRegionId, RegionRecoveryState } from '../domain/fatigue';
 import {
+  ANATOMY_LATERAL_GUIDES,
+  ANATOMY_LATERAL_SILHOUETTES,
+  type AnatomyQuadrant,
   type AnatomyRegionId,
-  type AnatomyRegionSpec,
   type AnatomySide,
 } from '../graphics/anatomy/anatomyVectors';
 import { RecessedWell, TactileButton, TactilePressable } from '../kit';
 import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../theme';
 import {
-  computeAnatomyAspectFitRect,
-  computeAnatomyPathTransform,
+  ANATOMY_QUADRANT_LABELS,
+  computeAnatomyQuadrantRect,
+  computeAnatomyQuadrantTransform,
   formatMuscleInspectorCopy,
-  getRegionsForSide,
-  projectTouchToAnatomyViewBox,
-  resolveAnatomyHitFallback,
+  getRegionsForQuadrant,
+  projectTouchToAnatomyQuadrant,
   resolveAnatomyMuscleStyle,
+  resolveAnatomyQuadrant,
+  resolveAnatomyQuadrantHitFallback,
+  snapAnatomyAngleToQuadrant,
   type AnatomyMuscleVisualStyle,
+  type AnyAnatomyRegionSpec,
 } from './anatomyHelpers';
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -108,17 +115,25 @@ const MONOCHROME_SCULPTURE_MATRIX: number[] = [
  * ─────────────────────────────────────────────────────────────────────────── */
 
 interface CompiledRegionPaths {
-  readonly region: AnatomyRegionSpec;
+  readonly region: AnyAnatomyRegionSpec;
   readonly mainPaths: readonly SkPath[];
   readonly detailPaths: readonly SkPath[];
   /** Union bounding box in anatomy viewBox space for accessible screen-reader overlay buttons (UX-007). */
   readonly viewBoxBounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
 }
 
-let cachedCompiledAtlas: Readonly<Record<AnatomySide, readonly CompiledRegionPaths[]>> | null = null;
+interface CompiledLateralShell {
+  readonly bodyPath: SkPath | null;
+  readonly armPath: SkPath | null;
+  readonly guidePaths: readonly SkPath[];
+}
 
-function compileRegionsForView(view: AnatomySide): readonly CompiledRegionPaths[] {
-  const specs = getRegionsForSide(view);
+let cachedCompiledAtlas: Readonly<Record<AnatomyQuadrant, readonly CompiledRegionPaths[]>> | null =
+  null;
+let cachedLateralShells: Readonly<Record<'right' | 'left', CompiledLateralShell>> | null = null;
+
+function compileRegionsForQuadrant(quadrant: AnatomyQuadrant): readonly CompiledRegionPaths[] {
+  const specs = getRegionsForQuadrant(quadrant);
   return specs.map((region) => {
     const mainPaths: SkPath[] = [];
     let minX = Infinity;
@@ -154,14 +169,39 @@ function compileRegionsForView(view: AnatomySide): readonly CompiledRegionPaths[
   });
 }
 
-function getCompiledAnatomyAtlas(): Readonly<Record<AnatomySide, readonly CompiledRegionPaths[]>> {
+function getCompiledAnatomyAtlas(): Readonly<Record<AnatomyQuadrant, readonly CompiledRegionPaths[]>> {
   if (!cachedCompiledAtlas) {
     cachedCompiledAtlas = {
-      front: compileRegionsForView('front'),
-      back: compileRegionsForView('back'),
+      front: compileRegionsForQuadrant('front'),
+      right: compileRegionsForQuadrant('right'),
+      back: compileRegionsForQuadrant('back'),
+      left: compileRegionsForQuadrant('left'),
     };
   }
   return cachedCompiledAtlas;
+}
+
+function getCompiledLateralShells(): Readonly<Record<'right' | 'left', CompiledLateralShell>> {
+  if (!cachedLateralShells) {
+    const compileSide = (side: 'right' | 'left'): CompiledLateralShell => {
+      const [bodyD, armD] = ANATOMY_LATERAL_SILHOUETTES[side];
+      const guidePaths: SkPath[] = [];
+      for (const g of ANATOMY_LATERAL_GUIDES[side]) {
+        const p = Skia.Path.MakeFromSVGString(g);
+        if (p) guidePaths.push(p);
+      }
+      return {
+        bodyPath: bodyD ? Skia.Path.MakeFromSVGString(bodyD) : null,
+        armPath: armD ? Skia.Path.MakeFromSVGString(armD) : null,
+        guidePaths,
+      };
+    };
+    cachedLateralShells = {
+      right: compileSide('right'),
+      left: compileSide('left'),
+    };
+  }
+  return cachedLateralShells;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -183,7 +223,7 @@ export interface SculptedAnatomyStageProps {
   readonly initialSide?: AnatomySide;
   /** Optional stage canvas height in dp (default `308`). */
   readonly stageHeight?: number;
-  /** Optional subtitle right under Front / Back header (default `Drag to flip`). */
+  /** Optional subtitle right under Front / Right / Back / Left header (default `Drag 360°`). */
   readonly subtitle?: string;
 }
 
@@ -199,7 +239,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   hideInspectorBar = false,
   initialSide = 'front',
   stageHeight = 308,
-  subtitle = 'Drag to flip',
+  subtitle = 'Drag 360°',
 }: SculptedAnatomyStageProps): React.ReactElement {
   const { palette, isDark } = useTheme();
   const themeMode = isDark ? 'dark' : 'light';
@@ -213,25 +253,33 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   const frontImage = isDark ? frontDarkImage : frontLightImage;
   const backImage = isDark ? backDarkImage : backLightImage;
 
-  const [visibleSide, setVisibleSide] = useState<AnatomySide>(initialSide);
+  const [visibleQuadrant, setVisibleQuadrant] = useState<AnatomyQuadrant>(initialSide);
   const [stageWidth, setStageWidth] = useState<number>(0);
 
-  // Inertial flip angle (0 = Front, 180 = Back)
+  // Continuous unrestricted 360° turntable angle (0 = Front, 90 = Right, 180 = Back, 270 = Left)
   const flipDeg = useSharedValue<number>(initialSide === 'back' ? 180 : 0);
   const dragStartDeg = useSharedValue<number>(initialSide === 'back' ? 180 : 0);
 
   const compiledAtlas = useMemo(() => getCompiledAnatomyAtlas(), []);
-  const activeCompiledRegions = compiledAtlas[visibleSide];
-  const activeImage = visibleSide === 'front' ? frontImage : backImage;
+  const lateralShells = useMemo(() => getCompiledLateralShells(), []);
+  const activeCompiledRegions = compiledAtlas[visibleQuadrant];
+  const activeImage =
+    visibleQuadrant === 'front'
+      ? frontImage
+      : visibleQuadrant === 'back'
+        ? backImage
+        : null;
+  const isLateralView = visibleQuadrant === 'right' || visibleQuadrant === 'left';
+  const activeLateralShell = isLateralView ? lateralShells[visibleQuadrant] : null;
 
   const imageRect = useMemo(
-    () => computeAnatomyAspectFitRect(stageWidth, stageHeight, visibleSide, 6),
-    [stageWidth, stageHeight, visibleSide]
+    () => computeAnatomyQuadrantRect(stageWidth, stageHeight, visibleQuadrant, 6),
+    [stageWidth, stageHeight, visibleQuadrant]
   );
 
   const pathTransform = useMemo(
-    () => computeAnatomyPathTransform(imageRect, visibleSide),
-    [imageRect, visibleSide]
+    () => computeAnatomyQuadrantTransform(imageRect, visibleQuadrant),
+    [imageRect, visibleQuadrant]
   );
 
   const skiaGroupTransform = useMemo(
@@ -249,30 +297,31 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
     [pathTransform.scaleX, pathTransform.scaleY]
   );
 
-  // Swap visible face cleanly at 90° edge-on crossing (zero horizontal mirroring)
+  const notifyQuadrantTick = useCallback((nextQ: AnatomyQuadrant) => {
+    setVisibleQuadrant(nextQ);
+    tactile.glide(nextQ === 'back' || nextQ === 'right');
+  }, []);
+
+  // Continuous 360° quadrant crossing handoff (Front 0° ↔ Right 90° ↔ Back 180° ↔ Left 270°)
   useAnimatedReaction(
-    () => (flipDeg.value >= 90 ? 'back' : 'front') as AnatomySide,
-    (nextSide, prevSide) => {
-      if (nextSide !== prevSide) {
-        scheduleOnRN(setVisibleSide, nextSide);
+    () => resolveAnatomyQuadrant(flipDeg.value),
+    (nextQuadrant, prevQuadrant) => {
+      if (prevQuadrant !== null && nextQuadrant !== prevQuadrant) {
+        scheduleOnRN(notifyQuadrantTick, nextQuadrant);
       }
     }
   );
 
-  const notifyFlipHaptic = useCallback(() => {
-    tactile.glide(true);
-  }, []);
-
-  const handleToggleFlip = useCallback(() => {
-    const nextSide: AnatomySide = flipDeg.value >= 90 ? 'front' : 'back';
-    tactile.glide(nextSide === 'back');
-    flipDeg.value = withSpring(nextSide === 'back' ? 180 : 0, FLIP_SPRING);
+  const handleRotateStep = useCallback(() => {
+    const snapped = snapAnatomyAngleToQuadrant(flipDeg.value);
+    const target = snapped + 90;
+    flipDeg.value = withSpring(target, FLIP_SPRING);
   }, [flipDeg]);
 
-  // Ref-stabilize tap handler deps so RNGH Gesture.Exclusive NEVER tears down mid-drag at 90° swap
+  // Ref-stabilize tap handler deps so RNGH Gesture.Exclusive NEVER tears down mid-drag across quadrant swaps
   const tapStateRef = useRef({
     imageRect,
-    visibleSide,
+    visibleQuadrant,
     activeCompiledRegions,
     selectedMuscle,
     onSelectMuscle,
@@ -280,7 +329,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   });
   tapStateRef.current = {
     imageRect,
-    visibleSide,
+    visibleQuadrant,
     activeCompiledRegions,
     selectedMuscle,
     onSelectMuscle,
@@ -290,14 +339,14 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   const handleCanvasTap = useCallback((touchX: number, touchY: number) => {
     const {
       imageRect: curRect,
-      visibleSide: curSide,
+      visibleQuadrant: curQuadrant,
       activeCompiledRegions: curRegions,
       selectedMuscle: curSelected,
       onSelectMuscle: curOnSelect,
       hideInspectorBar: curHideInspector,
     } = tapStateRef.current;
 
-    const projected = projectTouchToAnatomyViewBox(touchX, touchY, curRect, curSide);
+    const projected = projectTouchToAnatomyQuadrant(touchX, touchY, curRect, curQuadrant);
     if (!projected.insideImage) {
       if (curSelected !== null) {
         tactile.navTap();
@@ -318,9 +367,9 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       if (matchedId) break;
     }
 
-    // 2. Tolerance fallback for slender muscles (forearms, calves)
+    // 2. Tolerance fallback for slender muscles (forearms, calves, lateral slices)
     if (!matchedId) {
-      matchedId = resolveAnatomyHitFallback(projected.nx, projected.ny, curSide);
+      matchedId = resolveAnatomyQuadrantHitFallback(projected.nx, projected.ny, curQuadrant);
     }
 
     if (matchedId) {
@@ -340,7 +389,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
     [onSelectMuscle]
   );
 
-  // Scroll-safe horizontal pan (vertical scroll always wins) + ref-stable tap hit-test
+  // Scroll-safe continuous 360° horizontal pan (vertical scroll always wins) + ref-stable tap hit-test
   const gesture = useMemo(() => {
     const pan = Gesture.Pan()
       .activeOffsetX([-10, 10])
@@ -352,18 +401,13 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       })
       .onUpdate((e) => {
         'worklet';
-        const next = dragStartDeg.value + e.translationX * 0.72;
-        flipDeg.value = Math.max(0, Math.min(180, next));
+        flipDeg.value = dragStartDeg.value + e.translationX * 0.78;
       })
       .onEnd((e) => {
         'worklet';
-        const projected = flipDeg.value + e.velocityX * 0.08;
-        const target = projected >= 90 ? 180 : 0;
-        const crossed = (dragStartDeg.value < 90 && target === 180) || (dragStartDeg.value >= 90 && target === 0);
+        const projected = flipDeg.value + e.velocityX * 0.11;
+        const target = snapAnatomyAngleToQuadrant(projected);
         flipDeg.value = withSpring(target, FLIP_SPRING);
-        if (crossed) {
-          scheduleOnRN(notifyFlipHaptic);
-        }
       });
 
     const tap = Gesture.Tap()
@@ -377,9 +421,9 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       });
 
     return Gesture.Exclusive(pan, tap);
-  }, [dragStartDeg, flipDeg, handleCanvasTap, notifyFlipHaptic]);
+  }, [dragStartDeg, flipDeg, handleCanvasTap]);
 
-  // Pure Skia GPU scaleX flip inside <Group> (zero outer Animated.View surface clipping)
+  // Pure Skia GPU 360° foreshortening + subtle turntable parallax inside <Group> (never collapses to a 0.04 paper line)
   const flipOrigin = useMemo(
     () => vec(stageWidth / 2, stageHeight / 2),
     [stageWidth, stageHeight]
@@ -388,9 +432,12 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   const flipGroupTransform = useDerivedValue(() => {
     'worklet';
     const raw = flipDeg.value;
-    const rad = (raw * Math.PI) / 180;
-    const sx = Math.max(0.04, Math.abs(Math.cos(rad)));
-    return [{ scaleX: sx }];
+    const snappedCenter = Math.round(raw / 90) * 90;
+    const localOffsetRad = ((raw - snappedCenter) * Math.PI) / 180;
+    // Continuous volumetric foreshortening: 1.0 at cardinal face, ~0.72 at 45° quadrant handoff
+    const sx = Math.max(0.68, Math.cos(localOffsetRad));
+    const tx = Math.sin(localOffsetRad) * 6;
+    return [{ translateX: tx }, { scaleX: sx }];
   });
 
   const handleStageLayout = useCallback((e: LayoutChangeEvent) => {
@@ -433,7 +480,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
     [styledRegions]
   );
 
-  // Selected inspector bar supports inspecting a muscle even after flipping to the opposite side
+  // Selected inspector bar supports inspecting a muscle across all 4 quadrants
   const inspectedRegionSpec = useMemo(() => {
     if (!selectedMuscle) return null;
     for (const side of ['front', 'back'] as const) {
@@ -456,24 +503,38 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
   const fatiguedDotColor = isDark ? '#DE505B' : '#D64550';
   const freshDotRingColor = palette.textMuted;
 
+  // Monochrome studio lighting tones for lateral 90°/270° sculptural renders
+  const lateralGradColors = isDark
+    ? ['#464A55', '#2B2E36', '#1B1D23']
+    : ['#E8E5DD', '#CFCBC0', '#B6B1A4'];
+  const lateralArmColors = isDark
+    ? ['#515663', '#313540', '#1E2128']
+    : ['#F0EDE6', '#D6D2C7', '#BEBAB0'];
+  const lateralStrokeColor = isDark
+    ? 'rgba(232, 230, 225, 0.24)'
+    : 'rgba(32, 31, 28, 0.24)';
+  const lateralGuideColor = isDark
+    ? 'rgba(232, 230, 225, 0.14)'
+    : 'rgba(32, 31, 28, 0.14)';
+
   return (
     <View style={styles.root}>
-      {/* Top Header Row — Plain-English Front / Back left, compact ↻ 180° button top-right */}
+      {/* Top Header Row — Plain-English Front / Right / Back / Left left, compact ↻ 90° button top-right */}
       <View style={styles.headerRow}>
         <View style={styles.headerLeft}>
           <Text style={[styles.sideTitle, { color: palette.textPrimary }]}>
-            {visibleSide === 'front' ? 'Front' : 'Back'}
+            {ANATOMY_QUADRANT_LABELS[visibleQuadrant]}
           </Text>
           <Text style={[styles.sideSubtitle, { color: palette.textMuted }]}>{subtitle}</Text>
         </View>
 
         <TactileButton
-          label="180°"
+          label="90°"
           variant="chip"
           size="sm"
           leftIcon={<RotateCw size={13} strokeWidth={2.1} color={palette.textSecondary} />}
-          accessibilityLabel={`Flip anatomy to ${visibleSide === 'front' ? 'Back' : 'Front'}`}
-          onPress={handleToggleFlip}
+          accessibilityLabel={`Rotate anatomy 90 degrees from ${ANATOMY_QUADRANT_LABELS[visibleQuadrant]}`}
+          onPress={handleRotateStep}
         />
       </View>
 
@@ -491,7 +552,112 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
             {stageWidth > 0 ? (
             <Canvas style={{ width: stageWidth, height: stageHeight }}>
               <Group origin={flipOrigin} transform={flipGroupTransform}>
-              {activeImage ? (
+              {isLateralView && activeLateralShell?.bodyPath ? (
+                <Group transform={skiaGroupTransform}>
+                  {/* 1. Sculpted Studio Monochrome Lateral Profile (90° Right / 270° Left) */}
+                  <SkiaPath path={activeLateralShell.bodyPath}>
+                    <LinearGradient
+                      start={vec(visibleQuadrant === 'right' ? 160 : 80, 20)}
+                      end={vec(visibleQuadrant === 'right' ? 92 : 148, 445)}
+                      colors={lateralGradColors}
+                    />
+                  </SkiaPath>
+                  <SkiaPath
+                    path={activeLateralShell.bodyPath}
+                    style="stroke"
+                    strokeWidth={1.1 / avgScale}
+                    color={lateralStrokeColor}
+                  />
+
+                  {/* Subtle muscle contour outlines on neutral lateral sculpture */}
+                  {activeCompiledRegions.map((entry) =>
+                    entry.mainPaths.map((skPath, idx) => (
+                      <SkiaPath
+                        key={`lat_base_${entry.region.id}_${idx}`}
+                        path={skPath}
+                        style="stroke"
+                        strokeWidth={0.75 / avgScale}
+                        color={lateralGuideColor}
+                      />
+                    ))
+                  )}
+
+                  {/* Lateral fatigue color washes (Recovering & Fatigued ONLY — strict Zero-Paint Fresh Policy) */}
+                  {paintedRegions.map(({ entry, visual }) =>
+                    entry.mainPaths.map((skPath, idx) => (
+                      <SkiaPath
+                        key={`lat_tint_${entry.region.id}_${idx}`}
+                        path={skPath}
+                        color={visual.fillColor!}
+                        opacity={Math.min(0.84, visual.primaryOpacity + 0.08)}
+                      >
+                        <BlurMask blur={visual.featherRadius} style="normal" />
+                      </SkiaPath>
+                    ))
+                  )}
+
+                  {/* Foremost sculpted lateral arm overlay (maintains realistic depth over ribcage) */}
+                  {activeLateralShell.armPath ? (
+                    <Group>
+                      <SkiaPath path={activeLateralShell.armPath} opacity={0.28}>
+                        <LinearGradient
+                          start={vec(visibleQuadrant === 'right' ? 142 : 98, 96)}
+                          end={vec(visibleQuadrant === 'right' ? 108 : 132, 260)}
+                          colors={lateralArmColors}
+                        />
+                      </SkiaPath>
+                      <SkiaPath
+                        path={activeLateralShell.armPath}
+                        style="stroke"
+                        strokeWidth={0.95 / avgScale}
+                        color={lateralStrokeColor}
+                      />
+                    </Group>
+                  ) : null}
+
+                  {/* Subtle architectural landmark guides */}
+                  {activeLateralShell.guidePaths.map((gPath, idx) => (
+                    <SkiaPath
+                      key={`lat_guide_${idx}`}
+                      path={gPath}
+                      style="stroke"
+                      strokeWidth={0.7 / avgScale}
+                      color={lateralGuideColor}
+                    />
+                  ))}
+
+                  {/* Active tapped muscle focus on lateral profile */}
+                  {selectedRegionEntry ? (
+                    <Group>
+                      {selectedRegionEntry.visual.selectedFreshRimFill ? (
+                        selectedRegionEntry.entry.mainPaths.map((skPath, idx) => (
+                          <SkiaPath
+                            key={`lat_sel_rim_${selectedRegionEntry.entry.region.id}_${idx}`}
+                            path={skPath}
+                            color={selectedRegionEntry.visual.selectedFreshRimFill!}
+                            opacity={selectedRegionEntry.visual.selectedFreshRimOpacity}
+                          >
+                            <BlurMask blur={1.1} style="normal" />
+                          </SkiaPath>
+                        ))
+                      ) : null}
+                      {selectedRegionEntry.visual.strokeColor ? (
+                        selectedRegionEntry.entry.mainPaths.map((skPath, idx) => (
+                          <SkiaPath
+                            key={`lat_sel_stroke_${selectedRegionEntry.entry.region.id}_${idx}`}
+                            path={skPath}
+                            style="stroke"
+                            strokeWidth={selectedRegionEntry.visual.strokeWidth / avgScale}
+                            strokeJoin="round"
+                            strokeCap="round"
+                            color={selectedRegionEntry.visual.strokeColor!}
+                          />
+                        ))
+                      ) : null}
+                    </Group>
+                  ) : null}
+                </Group>
+              ) : activeImage ? (
                 <Group>
                   {/* 1. Base Studio Sculpture PNG desaturated strictly to neutral monochrome before live fatigue passes */}
                   <SkiaImage
@@ -662,7 +828,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
               const status = pct >= 85 ? 'Fresh' : pct >= 50 ? 'Recovering' : 'Fatigued';
               return (
                 <Pressable
-                  key={`a11y_${visibleSide}_${entry.region.id}`}
+                  key={`a11y_${visibleQuadrant}_${entry.region.id}`}
                   onPress={() => handleAccessibleMusclePress(entry.region.id)}
                   accessibilityRole="button"
                   accessibilityLabel={`${entry.region.label}, ${pct}% ready, ${status}`}

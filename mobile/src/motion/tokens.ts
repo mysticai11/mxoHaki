@@ -19,58 +19,58 @@ export const SPRING_PRESETS = {
 
   /** Crisp light release for chips, icons, and compact controls */
   pressReleaseQuick: {
-    stiffness: 420,
-    damping: 22,
-    mass: 0.68,
+    stiffness: 460,
+    damping: 26,
+    mass: 0.64,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Weighted mechanical release for primary hardware CTAs and cards */
   pressReleaseHeavy: {
-    stiffness: 330,
-    damping: 21,
-    mass: 0.92,
+    stiffness: 380,
+    damping: 24,
+    mass: 0.84,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Velocity-aware ScrubbableRail & dock pill glide */
   thumb: {
-    stiffness: 420,
-    damping: 32,
-    mass: 0.75,
+    stiffness: 450,
+    damping: 33,
+    mass: 0.72,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Micro-tilt return for static hero/hub MachinedCards */
   tilt: {
-    stiffness: 360,
-    damping: 26,
-    mass: 0.65,
+    stiffness: 380,
+    damping: 28,
+    mass: 0.62,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Odometer rolling digit drum */
   drum: {
-    stiffness: 480,
-    damping: 36,
-    mass: 0.62,
+    stiffness: 500,
+    damping: 38,
+    mass: 0.58,
     overshootClamping: true,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Elastic recoil for flywheel coast boundary or button commit punch */
   recoil: {
-    stiffness: 360,
-    damping: 26,
-    mass: 0.85,
+    stiffness: 400,
+    damping: 27,
+    mass: 0.78,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Critically-damped zero-bounce settle for PhysicsSheet and backdrop recession */
   settle: {
     stiffness: 320,
-    damping: 28,
-    mass: 0.9,
+    damping: 32,
+    mass: 0.85,
     overshootClamping: true,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,

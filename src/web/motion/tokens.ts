@@ -12,10 +12,14 @@ export interface SpringSpec {
 }
 
 export const SPRING = {
-  /** Phase 1 Press-down: Fast, weighted, critically damped solid aluminum stop (~55ms, zero bounce). */
-  pressDown: { type: 'spring', stiffness: 560, damping: 38, mass: 0.9 } as const,
-  /** Phase 2 Release: Crisp, tactile actuation rebound carrying live release velocity. */
-  pressRelease: { type: 'spring', stiffness: 440, damping: 24, mass: 1.0 } as const,
+  /** Phase 1 Press-down: Fast, weighted, critically damped solid aluminum stop (~45ms, zero bounce). */
+  pressDown: { type: 'spring', stiffness: 680, damping: 42, mass: 0.78 } as const,
+  /** Phase 2 Release: Crisp Sakuga actuation rebound carrying subtle overshoot (~1.035 -> 1.0). */
+  pressRelease: { type: 'spring', stiffness: 460, damping: 18, mass: 0.76 } as const,
+  /** Critically damped 180-deg anatomy flip spring (zeta ~ 1.01, matching mobile FLIP_SPRING). */
+  anatomyFlip: { type: 'spring', stiffness: 260, damping: 31, mass: 0.9 } as const,
+  /** Sakuga smear-stretch settle for dock pill & scrubbable rails. */
+  smearSettle: { type: 'spring', stiffness: 420, damping: 24, mass: 0.72 } as const,
   /** Weighted ceramic/metal plate leverage tilt (<= 2.2deg max). */
   plateTilt: { type: 'spring', stiffness: 260, damping: 26, mass: 1.0 } as const,
   /** Primary button / card press-down compression (crisp physical snap). */

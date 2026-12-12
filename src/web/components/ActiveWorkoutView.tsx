@@ -48,7 +48,12 @@ import { rankSwapCandidates } from '../../domain/swap';
 import { computeTop3EquivalentSwaps } from '../../domain/textImport';
 import { computeSessionElapsedSeconds } from '../../domain/timers';
 import type { ActiveSession, SetType, WorkoutSet } from '../../domain/types';
-import { getPreviousExerciseSets } from '../../domain/workout';
+import {
+  evaluateForgottenSessionGuard,
+  getPreviousExerciseSets,
+  isWarmupRampEligible,
+  resolveSplitDayGhostTarget,
+} from '../../domain/workout';
 import { WidgetErrorBoundary } from './WidgetErrorBoundary';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -73,6 +78,7 @@ import {
   prefersReducedMotion,
   rubberBand,
   ScrubbableRail,
+  SlideToLogBar,
   SPRING,
   stepLoadInDisplayUnit,
   SwipeableRow,
@@ -577,6 +583,7 @@ export function ActiveWorkoutView({
   const lastLoggedSetCursor = useActiveSessionStore((s) => s.lastLoggedSetCursor);
   const lastCompletedSummary = useActiveSessionStore((s) => s.lastCompletedSummary);
   const exerciseSetupPins = useActiveSessionStore((s) => s.exerciseSetupPins);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
   const focusedExerciseIndex = useActiveSessionStore((s) => s.focusedExerciseIndex);
   const focusedSetIndex = useActiveSessionStore((s) => s.focusedSetIndex);
 
@@ -586,6 +593,7 @@ export function ActiveWorkoutView({
   const updateSetValues = useActiveSessionStore((s) => s.updateSetValues);
   const updateSetType = useActiveSessionStore((s) => s.updateSetType);
   const applyExercisePrescription = useActiveSessionStore((s) => s.applyExercisePrescription);
+  const setManualExerciseBaseline = useActiveSessionStore((s) => s.setManualExerciseBaseline);
   const addSetToExercise = useActiveSessionStore((s) => s.addSetToExercise);
   const duplicateSet = useActiveSessionStore((s) => s.duplicateSet);
   const deleteSet = useActiveSessionStore((s) => s.deleteSet);
@@ -650,10 +658,13 @@ export function ActiveWorkoutView({
   const [searchQuery, setSearchQuery] = useState('');
   const [swapSearchQuery, setSwapSearchQuery] = useState('');
 
-  // Guardrail #5: Finish Completion-Time & Duration editor state
+  // Guardrail #5 & Pillar 6: Finish Completion-Time, Duration & Forgotten-Session Guard state
+  const [finishOpenedAtMs, setFinishOpenedAtMs] = useState<number>(() => Date.now());
   const [finishCompletedAtMs, setFinishCompletedAtMs] = useState<number>(() => Date.now());
   const [finishDurationMin, setFinishDurationMin] = useState<number>(45);
   const [showFinishTimeEditor, setShowFinishTimeEditor] = useState(false);
+  const [trimmedToLastSet, setTrimmedToLastSet] = useState(false);
+  const [baselineSavedNotice, setBaselineSavedNotice] = useState(false);
 
   // Horizontal swipe-to-switch exercise motion values
   const swipeXRaw = useMotionValue(0);
@@ -932,6 +943,55 @@ export function ActiveWorkoutView({
     });
   }, [focusedExercise, workouts, customExercises, availablePlatesKg, unit]);
 
+  // Pillar 6: Split-Day Ghost Target Precedence (same-split > global history > baseline)
+  const ghostTarget = useMemo(() => {
+    if (!focusedExercise) return null;
+    const workingIndex =
+      focusedExercise.sets
+        .slice(0, safeSetIdx + 1)
+        .filter((s) => s.setType !== 'warmup').length - 1;
+    const resolved = resolveSplitDayGhostTarget({
+      workouts,
+      exerciseId: focusedExercise.exerciseId,
+      programDayId: activeSession?.programDayId ?? null,
+      baselines: exerciseBaselines,
+      customExercises,
+      setIndex: Math.max(0, workingIndex),
+    });
+    if (resolved.source === 'none') return null;
+    const prefix = resolved.source === 'baseline' ? 'TARGET' : 'LAST';
+    const label =
+      resolved.weightKg !== null && resolved.weightKg > 0 && resolved.reps && resolved.reps > 0
+        ? `${prefix}: ${formatInlineLoad(resolved.weightKg, unit)} × ${resolved.reps}`
+        : resolved.reps && resolved.reps > 0
+          ? `${prefix}: ${resolved.reps} reps`
+          : null;
+    if (!label) return null;
+    return {
+      ...resolved,
+      label,
+    };
+  }, [
+    focusedExercise,
+    safeSetIdx,
+    workouts,
+    activeSession?.programDayId,
+    exerciseBaselines,
+    customExercises,
+    unit,
+  ]);
+
+  const warmupReferenceKg = focusedSet?.weightKg ?? ghostTarget?.weightKg ?? prescription?.targetKg ?? null;
+  const canAddWarmupRamp = useMemo(
+    () => (focusedExercise ? isWarmupRampEligible(focusedExercise, warmupReferenceKg) : false),
+    [focusedExercise, warmupReferenceKg],
+  );
+
+  const forgottenGuard = useMemo(
+    () => (finishSheetOpen && activeSession ? evaluateForgottenSessionGuard(activeSession, finishOpenedAtMs) : null),
+    [finishSheetOpen, activeSession, finishOpenedAtMs],
+  );
+
   const top3EquivalentSwaps = useMemo(() => {
     if (!swapOpen || !focusedExercise) return [];
     const existingIds = activeSession?.exercises.map((e) => e.exerciseId) ?? [];
@@ -1034,7 +1094,11 @@ export function ActiveWorkoutView({
     void updateSetValues(safeExIdx, safeSetIdx, { reps: Math.max(1, Math.round(parsed)) });
   };
 
-  const handleLogOrUpdateSet = async (origin: { x: number; y: number }) => {
+  const handleLogOrUpdateSet = async (origin?: { x: number; y: number }) => {
+    const resolvedOrigin = origin ?? {
+      x: typeof window !== 'undefined' ? window.innerWidth * 0.5 : 200,
+      y: typeof window !== 'undefined' ? window.innerHeight * 0.76 : 600,
+    };
     if (!focusedExercise || !focusedSet) return;
     // Audit Point 07: Double-tap guard on Log Set
     if (loggingLockRef.current) return;
@@ -1103,7 +1167,7 @@ export function ActiveWorkoutView({
     // 2. Emit restrained acoustic wavefront on earned moments (PR or Set Log)
     if (isNewPR) {
       haptic.success();
-      emitImpulse(origin.x, origin.y, 1.0, IMPULSE.WAVEFRONT, TINT.GOLD);
+      emitImpulse(resolvedOrigin.x, resolvedOrigin.y, 1.0, IMPULSE.WAVEFRONT, TINT.GOLD);
       setPrBannerText(
         `New Personal Best · ${formatInlineLoad(effectiveWeightKg ?? 0, unit)} × ${effectiveReps}`
       );
@@ -1111,7 +1175,7 @@ export function ActiveWorkoutView({
       prTimerRef.current = window.setTimeout(() => setPrBannerText(null), 3200);
     } else {
       haptic.light();
-      emitImpulse(origin.x, origin.y, 0.72, IMPULSE.WAVEFRONT, TINT.POSITIVE);
+      emitImpulse(resolvedOrigin.x, resolvedOrigin.y, 0.72, IMPULSE.WAVEFRONT, TINT.POSITIVE);
     }
 
     await logSet({
@@ -1168,7 +1232,8 @@ export function ActiveWorkoutView({
       return;
     }
 
-    // Current exercise is 100% finished! Find next incomplete exercise cleanly.
+    // Current exercise is 100% finished! Auto-advance smoothly to the next incomplete exercise
+    // and keep a 6-second cross-exercise Undo pill so zero manual tapping is required.
     const nextIncompleteExIdx = (() => {
       for (let i = safeExIdx + 1; i < latestSession.exercises.length; i++) {
         if (latestSession.exercises[i].sets.some((s) => !s.isCompleted)) return i;
@@ -1181,12 +1246,10 @@ export function ActiveWorkoutView({
 
     if (nextIncompleteExIdx >= 0) {
       const targetEx = latestSession.exercises[nextIncompleteExIdx];
-      setPendingNextEx({
-        completedName: updatedEx.name,
-        targetIndex: nextIncompleteExIdx,
-        targetName: targetEx.name,
-        key: Date.now(),
-      });
+      setUndoToastText(`Logged ${updatedEx.name} · Set ${focusedSet.setNumber}`);
+      if (undoToastTimerRef.current) window.clearTimeout(undoToastTimerRef.current);
+      undoToastTimerRef.current = window.setTimeout(() => setUndoToastText(null), 6000);
+
       autoNextExTimerRef.current = window.setTimeout(() => {
         setPendingNextEx(null);
         setShowEffortDrawer(false);
@@ -1194,7 +1257,7 @@ export function ActiveWorkoutView({
         const firstIncomplete = targetEx.sets.findIndex((s) => !s.isCompleted);
         haptic.tick();
         setActiveFocusCursor(nextIncompleteExIdx, Math.max(0, firstIncomplete));
-      }, reduced ? 200 : DUR.autoNextExercise);
+      }, reduced ? 80 : 420);
     } else {
       setAllExercisesDoneBanner(true);
     }
@@ -1203,9 +1266,11 @@ export function ActiveWorkoutView({
   const openFinishSheet = () => {
     const now = Date.now();
     const elapsedSec = activeSession ? computeSessionElapsedSeconds(activeSession, now) : 0;
+    setFinishOpenedAtMs(now);
     setFinishCompletedAtMs(now);
     setFinishDurationMin(Math.max(1, Math.min(360, Math.round(elapsedSec / 60) || 1)));
     setShowFinishTimeEditor(false);
+    setTrimmedToLastSet(false);
     setDiscardConfirmArmed(false);
     setFinishSheetOpen(true);
   };
@@ -1629,39 +1694,43 @@ export function ActiveWorkoutView({
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  <TactilePress
-                    hapticFeedback="tick"
-                    onPress={() => rest.adjust(-15)}
-                    className="h-[28px] px-2.5 rounded-[8px] border font-mono-num text-[11px] font-semibold"
-                    style={{
-                      backgroundColor: palette.surface,
-                      borderColor: palette.hairline,
-                      color: palette.inkSecondary,
-                    }}
-                  >
-                    -15s
-                  </TactilePress>
-                  <TactilePress
-                    hapticFeedback="tick"
-                    onPress={() => rest.adjust(30)}
-                    className="h-[28px] px-2.5 rounded-[8px] border font-mono-num text-[11px] font-semibold"
-                    style={{
-                      backgroundColor: palette.surface,
-                      borderColor: palette.hairline,
-                      color: palette.inkPrimary,
-                    }}
-                  >
-                    +30s
-                  </TactilePress>
+                  {!rest.isExpired && (
+                    <>
+                      <TactilePress
+                        hapticFeedback="tick"
+                        onPress={() => rest.adjust(-15)}
+                        className="h-[28px] px-2.5 rounded-[8px] border font-mono-num text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: palette.surface,
+                          borderColor: palette.hairline,
+                          color: palette.inkSecondary,
+                        }}
+                      >
+                        -15s
+                      </TactilePress>
+                      <TactilePress
+                        hapticFeedback="tick"
+                        onPress={() => rest.adjust(30)}
+                        className="h-[28px] px-2.5 rounded-[8px] border font-mono-num text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: palette.surface,
+                          borderColor: palette.hairline,
+                          color: palette.inkPrimary,
+                        }}
+                      >
+                        +30s
+                      </TactilePress>
+                    </>
+                  )}
                   <TactilePress
                     hapticFeedback="tick"
                     onPress={() => rest.dismiss()}
-                    aria-label="Skip rest timer"
+                    aria-label={rest.isExpired ? 'Dismiss completed rest timer' : 'Skip rest timer'}
                     className="w-[28px] h-[28px] rounded-[8px] border flex items-center justify-center"
                     style={{
                       backgroundColor: palette.surface,
                       borderColor: palette.hairline,
-                      color: palette.inkTertiary,
+                      color: rest.isExpired ? palette.sage : palette.inkTertiary,
                     }}
                   >
                     <X className="w-3.5 h-3.5" />
@@ -1818,10 +1887,38 @@ export function ActiveWorkoutView({
                     );
                   })()}
 
-                  {/* Clean Unboxed Goal + Last Time Reference */}
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12.5px]">
+                  {/* 1-Tap Clickable Split-Day Ghost Target Chip (Pillar 6) + Progression Goal */}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {ghostTarget && (
+                      <TactilePress
+                        hapticFeedback="tick"
+                        onPress={() => {
+                          cancelAutoNext();
+                          setWeightWarning(null);
+                          if (focusedSet.isCompleted) setDirtySetId(focusedSet.id);
+                          void updateSetValues(safeExIdx, safeSetIdx, {
+                            ...(ghostTarget.weightKg !== null ? { weightKg: ghostTarget.weightKg } : {}),
+                            ...(ghostTarget.reps && ghostTarget.reps > 0 ? { reps: ghostTarget.reps } : {}),
+                          });
+                        }}
+                        aria-label={`Load ${ghostTarget.label} into active set`}
+                        className="inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[9px] border font-mono-num text-[11.5px] font-semibold"
+                        style={{
+                          backgroundColor:
+                            ghostTarget.source === 'baseline' ? palette.copperSoft : palette.well,
+                          borderColor:
+                            ghostTarget.source === 'baseline' ? palette.copperBorder : palette.hairlineStrong,
+                          color:
+                            ghostTarget.source === 'baseline' ? palette.copper : palette.inkPrimary,
+                        }}
+                      >
+                        <Zap className="w-3 h-3 shrink-0" />
+                        <span>{ghostTarget.label}</span>
+                      </TactilePress>
+                    )}
+
                     {prescription && (prescription.targetKg !== null || prescription.targetReps > 0) ? (
-                      <span className="font-mono-num font-semibold" style={{ color: palette.sage }}>
+                      <span className="font-mono-num text-[12px] font-semibold" style={{ color: palette.sage }}>
                         Goal:{' '}
                         {prescription.targetKg !== null
                           ? formatInlineLoad(prescription.targetKg, unit)
@@ -1830,13 +1927,15 @@ export function ActiveWorkoutView({
                             : 'Working weight'}{' '}
                         × {prescription.targetReps}
                       </span>
-                    ) : focusedDef?.cue ? (
-                      <span style={{ color: palette.inkSecondary }}>{focusedDef.cue}</span>
+                    ) : !ghostTarget && focusedDef?.cue ? (
+                      <span className="text-[12px]" style={{ color: palette.inkSecondary }}>
+                        {focusedDef.cue}
+                      </span>
                     ) : null}
 
-                    {prevSetForFocused && (
+                    {!ghostTarget && prevSetForFocused && (
                       <span className="font-mono-num text-[12px]" style={{ color: palette.inkTertiary }}>
-                        · Last time: {formatPrevSet(prevSetForFocused, isBodyweightLift, unit)}
+                        Last: {formatPrevSet(prevSetForFocused, isBodyweightLift, unit)}
                       </span>
                     )}
                   </div>
@@ -1855,10 +1954,9 @@ export function ActiveWorkoutView({
                             rir: prescription.targetRir ?? null,
                           });
                         }}
-                        className="inline-flex items-center gap-1 text-[12px] font-medium underline underline-offset-4 pt-0.5 cursor-pointer"
+                        className="inline-flex items-center gap-1 text-[11.5px] font-medium underline underline-offset-4 pt-0.5 cursor-pointer"
                         style={{ color: palette.sage }}
                       >
-                        <Zap className="w-3 h-3" />
                         <span>Fill goal for remaining sets</span>
                       </button>
                     )}
@@ -1950,7 +2048,7 @@ export function ActiveWorkoutView({
                   />
                 </WidgetErrorBoundary>
 
-                {/* 4. Dual Vertically Draggable Mechanical Counter Wheel Cards (Weight is Load-Weighted!) */}
+                {/* 4. Dual Draggable Mechanical Counter Wheel Cards (Weight includes horizontal knurled vernier scrub) */}
                 <div className="grid grid-cols-2 gap-3">
                   <FlywheelStepper
                     label={`Weight (${unit})`}
@@ -1961,6 +2059,8 @@ export function ActiveWorkoutView({
                     subtitle={`±${activeWeightStep}\u00A0${unit}`}
                     massFactor={activeLoadMassFactor}
                     compact
+                    showKnurledVernier
+                    horizontalScrub
                     onStep={handleStepWeight}
                     onDirectInput={handleDirectWeight}
                     recoilKey={recoilKey}
@@ -2176,9 +2276,8 @@ export function ActiveWorkoutView({
                             <TactilePress
                               hapticFeedback="tick"
                               onPress={() => {
-                                const workingKg = activeWeightKg ?? prescription?.targetKg ?? 0;
-                                if (workingKg > 20) {
-                                  void insertWarmupRamp(safeExIdx, workingKg);
+                                if (canAddWarmupRamp && warmupReferenceKg !== null) {
+                                  void insertWarmupRamp(safeExIdx, warmupReferenceKg);
                                 } else {
                                   void startRest(
                                     focusedExercise.restSeconds ?? profile?.defaultRestSeconds ?? 90,
@@ -2193,10 +2292,10 @@ export function ActiveWorkoutView({
                                 color: palette.inkSecondary,
                               }}
                             >
-                              {(activeWeightKg ?? prescription?.targetKg ?? 0) > 20 ? (
+                              {canAddWarmupRamp ? (
                                 <>
                                   <Flame className="w-3.5 h-3.5" strokeWidth={1.9} />
-                                  <span>Warm-Up Sets</span>
+                                  <span>Warm-Up Ramp</span>
                                 </>
                               ) : (
                                 <>
@@ -2403,7 +2502,7 @@ export function ActiveWorkoutView({
         }}
       >
         <div className="px-3 pt-2.5 space-y-2">
-          {/* Tier-1 Pinned Hero CTA */}
+          {/* Tier-1 Pinned Hero CTA: Dual-Mode Tap + Slide-Right Log Set Bar (or honest Update / Next / Finish CTA) */}
           {focusedExercise && focusedSet && (
             <motion.div
               key={weightErrorShakeKey > 0 ? `cta-shake-${weightErrorShakeKey}` : 'cta-steady'}
@@ -2414,85 +2513,98 @@ export function ActiveWorkoutView({
               }
               transition={{ duration: 0.28, ease: 'easeOut' }}
             >
-              <TactilePress
-                surfaceVariant="keycap"
-                zTravelPx={1.8}
-                pressScale={0.974}
-                massFactor={activeLoadMassFactor}
-                debounceMs={320}
-                showSpecularRim
-                switchAudio
-                sakugaCommit
-                onPress={(origin) => {
-                  if (heroCtaMode === 'finish') {
-                    clearAutoTimers();
-                    setPendingNextEx(null);
-                    openFinishSheet();
-                    return;
+              {heroCtaMode === 'log' || heroCtaMode === 'update' ? (
+                <SlideToLogBar
+                  label={
+                    ctaConfirmText
+                      ? ctaConfirmText
+                      : heroCtaMode === 'update'
+                        ? `UPDATE SET ${focusedSet.setNumber}`
+                        : `LOG SET ${focusedSet.setNumber}`
                   }
-                  if (heroCtaMode === 'nextSet' && nextUnfinishedSetIdx >= 0) {
-                    clearAutoTimers();
-                    setDirtySetId(null);
-                    haptic.tick();
-                    setActiveFocusCursor(safeExIdx, nextUnfinishedSetIdx);
-                    return;
+                  sublabel={
+                    heroCtaMode === 'update'
+                      ? 'TAP TO SAVE CHANGES'
+                      : 'TAP OR SLIDE RIGHT TO LOG'
                   }
-                  if (heroCtaMode === 'nextExercise' && nextIncompleteExercise) {
-                    switchToExercise(nextIncompleteExercise.index);
-                    return;
-                  }
-                  void handleLogOrUpdateSet(origin);
-                }}
-                className="w-full h-[50px] rounded-full text-[15px] font-semibold flex items-center justify-center gap-2 shadow-md transition-colors duration-200 px-5"
-                style={{
-                  backgroundColor:
-                    ctaConfirmText || heroCtaMode === 'finish' ? palette.sage : palette.ctaFill,
-                  color:
-                    ctaConfirmText || heroCtaMode === 'finish' ? palette.ground : palette.ctaInk,
-                }}
-              >
-                {ctaConfirmText ? (
-                  <motion.span
-                    key="logged-check"
-                    initial={reduced ? false : { opacity: 0.01, scale: 0.88 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ duration: DUR.ctaCheckMorph / 1000, ease: 'easeOut' }}
-                    className="inline-flex items-center gap-2"
-                  >
-                    <DrawnCheckmark size={18} strokeWidth={2.9} color={palette.ground} />
-                    <span>{ctaConfirmText}</span>
-                  </motion.span>
-                ) : (
-                  <motion.span
-                    key={`cta-${heroCtaMode}-${focusedSet.id}-${nextUnfinishedSetIdx}-${nextIncompleteExercise?.index ?? -1}`}
-                    initial={reduced ? false : { opacity: 0.01 }}
-                    animate={{ opacity: 1 }}
-                    transition={{ duration: 0.14, ease: 'easeOut' }}
-                    className="inline-flex items-center justify-center gap-2 text-center leading-snug truncate"
-                  >
-                    {heroCtaMode === 'finish' ? (
-                      <>
-                        <CheckCircle2 className="w-[17px] h-[17px] shrink-0" strokeWidth={2.4} />
-                        <span>Finish &amp; Save Workout</span>
-                      </>
-                    ) : heroCtaMode === 'nextSet' ? (
-                      <>
-                        <span>Next: Set {(focusedExercise.sets[nextUnfinishedSetIdx]?.setNumber ?? nextUnfinishedSetIdx + 1)}</span>
-                        <ArrowRight className="w-4 h-4 shrink-0" strokeWidth={2.3} />
-                      </>
-                    ) : heroCtaMode === 'nextExercise' && nextIncompleteExercise ? (
-                      <>
-                        <span className="truncate">Next: {nextIncompleteExercise.name}</span>
-                        <ArrowRight className="w-4 h-4 shrink-0" strokeWidth={2.3} />
-                      </>
-                    ) : heroCtaMode === 'update' ? (
-                      <span>Update Set {focusedSet.setNumber}</span>
-                    ) : (
-                      <span>Log Set {focusedSet.setNumber}</span>
-                    )}
-                  </motion.span>
-                )}
-              </TactilePress>
+                  isUpdateMode={heroCtaMode === 'update'}
+                  onCommit={() => void handleLogOrUpdateSet()}
+                />
+              ) : (
+                <TactilePress
+                  surfaceVariant="keycap"
+                  zTravelPx={1.8}
+                  pressScale={0.974}
+                  massFactor={activeLoadMassFactor}
+                  debounceMs={320}
+                  showSpecularRim
+                  switchAudio
+                  sakugaCommit
+                  onPress={() => {
+                    if (heroCtaMode === 'finish') {
+                      clearAutoTimers();
+                      setPendingNextEx(null);
+                      openFinishSheet();
+                      return;
+                    }
+                    if (heroCtaMode === 'nextSet' && nextUnfinishedSetIdx >= 0) {
+                      clearAutoTimers();
+                      setDirtySetId(null);
+                      haptic.tick();
+                      setActiveFocusCursor(safeExIdx, nextUnfinishedSetIdx);
+                      return;
+                    }
+                    if (heroCtaMode === 'nextExercise' && nextIncompleteExercise) {
+                      switchToExercise(nextIncompleteExercise.index);
+                    }
+                  }}
+                  className="w-full h-[54px] rounded-[16px] text-[15px] font-semibold flex items-center justify-center gap-2 shadow-md transition-colors duration-200 px-5"
+                  style={{
+                    backgroundColor:
+                      ctaConfirmText || heroCtaMode === 'finish' ? palette.sage : palette.ctaFill,
+                    color:
+                      ctaConfirmText || heroCtaMode === 'finish' ? palette.ground : palette.ctaInk,
+                  }}
+                >
+                  {ctaConfirmText ? (
+                    <motion.span
+                      key="logged-check"
+                      initial={reduced ? false : { opacity: 0.01, scale: 0.88 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      transition={{ duration: DUR.ctaCheckMorph / 1000, ease: 'easeOut' }}
+                      className="inline-flex items-center gap-2"
+                    >
+                      <DrawnCheckmark size={18} strokeWidth={2.9} color={palette.ground} />
+                      <span>{ctaConfirmText}</span>
+                    </motion.span>
+                  ) : (
+                    <motion.span
+                      key={`cta-${heroCtaMode}-${focusedSet.id}-${nextUnfinishedSetIdx}-${nextIncompleteExercise?.index ?? -1}`}
+                      initial={reduced ? false : { opacity: 0.01 }}
+                      animate={{ opacity: 1 }}
+                      transition={{ duration: 0.14, ease: 'easeOut' }}
+                      className="inline-flex items-center justify-center gap-2 text-center leading-snug truncate"
+                    >
+                      {heroCtaMode === 'finish' ? (
+                        <>
+                          <CheckCircle2 className="w-[17px] h-[17px] shrink-0" strokeWidth={2.4} />
+                          <span>Finish &amp; Save Workout</span>
+                        </>
+                      ) : heroCtaMode === 'nextSet' ? (
+                        <>
+                          <span>Next: Set {(focusedExercise.sets[nextUnfinishedSetIdx]?.setNumber ?? nextUnfinishedSetIdx + 1)}</span>
+                          <ArrowRight className="w-4 h-4 shrink-0" strokeWidth={2.3} />
+                        </>
+                      ) : (
+                        <>
+                          <span className="truncate">Next: {nextIncompleteExercise?.name}</span>
+                          <ArrowRight className="w-4 h-4 shrink-0" strokeWidth={2.3} />
+                        </>
+                      )}
+                    </motion.span>
+                  )}
+                </TactilePress>
+              )}
             </motion.div>
           )}
 
@@ -2741,6 +2853,36 @@ export function ActiveWorkoutView({
               <Copy className="w-4 h-4" style={{ color: palette.inkTertiary }} />
               <span>Copy Set {focusedSet.setNumber}</span>
             </TactilePress>
+
+            {activeWeightKg !== null && activeWeightKg > 0 && (
+              <TactilePress
+                hapticFeedback="light"
+                onPress={async () => {
+                  await setManualExerciseBaseline({
+                    exerciseId: focusedExercise.exerciseId,
+                    weightKg: activeWeightKg,
+                    reps: focusedSet.reps > 0 ? focusedSet.reps : 8,
+                  });
+                  setBaselineSavedNotice(true);
+                  window.setTimeout(() => setBaselineSavedNotice(false), 1800);
+                }}
+                className="w-full min-h-[48px] px-4 rounded-[14px] border flex items-center justify-between gap-2.5 text-[14px] font-medium"
+                style={{
+                  backgroundColor: baselineSavedNotice ? palette.copperSoft : palette.surface,
+                  borderColor: baselineSavedNotice ? palette.copperBorder : palette.hairline,
+                  color: baselineSavedNotice ? palette.copper : palette.inkPrimary,
+                }}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Zap className="w-4 h-4" style={{ color: palette.copper }} />
+                  <span>
+                    {baselineSavedNotice
+                      ? 'Saved as working baseline'
+                      : `Save ${formatInlineLoad(activeWeightKg, unit)} × ${focusedSet.reps} as baseline`}
+                  </span>
+                </span>
+              </TactilePress>
+            )}
 
             <TactilePress
               hapticFeedback="tick"
@@ -3091,6 +3233,43 @@ export function ActiveWorkoutView({
                 className="rounded-[15px] border p-3.5 space-y-2.5"
                 style={{ backgroundColor: palette.well, borderColor: palette.wellBorder }}
               >
+                {forgottenGuard?.isSuspicious && !trimmedToLastSet && (
+                  <div
+                    className="rounded-[12px] border p-2.5 space-y-2"
+                    style={{
+                      backgroundColor: palette.copperSoft,
+                      borderColor: palette.copperBorder,
+                    }}
+                  >
+                    <p className="text-[12px] leading-snug" style={{ color: palette.inkPrimary }}>
+                      {forgottenGuard.lastSetCompletedAtMs !== null && forgottenGuard.idleMinutes > 20
+                        ? `Last set was logged ${forgottenGuard.idleMinutes} min ago.`
+                        : `Session timer has been running for ${forgottenGuard.elapsedMinutes} min.`}
+                    </p>
+                    <TactilePress
+                      hapticFeedback="tick"
+                      onPress={() => {
+                        setFinishDurationMin(
+                          Math.max(1, Math.min(360, forgottenGuard.suggestedDurationMinutes)),
+                        );
+                        setFinishCompletedAtMs(
+                          Math.min(Date.now(), forgottenGuard.suggestedCompletedAtMs),
+                        );
+                        setTrimmedToLastSet(true);
+                      }}
+                      className="h-[34px] px-3 rounded-[9px] border font-mono-num text-[11.5px] font-semibold inline-flex items-center gap-1.5"
+                      style={{
+                        backgroundColor: palette.surface,
+                        borderColor: palette.copperBorder,
+                        color: palette.copper,
+                      }}
+                    >
+                      <Timer className="w-3.5 h-3.5" />
+                      <span>Trim to last set ({forgottenGuard.suggestedDurationMinutes} min)</span>
+                    </TactilePress>
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-[11px]" style={{ color: palette.inkTertiary }}>

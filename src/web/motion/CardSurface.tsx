@@ -121,7 +121,7 @@ export function CardSurface({
       massFactor,
       driveTransform: true,
     });
-    if (switchAudio || onPress || onClick) {
+    if (switchAudio) {
       haptic.pressDown(0, massFactor);
     }
   };
@@ -159,7 +159,7 @@ export function CardSurface({
       downMetaRef.current.cancelled = false;
       return;
     }
-    if (switchAudio || onPress || onClick) {
+    if (switchAudio) {
       haptic.releaseClick();
     }
     if (onPress) {

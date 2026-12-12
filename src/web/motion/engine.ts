@@ -1,8 +1,8 @@
 /**
- * Lock-free shared interaction & impulse field for HAKI's Layer-0 AmbientWaveCanvas.
+ * Lock-free shared interaction & seismic field for HAKI's Layer-0 Knurl-Grid Canvas.
  *
- * Uses flat typed arrays + mutable scalar state so pointer tracking, scroll bowing,
- * and deliberate theme-switch wavefront impulses allocate zero objects and trigger
+ * Uses flat typed arrays + mutable scalar state so pointer tracking, scroll parallax,
+ * tab pager drift, and seismic tap/commit wavefronts allocate zero objects and trigger
  * zero React re-renders. Sleeps at 0% idle CPU/GPU when settled.
  */
 
@@ -37,7 +37,11 @@ export const fieldState = {
   down: false,
   downAt: 0,
   lastMoveAt: 0,
+  touchEnergy: 0,
   scrollVy: 0,
+  scrollOffset: 0,
+  pagerTarget: 0,
+  pagerCurrent: 0,
   seq: 0,
   wakeSeq: 0,
 };
@@ -58,14 +62,25 @@ export function wakeWaveCanvas(): void {
 }
 
 /**
- * Emit a spatial physics impulse into the lock-free ring buffer for Layer-0 AmbientWaveCanvas.
+ * Inform Layer-0 knurl-grid of active tab index (0..1 normalized) for calm parallax drift.
+ */
+export function setLayer0PagerProgress(normalizedProgress: number): void {
+  const clamped = Math.max(0, Math.min(1, normalizedProgress));
+  if (Math.abs(fieldState.pagerTarget - clamped) > 0.001) {
+    fieldState.pagerTarget = clamped;
+    wakeWaveCanvas();
+  }
+}
+
+/**
+ * Emit a spatial seismic impulse into the lock-free ring buffer for Layer-0 Knurl-Grid Canvas.
  */
 export function emitImpulse(
   x: number,
   y: number,
   power = 0.8,
   mode: ImpulseMode = IMPULSE.SHOCK,
-  tint: ImpulseTint = TINT.INK,
+  tint: ImpulseTint = TINT.GOLD,
 ): void {
   fieldState.seq += 1;
   const slot = (fieldState.seq % RING_SLOTS) * RING_STRIDE;

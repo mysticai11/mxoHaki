@@ -161,6 +161,11 @@ export function WorkoutDetailScreen({
   const [deletingSession, setDeletingSession] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const scrollRef = React.useRef<ScrollView | null>(null);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [liveWorkout.id, isEditing]);
 
   const volumeKg = useMemo(() => computeWorkoutVolumeKg(liveWorkout), [liveWorkout]);
   const workingSets = useMemo(() => getWorkingSetsCount(liveWorkout), [liveWorkout]);
@@ -521,6 +526,7 @@ export function WorkoutDetailScreen({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          ref={scrollRef}
           style={styles.flexOne}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"

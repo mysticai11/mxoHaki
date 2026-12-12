@@ -119,7 +119,11 @@ function LiveResumeTelemetry(): React.ReactElement | null {
  * TrainScreen
  * ─────────────────────────────────────────────────────────────────────────── */
 
-export function TrainScreen(): React.ReactElement {
+export interface TrainScreenProps {
+  readonly isActive?: boolean;
+}
+
+export function TrainScreen({ isActive = true }: TrainScreenProps): React.ReactElement {
   const { palette } = useTheme();
   const scrollHandler = useScrollStringHandler();
   // Train NEVER renders a floating Active-Session Mini-Bar (resume lives inside Hero card)
@@ -140,6 +144,13 @@ export function TrainScreen(): React.ReactElement {
   const { openPhase5Sheet, openFullscreenOverlay, expandWorkout } = usePhase5Overlay();
 
   const [selectedMuscle, setSelectedMuscle] = useState<AnatomyRegionId | null>(null);
+  const scrollRef = React.useRef<any>(null);
+
+  React.useEffect(() => {
+    if (isActive) {
+      scrollRef.current?.scrollTo?.({ y: 0, animated: false });
+    }
+  }, [isActive]);
 
   const program = profile?.program ?? null;
   const workouts = useMemo(() => profile?.workouts ?? [], [profile?.workouts]);
@@ -344,6 +355,7 @@ export function TrainScreen(): React.ReactElement {
   return (
     <SafeScreen>
       <Animated.ScrollView
+        ref={scrollRef}
         onScroll={scrollHandler}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}

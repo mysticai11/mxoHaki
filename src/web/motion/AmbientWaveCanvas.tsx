@@ -8,39 +8,36 @@ import {
   RING_SLOTS,
   RING_STRIDE,
   subscribeWaveWake,
+  TINT,
   wakeWaveCanvas,
 } from './engine';
 
-// Calmed architectural silk-wave physics (~40% slower, <= 8px displacement, whisper contrast)
-const SPACING = 62;
-const NODES = 22;
-const STIFFNESS = 420;
-const TENSION = 14;
-const DAMPING = 5.4;
-const MAX_DISP = 8;
-const ENERGY_EPSILON = 0.03;
-const SUBSTEP_DT = 1 / 120;
+const PITCH = 26; // Exact 26px Swiss machined knurl pitch matching mobile VolumetricDepthCanvas
+const MAX_TOUCH_DISP = 5.2;
+const WAVE_BAND_WIDTH = 28; // Gaussian seismic crest sigma (exp(-(delta * delta)))
 
-interface WaveRing {
+interface SeismicWave {
   active: boolean;
   x: number;
   y: number;
-  radius: number;
+  progress: number;
   maxRadius: number;
-  speed: number;
-  power: number;
-  mode: number;
+  durationSec: number;
+  intensity: number;
+  tint: number;
 }
 
 /**
- * Layer 0 — Calmed Architectural Acoustic Strings Canvas
+ * Layer 0 — Calibrated Architectural Knurl-Grid & Seismic Force Field
  *
- * - 100% still and asleep at 0% CPU/GPU when settled.
- * - Whisper-quiet calibrated alpha in both themes so matte cards remain effortless to scan:
- *     • Dark Carbon: 0.032 rest → up to 0.11 brushed ivory peak.
- *     • Daylight Paper: 0.048 rest → up to 0.13 graphite ink peak.
- * - Strictly ignores routine tap/hold/celebration rings; renders a single subtle wavefront
- *   sweep exclusively on deliberate theme switches (`IMPULSE.WAVEFRONT`).
+ * 1:1 visual and kinetic parity with `mobile/src/motion/VolumetricDepthCanvas.tsx`:
+ * - 26px machined knurl-grid + 4x4 major registration crosshairs under a calm overhead skylight.
+ * - Dark Carbon: `#0B0C0F` gallery skylight, titanium micro-dots, anodized copper `#D48754` glints.
+ * - Daylight Paper: `#F4F2EC` warm gallery skylight, graphite drafting dots, 1px blind-debossed highlight offset.
+ * - ~65% reduced low-luminance touch micro-glow (peak alpha <= 0.05 dark / 0.035 light).
+ * - Magnetic touch gravity-well node deflection (<= 5.2px) + Gaussian seismic wavefront
+ *   (`exp(-(delta * delta))`) radiating on taps, set commits, PRs, and theme switches.
+ * - Automatically sleeps at 0% idle CPU/GPU (zero rAF loop) once settled; honors `prefers-reduced-motion`.
  */
 export function AmbientWaveCanvas() {
   const { mode } = useTheme();
@@ -51,7 +48,7 @@ export function AmbientWaveCanvas() {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: true });
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     const reduced = prefersReducedMotion();
@@ -59,26 +56,264 @@ export function AmbientWaveCanvas() {
     let width = window.innerWidth;
     let height = window.innerHeight;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
-    let stringCount = 0;
 
-    let disp = new Float32Array(0);
-    let vel = new Float32Array(0);
-    let restY = new Float32Array(0);
-
-    const activeRings: WaveRing[] = Array.from({ length: 2 }, () => ({
+    const waves: SeismicWave[] = Array.from({ length: 4 }, () => ({
       active: false,
       x: 0,
       y: 0,
-      radius: 0,
-      maxRadius: 0,
-      speed: 460,
-      power: 0,
-      mode: 0,
+      progress: 0,
+      maxRadius: 600,
+      durationSec: 0.72,
+      intensity: 0,
+      tint: TINT.GOLD,
     }));
 
     let lastSeenSeq = fieldState.seq;
     let rafId: number | null = null;
     let lastFrameMs = performance.now();
+
+    const drawFrame = () => {
+      const isDark = modeRef.current === 'dark';
+      const maxDim = Math.max(width, height, 1);
+
+      // 1. Calibrated Swiss gallery skylight background
+      const pager = fieldState.pagerCurrent;
+      const scrollShift = fieldState.scrollOffset;
+      const lightX = width * 0.52 - (pager - 0.5) * width * 0.24;
+      const lightY = height * 0.14 + scrollShift * 1.1;
+      const skyGrad = ctx.createRadialGradient(lightX, lightY, 0, lightX, lightY, maxDim * 0.86);
+      if (isDark) {
+        skyGrad.addColorStop(0, '#161A22');
+        skyGrad.addColorStop(0.45, '#0F1116');
+        skyGrad.addColorStop(1, '#0B0C0F');
+      } else {
+        skyGrad.addColorStop(0, '#FFFEFA');
+        skyGrad.addColorStop(0.55, '#F4F2EC');
+        skyGrad.addColorStop(1, '#E7E2D6');
+      }
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      // 2. Low-luminance tight touch micro-glow (~65% reduced vs legacy aura: <= 0.05 dark / 0.035 light)
+      const energy = reduced ? 0 : fieldState.touchEnergy;
+      const tx = fieldState.x;
+      const ty = fieldState.y;
+      if (energy > 0.015) {
+        const glowR = 82;
+        const peakAlpha = energy * (isDark ? 0.048 : 0.034);
+        const microGrad = ctx.createRadialGradient(tx, ty, 0, tx, ty, glowR);
+        if (isDark) {
+          microGrad.addColorStop(0, `rgba(212, 135, 84, ${peakAlpha.toFixed(4)})`);
+          microGrad.addColorStop(0.55, `rgba(212, 135, 84, ${(peakAlpha * 0.32).toFixed(4)})`);
+          microGrad.addColorStop(1, 'rgba(212, 135, 84, 0)');
+        } else {
+          microGrad.addColorStop(0, `rgba(184, 93, 42, ${peakAlpha.toFixed(4)})`);
+          microGrad.addColorStop(0.55, `rgba(184, 93, 42, ${(peakAlpha * 0.28).toFixed(4)})`);
+          microGrad.addColorStop(1, 'rgba(184, 93, 42, 0)');
+        }
+        ctx.fillStyle = microGrad;
+        ctx.fillRect(tx - glowR, ty - glowR, glowR * 2, glowR * 2);
+      }
+
+      // Active seismic wavefront snapshot for fast per-node displacement
+      let activeWaveCount = 0;
+      for (let i = 0; i < waves.length; i++) {
+        if (waves[i].active) activeWaveCount++;
+      }
+
+      // 3. Calibrated 26px machined knurl-grid + 4x4 major crosshairs
+      const gridShiftX = (pager - 0.5) * width * 0.14;
+      const gridShiftY = -scrollShift * 0.9;
+      const startCol = Math.floor((-gridShiftX - PITCH) / PITCH);
+      const endCol = Math.ceil((width - gridShiftX + PITCH) / PITCH);
+      const startRow = Math.floor((-gridShiftY - PITCH) / PITCH);
+      const endRow = Math.ceil((height - gridShiftY + PITCH) / PITCH);
+
+      const baseR = isDark ? 214 : 46;
+      const baseG = isDark ? 222 : 41;
+      const baseB = isDark ? 240 : 33;
+      const copperR = isDark ? 212 : 184;
+      const copperG = isDark ? 135 : 93;
+      const copperB = isDark ? 84 : 42;
+      const sageR = isDark ? 63 : 43;
+      const sageG = isDark ? 185 : 127;
+      const sageB = isDark ? 120 : 80;
+
+      const baseMinorAlpha = isDark ? 0.082 : 0.095;
+      const baseMajorAlpha = isDark ? 0.132 : 0.145;
+      const invW = 2 / Math.max(1, width);
+      const invH = 2 / Math.max(1, height);
+
+      // Fast-path batches for calm (un-boosted) minor dots, major crosshairs, and Daylight Paper deboss highlights
+      ctx.lineWidth = 0.85;
+      ctx.lineCap = 'round';
+
+      const calmMinorCoords: number[] = [];
+      const calmMajorCoords: number[] = [];
+      const debossCoords: number[] = [];
+
+      for (let row = startRow; row <= endRow; row++) {
+        const baseY = row * PITCH + gridShiftY + PITCH * 0.5;
+        if (baseY < -PITCH || baseY > height + PITCH) continue;
+        const isMajorY = ((row % 4) + 4) % 4 === 0;
+        const ny = baseY * invH - 1;
+        const ny2 = ny * ny;
+
+        for (let col = startCol; col <= endCol; col++) {
+          const baseX = col * PITCH + gridShiftX + PITCH * 0.5;
+          if (baseX < -PITCH || baseX > width + PITCH) continue;
+          const isMajor = isMajorY && ((col % 4) + 4) % 4 === 0;
+          const nx = baseX * invW - 1;
+          const edgeFade = Math.max(0.35, Math.min(1, 1 - (nx * nx + ny2) * 0.28));
+
+          let dispX = 0;
+          let dispY = 0;
+          let boost = 0;
+          let useSage = false;
+
+          if (!reduced && energy > 0.015) {
+            const dx = baseX - tx;
+            const dy = baseY - ty;
+            const distSq = dx * dx + dy * dy;
+            if (distSq < 48000) {
+              const dist = Math.sqrt(distSq);
+              const well = Math.exp(-distSq / 14500) * energy;
+              const invD = dist > 0.001 ? 1 / dist : 0;
+              dispX += dx * invD * (well * MAX_TOUCH_DISP);
+              dispY += dy * invD * (well * MAX_TOUCH_DISP);
+              boost += well * 0.42;
+            }
+          }
+
+          if (!reduced && activeWaveCount > 0) {
+            for (let wIdx = 0; wIdx < waves.length; wIdx++) {
+              const wave = waves[wIdx];
+              if (!wave.active) continue;
+              const bloomR = 20 + wave.progress * wave.maxRadius;
+              const dx = baseX - wave.x;
+              const dy = baseY - wave.y;
+              const dist = Math.hypot(dx, dy);
+              const delta = (dist - bloomR) / WAVE_BAND_WIDTH;
+              if (delta > -3.2 && delta < 3.2) {
+                const waveBand = Math.exp(-(delta * delta));
+                const waveFade = (1 - wave.progress * 0.82) * wave.intensity;
+                const crest = waveBand * waveFade;
+                if (crest > 0.005) {
+                  const invD = dist > 0.001 ? 1 / dist : 0;
+                  dispX += dx * invD * (crest * 7.5);
+                  dispY += dy * invD * (crest * 7.5);
+                  boost += crest * 0.92;
+                  if (wave.tint === TINT.POSITIVE) useSage = true;
+                }
+              }
+            }
+          }
+
+          const px = baseX + dispX;
+          const py = baseY + dispY;
+
+          if (!isDark) {
+            debossCoords.push(px + 1, py + 1);
+          }
+
+          if (boost > 0.03) {
+            const clampedBoost = Math.min(1, boost);
+            const ar = useSage ? sageR : copperR;
+            const ag = useSage ? sageG : copperG;
+            const ab = useSage ? sageB : copperB;
+            const r = Math.round(baseR + (ar - baseR) * clampedBoost);
+            const g = Math.round(baseG + (ag - baseG) * clampedBoost);
+            const b = Math.round(baseB + (ab - baseB) * clampedBoost);
+            const alpha = Math.min(
+              0.48,
+              ((isMajor ? baseMajorAlpha : baseMinorAlpha) + clampedBoost * 0.25) * edgeFade
+            );
+
+            if (isMajor) {
+              ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(4)})`;
+              ctx.beginPath();
+              ctx.moveTo(px - 3.4, py);
+              ctx.lineTo(px + 3.4, py);
+              ctx.moveTo(px, py - 3.4);
+              ctx.lineTo(px, py + 3.4);
+              ctx.stroke();
+            } else {
+              ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(4)})`;
+              ctx.beginPath();
+              ctx.arc(px, py, 0.95 + clampedBoost * 0.45, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          } else if (isMajor) {
+            calmMajorCoords.push(px, py);
+          } else {
+            calmMinorCoords.push(px, py);
+          }
+        }
+      }
+
+      // Daylight Paper blind-debossed +1px highlight pass (single batched draw call)
+      if (!isDark && debossCoords.length > 0) {
+        ctx.fillStyle = 'rgba(255, 254, 251, 0.28)';
+        ctx.beginPath();
+        for (let i = 0; i < debossCoords.length; i += 2) {
+          const x = debossCoords[i];
+          const y = debossCoords[i + 1];
+          ctx.moveTo(x + 0.9, y);
+          ctx.arc(x, y, 0.9, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
+
+      // Calm minor knurl dots (single batched draw call)
+      if (calmMinorCoords.length > 0) {
+        ctx.fillStyle = `rgba(${baseR}, ${baseG}, ${baseB}, ${(baseMinorAlpha * 0.82).toFixed(4)})`;
+        ctx.beginPath();
+        for (let i = 0; i < calmMinorCoords.length; i += 2) {
+          const x = calmMinorCoords[i];
+          const y = calmMinorCoords[i + 1];
+          ctx.moveTo(x + 0.85, y);
+          ctx.arc(x, y, 0.85, 0, Math.PI * 2);
+        }
+        ctx.fill();
+      }
+
+      // Calm 4x4 major registration crosshairs (single batched draw call)
+      if (calmMajorCoords.length > 0) {
+        ctx.strokeStyle = `rgba(${baseR}, ${baseG}, ${baseB}, ${(baseMajorAlpha * 0.86).toFixed(4)})`;
+        ctx.beginPath();
+        for (let i = 0; i < calmMajorCoords.length; i += 2) {
+          const x = calmMajorCoords[i];
+          const y = calmMajorCoords[i + 1];
+          ctx.moveTo(x - 3.3, y);
+          ctx.lineTo(x + 3.3, y);
+          ctx.moveTo(x, y - 3.3);
+          ctx.lineTo(x, y + 3.3);
+        }
+        ctx.stroke();
+      }
+
+      // 4. Expanding hairline seismic crest rings on set commits, PRs & theme switches
+      if (!reduced && activeWaveCount > 0) {
+        for (let wIdx = 0; wIdx < waves.length; wIdx++) {
+          const wave = waves[wIdx];
+          if (!wave.active) continue;
+          const bloomR = 20 + wave.progress * wave.maxRadius;
+          const waveFade = Math.max(0, (1 - wave.progress * 0.86) * wave.intensity);
+          const strokeAlpha = waveFade * (isDark ? 0.34 : 0.26);
+          if (strokeAlpha < 0.008) continue;
+
+          const ar = wave.tint === TINT.POSITIVE ? sageR : copperR;
+          const ag = wave.tint === TINT.POSITIVE ? sageG : copperG;
+          const ab = wave.tint === TINT.POSITIVE ? sageB : copperB;
+
+          ctx.beginPath();
+          ctx.arc(wave.x, wave.y, bloomR, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, ${strokeAlpha.toFixed(4)})`;
+          ctx.lineWidth = Math.max(0.75, 1.35 * (1 - wave.progress * 0.45));
+          ctx.stroke();
+        }
+      }
+    };
 
     const resize = () => {
       width = window.innerWidth;
@@ -89,98 +324,12 @@ export function AmbientWaveCanvas() {
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-      const nextCount = Math.max(4, Math.floor(height / SPACING) + 2);
-      stringCount = nextCount;
-      disp = new Float32Array(stringCount * NODES);
-      vel = new Float32Array(stringCount * NODES);
-      restY = new Float32Array(stringCount);
-      for (let s = 0; s < stringCount; s++) {
-        restY[s] = (s + 0.5) * SPACING;
-      }
       drawFrame();
-    };
-
-    const drawFrame = () => {
-      ctx.clearRect(0, 0, width, height);
-      const isDark = modeRef.current === 'dark';
-
-      // Architectural whisper contrast curves
-      const baseAlpha = isDark ? 0.032 : 0.048;
-      const maxPluckAlpha = isDark ? 0.11 : 0.13;
-      const baseRgb: [number, number, number] = isDark ? [243, 241, 234] : [20, 21, 24];
-      const crestRgb: [number, number, number] = isDark ? [138, 178, 152] : [47, 109, 79];
-      const stepX = width / (NODES - 1);
-
-      ctx.lineCap = 'round';
-
-      // Draw calm horizontal architectural hairlines
-      for (let s = 0; s < stringCount; s++) {
-        const y0 = restY[s];
-        const rowOffset = s * NODES;
-
-        let maxAbs = 0;
-        for (let n = 0; n < NODES; n++) {
-          const a = Math.abs(disp[rowOffset + n]);
-          if (a > maxAbs) maxAbs = a;
-        }
-
-        const energyRatio = Math.min(1, maxAbs / (MAX_DISP * 0.72));
-        const tintBlend = isDark ? energyRatio * 0.18 : energyRatio * 0.24;
-        const r = Math.round(baseRgb[0] + (crestRgb[0] - baseRgb[0]) * tintBlend);
-        const g = Math.round(baseRgb[1] + (crestRgb[1] - baseRgb[1]) * tintBlend);
-        const b = Math.round(baseRgb[2] + (crestRgb[2] - baseRgb[2]) * tintBlend);
-
-        const dynamicAlpha = Math.min(
-          maxPluckAlpha,
-          baseAlpha + energyRatio * (maxPluckAlpha - baseAlpha)
-        );
-        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${dynamicAlpha.toFixed(4)})`;
-        ctx.lineWidth = 0.9 + energyRatio * 0.3;
-
-        ctx.beginPath();
-        if (maxAbs < 0.05 || reduced) {
-          ctx.moveTo(0, y0);
-          ctx.lineTo(width, y0);
-        } else {
-          ctx.moveTo(0, y0 + disp[rowOffset]);
-          for (let n = 0; n < NODES - 1; n++) {
-            const x1 = n * stepX;
-            const y1 = y0 + disp[rowOffset + n];
-            const x2 = (n + 1) * stepX;
-            const y2 = y0 + disp[rowOffset + n + 1];
-            const mx = (x1 + x2) * 0.5;
-            const my = (y1 + y2) * 0.5;
-            ctx.quadraticCurveTo(x1, y1, mx, my);
-          }
-          ctx.lineTo(width, y0 + disp[rowOffset + NODES - 1]);
-        }
-        ctx.stroke();
-      }
-
-      // Subtle architectural wavefront sweep exclusively on deliberate theme switches
-      if (!reduced) {
-        for (let r = 0; r < activeRings.length; r++) {
-          const ring = activeRings[r];
-          if (!ring.active) continue;
-          const progress = Math.min(1, ring.radius / Math.max(1, ring.maxRadius));
-          const fade = Math.pow(1 - progress, 1.6);
-          const ringAlpha = fade * (isDark ? 0.10 : 0.11);
-          if (ringAlpha < 0.006) continue;
-
-          ctx.beginPath();
-          ctx.arc(ring.x, ring.y, ring.radius, 0, Math.PI * 2);
-          ctx.strokeStyle = isDark
-            ? `rgba(243, 241, 234, ${ringAlpha.toFixed(4)})`
-            : `rgba(20, 21, 24, ${ringAlpha.toFixed(4)})`;
-          ctx.lineWidth = Math.max(0.8, 1.4 * (1 - progress));
-          ctx.stroke();
-        }
-      }
     };
 
     const ingestImpulses = () => {
       if (fieldState.seq === lastSeenSeq) return;
+      const maxDim = Math.max(width, height, 360);
       for (let i = 0; i < RING_SLOTS; i++) {
         const base = i * RING_STRIDE;
         const seq = impulseRing[base];
@@ -189,18 +338,33 @@ export function AmbientWaveCanvas() {
           const iy = impulseRing[base + 2];
           const power = impulseRing[base + 3];
           const impMode = impulseRing[base + 4];
-          // Strictly reserve wavefront rings for deliberate theme transitions only
-          if (impMode !== IMPULSE.WAVEFRONT) continue;
+          const tint = impulseRing[base + 5];
 
-          const slot = activeRings.find((r) => !r.active) ?? activeRings[0];
+          const slot = waves.find((w) => !w.active) ?? waves[0];
           slot.active = true;
           slot.x = ix;
           slot.y = iy;
-          slot.radius = 12;
-          slot.maxRadius = Math.hypot(width, height) * 1.1;
-          slot.speed = 460;
-          slot.power = Math.min(1, power);
-          slot.mode = impMode;
+          slot.progress = 0;
+          slot.tint = tint;
+
+          if (impMode === IMPULSE.MICRO_RING) {
+            slot.maxRadius = Math.min(180, maxDim * 0.24);
+            slot.durationSec = 0.44;
+            slot.intensity = Math.min(0.45, power);
+          } else if (impMode === IMPULSE.WAVEFRONT) {
+            slot.maxRadius = Math.hypot(width, height) * 0.92;
+            slot.durationSec = 0.68;
+            slot.intensity = Math.min(0.92, power);
+          } else if (impMode === IMPULSE.CELEBRATION || impMode === IMPULSE.SEAL_RING) {
+            slot.maxRadius = maxDim * 0.64;
+            slot.durationSec = 0.78;
+            slot.intensity = Math.min(1.0, power);
+          } else {
+            // IMPULSE.SHOCK — Log Set commit wavefront
+            slot.maxRadius = maxDim * 0.56;
+            slot.durationSec = 0.66;
+            slot.intensity = Math.min(0.88, power);
+          }
         }
       }
       lastSeenSeq = fieldState.seq;
@@ -214,132 +378,60 @@ export function AmbientWaveCanvas() {
       lastFrameMs = now;
 
       if (reduced) {
+        fieldState.pagerCurrent = fieldState.pagerTarget;
+        fieldState.touchEnergy = 0;
+        fieldState.scrollOffset = 0;
         drawFrame();
         return;
       }
 
       ingestImpulses();
 
-      const stepX = width / (NODES - 1);
-
-      // Gentle pointer drag bends nearby strings subtly
-      const pointerSpeed = Math.hypot(fieldState.vx, fieldState.vy);
-      const pointerActive =
-        (fieldState.down && pointerSpeed > 0.35) ||
-        (now - fieldState.lastMoveAt < 75 && pointerSpeed > 1.2);
-      if (pointerActive) {
-        const influenceY = 92;
-        const influenceX = 140;
-        const push = Math.max(-14, Math.min(14, fieldState.vy * 0.55));
-        for (let s = 0; s < stringCount; s++) {
-          const dy = restY[s] - fieldState.y;
-          if (Math.abs(dy) > influenceY) continue;
-          const wy = 1 - Math.abs(dy) / influenceY;
-          const rowOffset = s * NODES;
-          for (let n = 1; n < NODES - 1; n++) {
-            const dx = n * stepX - fieldState.x;
-            if (Math.abs(dx) > influenceX) continue;
-            const wx = 1 - Math.abs(dx) / influenceX;
-            vel[rowOffset + n] += push * wy * wx * 8;
-          }
-        }
-      }
-
-      // Gentle scroll bow smoothly curves horizontal hairlines with scroll velocity
-      if (Math.abs(fieldState.scrollVy) > 0.35) {
-        const bow = Math.max(-12, Math.min(12, fieldState.scrollVy * 0.42));
-        for (let s = 0; s < stringCount; s++) {
-          const rowOffset = s * NODES;
-          for (let n = 1; n < NODES - 1; n++) {
-            const arch = Math.sin((n / (NODES - 1)) * Math.PI);
-            vel[rowOffset + n] += bow * arch * 4.0;
-          }
-        }
-        fieldState.scrollVy *= 0.82;
+      // Smooth pager parallax & scroll spring decay
+      const pagerDiff = fieldState.pagerTarget - fieldState.pagerCurrent;
+      if (Math.abs(pagerDiff) > 0.001) {
+        fieldState.pagerCurrent += pagerDiff * Math.min(1, rawDt * 12);
       } else {
-        fieldState.scrollVy = 0;
+        fieldState.pagerCurrent = fieldState.pagerTarget;
       }
 
-      // Deliberate theme-switch wavefront pluck
-      let anyRingActive = false;
-      for (let r = 0; r < activeRings.length; r++) {
-        const ring = activeRings[r];
-        if (!ring.active) continue;
-        anyRingActive = true;
-        const prevR = ring.radius;
-        ring.radius += ring.speed * rawDt;
-        const band = 54;
-        const fade = Math.max(0, 1 - ring.radius / ring.maxRadius);
-        const impulseGain = ring.power * fade * 56;
+      fieldState.scrollOffset *= Math.pow(0.04, rawDt);
+      if (Math.abs(fieldState.scrollOffset) < 0.04) fieldState.scrollOffset = 0;
+      fieldState.scrollVy *= Math.pow(0.02, rawDt);
+      if (Math.abs(fieldState.scrollVy) < 0.05) fieldState.scrollVy = 0;
 
-        for (let s = 0; s < stringCount; s++) {
-          const dy = restY[s] - ring.y;
-          if (Math.abs(dy) > ring.radius + band) continue;
-          const rowOffset = s * NODES;
-          for (let n = 1; n < NODES - 1; n++) {
-            const dx = n * stepX - ring.x;
-            const dist = Math.hypot(dx, dy);
-            if (dist >= prevR - band && dist <= ring.radius + band) {
-              const dir = dy >= 0 ? 1 : -1;
-              const edgeWeight = Math.max(0, 1 - Math.abs(dist - ring.radius) / band);
-              vel[rowOffset + n] += dir * impulseGain * edgeWeight;
-            }
-          }
-        }
-
-        if (ring.radius >= ring.maxRadius) {
-          ring.active = false;
-        }
+      // Decay magnetic touch energy smoothly to 0 when pointer is idle/released
+      const idleSinceMove = now - fieldState.lastMoveAt;
+      if (!fieldState.down && idleSinceMove > 60) {
+        fieldState.touchEnergy *= Math.pow(0.015, rawDt);
+        if (fieldState.touchEnergy < 0.01) fieldState.touchEnergy = 0;
       }
 
-      // Damped harmonic spring sub-stepping (1/120s)
-      const subSteps = Math.max(1, Math.min(4, Math.ceil(rawDt / SUBSTEP_DT)));
-      const dt = rawDt / subSteps;
-      let totalEnergy = 0;
-
-      for (let step = 0; step < subSteps; step++) {
-        totalEnergy = 0;
-        for (let s = 0; s < stringCount; s++) {
-          const rowOffset = s * NODES;
-          disp[rowOffset] = 0;
-          disp[rowOffset + NODES - 1] = 0;
-          vel[rowOffset] = 0;
-          vel[rowOffset + NODES - 1] = 0;
-
-          for (let n = 1; n < NODES - 1; n++) {
-            const idx = rowOffset + n;
-            const y = disp[idx];
-            const v = vel[idx];
-            const left = disp[idx - 1];
-            const right = disp[idx + 1];
-            const springForce = -STIFFNESS * y * 0.032;
-            const couplingForce = TENSION * (left + right - 2 * y);
-            const dampForce = -DAMPING * v;
-            const nextV = v + (springForce + couplingForce + dampForce) * dt;
-            let nextY = y + nextV * dt;
-            if (nextY > MAX_DISP) nextY = MAX_DISP;
-            else if (nextY < -MAX_DISP) nextY = -MAX_DISP;
-            vel[idx] = nextV;
-            disp[idx] = nextY;
-            totalEnergy += Math.abs(nextY) + Math.abs(nextV) * 0.04;
-          }
+      // Advance seismic wavefront rings
+      let anyWaveActive = false;
+      for (let i = 0; i < waves.length; i++) {
+        const wave = waves[i];
+        if (!wave.active) continue;
+        wave.progress += rawDt / wave.durationSec;
+        if (wave.progress >= 1) {
+          wave.active = false;
+          wave.progress = 0;
+          wave.intensity = 0;
+        } else {
+          anyWaveActive = true;
         }
       }
 
       drawFrame();
 
       const shouldKeepRunning =
-        anyRingActive ||
-        pointerActive ||
-        Math.abs(fieldState.scrollVy) > 0.35 ||
-        totalEnergy > ENERGY_EPSILON;
+        anyWaveActive ||
+        fieldState.touchEnergy > 0.01 ||
+        Math.abs(fieldState.scrollOffset) > 0.04 ||
+        Math.abs(fieldState.pagerTarget - fieldState.pagerCurrent) > 0.001;
 
       if (shouldKeepRunning) {
         rafId = requestAnimationFrame(tick);
-      } else {
-        disp.fill(0);
-        vel.fill(0);
-        drawFrame();
       }
     };
 

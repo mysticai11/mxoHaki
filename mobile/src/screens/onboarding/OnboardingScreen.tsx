@@ -135,6 +135,11 @@ export function OnboardingScreen({
   const [templateId, setTemplateId] = useState<string>('prime_hypertrophy_5');
   const [saving, setSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const scrollRef = React.useRef<ScrollView | null>(null);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }, [step]);
 
   const selectedTemplate = useMemo(
     () => PROGRAM_TEMPLATES.find((t) => t.id === templateId) ?? PROGRAM_TEMPLATES[0]!,
@@ -332,6 +337,7 @@ export function OnboardingScreen({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
+          ref={scrollRef}
           style={styles.scroll}
           keyboardDismissMode="on-drag"
           contentContainerStyle={[

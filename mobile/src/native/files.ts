@@ -12,6 +12,7 @@
 import type * as DocumentPickerModule from 'expo-document-picker';
 import type * as FileSystemModule from 'expo-file-system';
 import type * as ImagePickerModule from 'expo-image-picker';
+import type * as MediaLibraryModule from 'expo-media-library';
 import type * as SharingModule from 'expo-sharing';
 import { registerAvatarCleanupHandler } from '../state/preferencesStore';
 
@@ -33,6 +34,11 @@ function getImagePicker(): typeof ImagePickerModule {
 function getSharing(): typeof SharingModule {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   return require('expo-sharing') as typeof SharingModule;
+}
+
+function getMediaLibrary(): typeof MediaLibraryModule {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  return require('expo-media-library') as typeof MediaLibraryModule;
 }
 
 const PERSISTENT_MEDIA_SUBDIR = 'haki-media';
@@ -61,6 +67,12 @@ export interface PickedImportDocumentResult {
 export interface ShareFileResult {
   readonly status: 'shared' | 'unavailable' | 'failed';
   readonly uri: string | null;
+  readonly message: string;
+}
+
+export interface SaveGalleryResult {
+  readonly status: 'saved' | 'permission_denied' | 'failed';
+  readonly assetUri: string | null;
   readonly message: string;
 }
 
@@ -518,3 +530,79 @@ export async function shareImageFile(params: {
     };
   }
 }
+
+/**
+ * Saves an exported local PNG file directly to the device photo gallery via `expo-media-library`
+ * requesting photo-only write access (Android 13+ scoped photos).
+ */
+export async function saveImageToGallery(uri: string): Promise<SaveGalleryResult> {
+  try {
+    const { File } = getFileSystem();
+    const target = new File(uri);
+    if (!target.exists) {
+      return {
+        status: 'failed',
+        assetUri: null,
+        message: 'Rendered poster file not found on device.',
+      };
+    }
+
+    const MediaLibrary = getMediaLibrary();
+    const perm = await MediaLibrary.requestPermissionsAsync(true, ['photo']);
+    if (!perm.granted && perm.accessPrivileges !== 'limited') {
+      return {
+        status: 'permission_denied',
+        assetUri: null,
+        message: 'Photo permission is required to save posters to your gallery.',
+      };
+    }
+
+    const asset = await MediaLibrary.createAssetAsync(target.uri);
+    return {
+      status: 'saved',
+      assetUri: asset?.uri ?? target.uri,
+      message: 'Saved to Photos.',
+    };
+  } catch (err) {
+    return {
+      status: 'failed',
+      assetUri: null,
+      message: err instanceof Error ? err.message : 'Unable to save image to gallery.',
+    };
+  }
+}
+
+/**
+ * Removes older temporary exported poster PNGs from `Paths.cache/haki-poster-exports/`
+ * keeping only the latest file so repeated exports never accumulate stale cache files.
+ */
+export function writeFreshPosterPng(baseSlug: string, pngBytes: Uint8Array): string {
+  const { Directory, File, Paths } = getFileSystem();
+  const exportDir = new Directory(Paths.cache, 'haki-poster-exports');
+  if (!exportDir.exists) {
+    exportDir.create({ intermediates: true, idempotent: true });
+  } else {
+    try {
+      const existing = exportDir.list();
+      for (const entry of existing) {
+        if (entry instanceof File && entry.name.endsWith('.png')) {
+          try {
+            entry.delete();
+          } catch {
+            // Ignore locked file
+          }
+        }
+      }
+    } catch {
+      // Ignore directory enumeration failure
+    }
+  }
+
+  const safeBase = sanitizeFileName(baseSlug.replace(/\.png$/i, ''), 'haki-poster');
+  const uniqueName = `${safeBase}-${Date.now()}.png`;
+  const outFile = new File(exportDir, uniqueName);
+  outFile.create({ intermediates: true, overwrite: true });
+  outFile.write(pngBytes);
+  return outFile.uri;
+}
+

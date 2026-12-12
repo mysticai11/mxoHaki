@@ -661,7 +661,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       lastDeletedSet: null,
       lastCompletedSummary: null,
     });
-    await persistSessionWriteThrough(session, nowMs);
+    void persistSessionWriteThrough(session, nowMs);
     return session;
   },
 
@@ -689,16 +689,6 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
         ...(l.cue ? { cue: l.cue } : {}),
       })),
     };
-
-    if (alsoUpdateRoutine && profile?.program && programDayId) {
-      const updatedProgram: TrainingProgram = {
-        ...profile.program,
-        days: profile.program.days.map((d) =>
-          d.id === programDayId ? { ...d, lifts: synthDay.lifts } : d
-        ),
-      };
-      await get().updateProgram(updatedProgram);
-    }
 
     const session = createActiveSessionFromProgramDay({
       sessionId: makeUid('wk', nowMs),
@@ -733,6 +723,7 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       exercises: patchedExercises,
     };
 
+    // Publish session state synchronously first so ActiveWorkoutScreen opens on the next frame (<16ms)
     set({
       activeSession: finalSession,
       focusedExerciseIndex: 0,
@@ -740,7 +731,18 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       lastDeletedSet: null,
       lastCompletedSummary: null,
     });
-    await persistSessionWriteThrough(finalSession, nowMs);
+
+    if (alsoUpdateRoutine && profile?.program && programDayId) {
+      const updatedProgram: TrainingProgram = {
+        ...profile.program,
+        days: profile.program.days.map((d) =>
+          d.id === programDayId ? { ...d, lifts: synthDay.lifts } : d
+        ),
+      };
+      void get().updateProgram(updatedProgram).catch(() => {});
+    }
+
+    void persistSessionWriteThrough(finalSession, nowMs);
     return finalSession;
   },
 

@@ -25,15 +25,12 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Check,
-  ChevronDown,
-  ChevronUp,
   Clock,
   Minus,
   Plus,
   RotateCcw,
   Search,
   Sparkles,
-  Trash2,
 } from 'lucide-react-native';
 import {
   EXERCISE_CATALOG,
@@ -47,7 +44,12 @@ import {
 } from '../../domain';
 import type { SessionDraftLift } from '../../domain/splitBalancer';
 import type { ExerciseDefinition, ProgramDay } from '../../domain/types';
-import { RecessedWell, TactileButton } from '../../kit';
+import {
+  DraggableReorderRow,
+  RecessedWell,
+  SwipeableRow,
+  TactileButton,
+} from '../../kit';
 import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
 import { usePreferencesStore } from '../../state/preferencesStore';
@@ -102,110 +104,64 @@ function DraftExerciseCard({
   const muscleLabel = exerciseDef ? formatMuscleLabel(exerciseDef.primaryMuscle) : 'Full Body';
   const equipLabel = exerciseDef?.equipment ?? 'machine';
 
+  const canRemove = total > 1;
+
   return (
-    <View
-      style={[
-        styles.exerciseRow,
-        !isLast && {
-          borderBottomWidth: 1,
-          borderBottomColor: palette.borderSubtle,
-        },
-      ]}
+    <DraggableReorderRow
+      index={index}
+      totalCount={total}
+      estimatedRowHeight={88}
+      onReorder={onMove}
     >
-      {/* Row 1: Crisp Up/Down Reorder Buttons (>= 44dp hit target) + Title + Swap / Remove */}
-      <View style={styles.cardRow1}>
-        <View style={styles.upDownStack}>
-          <Pressable
-            disabled={index === 0}
-            onPress={() => {
-              tactile.navTap();
-              onMove(index, index - 1);
-            }}
-            hitSlop={{ top: 8, bottom: 2, left: 10, right: 8 }}
-            accessibilityRole="button"
-            accessibilityLabel={`Move ${name} up`}
+      {(dragHandle, isDragging) => (
+        <SwipeableRow
+          deleteLabel="Remove"
+          disabled={!canRemove || isDragging}
+          radius={0}
+          onDelete={() => onRemove(index)}
+        >
+          <View
             style={[
-              styles.orderBtn,
-              {
-                backgroundColor: palette.well,
-                borderColor: palette.border,
-                opacity: index === 0 ? 0.28 : 1,
+              styles.exerciseRow,
+              { backgroundColor: isDragging ? palette.elevated : palette.surface },
+              !isLast && {
+                borderBottomWidth: 1,
+                borderBottomColor: palette.borderSubtle,
               },
             ]}
           >
-            <ChevronUp size={15} strokeWidth={2.2} color={palette.textSecondary} />
-          </Pressable>
-          <Pressable
-            disabled={index === total - 1}
-            onPress={() => {
-              tactile.navTap();
-              onMove(index, index + 1);
-            }}
-            hitSlop={{ top: 2, bottom: 8, left: 10, right: 8 }}
-            accessibilityRole="button"
-            accessibilityLabel={`Move ${name} down`}
-            style={[
-              styles.orderBtn,
-              {
-                backgroundColor: palette.well,
-                borderColor: palette.border,
-                opacity: index === total - 1 ? 0.28 : 1,
-              },
-            ]}
-          >
-            <ChevronDown size={15} strokeWidth={2.2} color={palette.textSecondary} />
-          </Pressable>
-        </View>
+            {/* Row 1: Subtle Left Grip Handle + Exercise Title + Swap Action */}
+            <View style={styles.cardRow1}>
+              {dragHandle}
 
-        <View style={styles.cardTitleWrap}>
-          <Text
-            numberOfLines={2}
-            style={[styles.cardExerciseName, { color: palette.textPrimary }]}
-          >
-            {name}
-          </Text>
-        </View>
+              <View style={styles.cardTitleWrap}>
+                <Text
+                  numberOfLines={2}
+                  style={[styles.cardExerciseName, { color: palette.textPrimary }]}
+                >
+                  {name}
+                </Text>
+              </View>
 
-        <View style={styles.cardIconActions}>
-          <Pressable
-            onPress={() => {
-              tactile.navTap();
-              onOpenSwap(index);
-            }}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={`Swap ${name}`}
-            style={[
-              styles.smallIconBtn,
-              {
-                backgroundColor: palette.well,
-                borderColor: palette.border,
-              },
-            ]}
-          >
-            <ArrowLeftRight size={14} strokeWidth={2} color={palette.textSecondary} />
-          </Pressable>
-
-          <Pressable
-            onPress={() => {
-              tactile.navTap();
-              onRemove(index);
-            }}
-            hitSlop={10}
-            accessibilityRole="button"
-            accessibilityLabel={`Remove ${name}`}
-            style={[
-              styles.smallIconBtn,
-              {
-                backgroundColor: palette.well,
-                borderColor: palette.border,
-              },
-            ]}
-          >
-            <Trash2 size={14} strokeWidth={2} color={palette.dangerText} />
-          </Pressable>
-        </View>
-      </View>
+              <Pressable
+                onPress={() => {
+                  tactile.navTap();
+                  onOpenSwap(index);
+                }}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel={`Swap ${name}`}
+                style={[
+                  styles.smallIconBtn,
+                  {
+                    backgroundColor: palette.well,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <ArrowLeftRight size={14} strokeWidth={2} color={palette.textSecondary} />
+              </Pressable>
+            </View>
 
       {/* Row 2: Metadata Left + Pinned [-] N sets [+] Stepper Right */}
       <View style={styles.cardRow2}>
@@ -256,22 +212,25 @@ function DraftExerciseCard({
             {lift.sets} {lift.sets === 1 ? 'set' : 'sets'}
           </Text>
 
-          <Pressable
-            disabled={lift.sets >= 12}
-            onPress={() => {
-              tactile.navTap();
-              onStepSets(index, 1);
-            }}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={`Increase sets for ${name}`}
-            style={[styles.setStepBtn, { opacity: lift.sets >= 12 ? 0.3 : 1 }]}
-          >
-            <Plus size={14} strokeWidth={2.2} color={palette.textPrimary} />
-          </Pressable>
-        </View>
-      </View>
-    </View>
+              <Pressable
+                disabled={lift.sets >= 12}
+                onPress={() => {
+                  tactile.navTap();
+                  onStepSets(index, 1);
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Increase sets for ${name}`}
+                style={[styles.setStepBtn, { opacity: lift.sets >= 12 ? 0.3 : 1 }]}
+              >
+                <Plus size={14} strokeWidth={2.2} color={palette.textPrimary} />
+              </Pressable>
+            </View>
+          </View>
+          </View>
+        </SwipeableRow>
+      )}
+    </DraggableReorderRow>
   );
 }
 

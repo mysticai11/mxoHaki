@@ -9,6 +9,7 @@ import {
 import { getExerciseById, normalizeExerciseName } from '../exercises/catalog';
 import { formatSetCount } from '../formatters';
 import type {
+  ExerciseBaseline,
   ExerciseDefinition,
   WeightEntry,
   WorkoutRecord,
@@ -287,7 +288,8 @@ function accumulatePRLedgerSets(
  */
 export function selectPRLedgerEntries(
   workouts: readonly WorkoutRecord[],
-  customExercises: readonly ExerciseDefinition[] = []
+  customExercises: readonly ExerciseDefinition[] = [],
+  exerciseBaselines: Readonly<Record<string, ExerciseBaseline>> = {}
 ): PRLedgerEntry[] {
   const resolvedCatCache = new Map<string, ExerciseDefinition | null>();
   const accByKey = new Map<string, PRLedgerAcc>();
@@ -345,6 +347,68 @@ export function selectPRLedgerEntries(
           acc.exerciseName = ex.name;
           acc.latestDateKey = wDateKey;
         }
+      }
+    }
+  }
+
+  // Merge Smart Import / Manual seeded PR baselines (seedPR === true) so History -> Bests
+  // reflects seeded baseline records immediately and clears cleanly on Undo Import.
+  const baselineEntries = Object.values(exerciseBaselines);
+  for (let bi = 0; bi < baselineEntries.length; bi += 1) {
+    const base = baselineEntries[bi];
+    if (!base || !base.seedPR) continue;
+    const wKg = base.workingWeightKg;
+    const reps = base.workingReps;
+    if (!Number.isFinite(wKg) || wKg <= 0 || !Number.isFinite(reps) || reps <= 0) continue;
+
+    const lookupKey = base.exerciseId;
+    let cat = resolvedCatCache.get(lookupKey);
+    if (cat === undefined) {
+      cat = getExerciseById(lookupKey, customExercises) ?? null;
+      resolvedCatCache.set(lookupKey, cat);
+    }
+    const key = cat?.id ?? base.exerciseId;
+    const dateKey =
+      typeof base.updatedAt === 'string' && base.updatedAt.length >= 10
+        ? base.updatedAt.slice(0, 10)
+        : '';
+
+    let acc = accByKey.get(key);
+    let created = false;
+    if (!acc) {
+      acc = {
+        exerciseId: cat?.id ?? base.exerciseId,
+        exerciseName: cat?.name ?? base.exerciseId,
+        latestDateKey: dateKey,
+        isBodyweight: Boolean(cat?.bodyweight),
+        bestE1rmKg: 0,
+        bestE1rmWeightKg: 0,
+        bestE1rmReps: 0,
+        bestE1rmDateKey: '',
+        heaviestKg: 0,
+        heaviestReps: 0,
+        heaviestDateKey: '',
+        bestRepsBW: 0,
+        bestRepsBWDateKey: '',
+        rm1Kg: 0,
+        rm3Kg: 0,
+        rm5Kg: 0,
+        rm8Kg: 0,
+        rm10Kg: 0,
+      };
+      created = true;
+    }
+
+    const syntheticSet: WorkoutSet = {
+      id: `baseline_${key}`,
+      weightKg: wKg,
+      reps,
+      isCompleted: true,
+      setType: 'normal',
+    };
+    if (accumulatePRLedgerSets(acc, [syntheticSet], dateKey)) {
+      if (created) {
+        accByKey.set(key, acc);
       }
     }
   }

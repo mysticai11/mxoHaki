@@ -118,6 +118,11 @@ function prewarmAllAnatomyPlates(): void {
   }
 }
 
+// Kick off unconditional 4-plate preload immediately on browser module load for 0ms flip/theme flash
+if (typeof window !== 'undefined') {
+  prewarmAllAnatomyPlates();
+}
+
 /**
  * Sculptural Architectural Blueprint Contour Overlay
  * Rendered strictly while an uncached studio plate is decoding.
@@ -180,15 +185,12 @@ function ArchitecturalAnatomyTrace({
 }
 
 /**
- * AnatomyFigureMotion v3 — Locally Bundled Studio Anatomy + Blended Vector Muscle Overlay
+ * AnatomyFigureMotion v4 — 1:1 Parity with Mobile SculptedAnatomyStage
  *
- * - Guardrail #2: Uses locally bundled repository PNGs from `src/assets/anatomy/` (100% offline-safe).
- * - Locks both `<img>` and `<svg>` inside the exact same calibrated 240×460 aspect container with
- *   theme-appropriate blend modes (`screen` on Dark Carbon, `multiply` on Daylight Paper) so
- *   muscle highlights integrate organically without flat sticker fills.
- * - Point 27: Strict horizontal gesture lock (`|dx| > 10 && |dx| > |dy| * 1.5`) so vertical
- *   scrolling starting over the anatomy figure always wins cleanly.
- * - Point 18: Includes quiet 2-item non-color legend (`Fresh` / `Worked`).
+ * - Preloads ALL 4 bundled studio PNGs (`front`/`back` x `dark`/`light`) unconditionally for 0ms flip/theme flash.
+ * - Critically damped `SPRING.anatomyFlip` (`stiffness: 260, damping: 31, mass: 0.9`) with 90° midpoint face swap.
+ * - Strict Zero-Paint Fresh Policy (`>= 85%` or `0` stimulus sets -> pure neutral monochrome sculpture).
+ * - Audio-silent UI flip & scroll-safe horizontal pan (`|dx| > 10 && |dx| > |dy| * 1.5`).
  */
 export function AnatomyFigureMotion({
   side,
@@ -203,7 +205,7 @@ export function AnatomyFigureMotion({
 
   const uid = useId().replace(/:/g, '');
   const angleRaw = useMotionValue(side === 'front' ? 0 : 180);
-  const angle = useSpring(angleRaw, SPRING.settle);
+  const angle = useSpring(angleRaw, SPRING.anatomyFlip);
   const [renderedSide, setRenderedSide] = useState<AnatomySide>(side);
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -221,7 +223,6 @@ export function AnatomyFigureMotion({
       return;
     }
     let cancelled = false;
-    setPlateReady(false);
     void decodePlateAsset(artSrc).then((ok) => {
       if (cancelled) return;
       if (ok) {
@@ -237,19 +238,29 @@ export function AnatomyFigureMotion({
     };
   }, [artSrc]);
 
+  // Swap rendered face cleanly right at the 90° edge-on midpoint during animated flips
   useEffect(() => {
-    setRenderedSide(side);
+    return angle.on('change', (deg) => {
+      const midSide: AnatomySide = deg >= 90 ? 'back' : 'front';
+      setRenderedSide((prev) => (prev === midSide ? prev : midSide));
+    });
+  }, [angle]);
+
+  useEffect(() => {
     angleRaw.set(side === 'front' ? 0 : 180);
-  }, [side, angleRaw]);
+    if (reduced) {
+      setRenderedSide(side);
+    }
+  }, [side, angleRaw, reduced]);
 
   const figureScaleX = useTransform(angle, (deg) => {
     const rad = (deg * Math.PI) / 180;
-    return Math.max(0.14, Math.abs(Math.cos(rad)));
+    return Math.max(0.04, Math.abs(Math.cos(rad)));
   });
 
   const turnSheenOpacity = useTransform(angle, (deg) => {
     const rad = (deg * Math.PI) / 180;
-    return Math.sin(rad) * 0.18;
+    return Math.sin(rad) * 0.16;
   });
 
   const dragRef = useRef<{
@@ -292,20 +303,25 @@ export function AnatomyFigureMotion({
 
   const flipSide = () => {
     const next: AnatomySide = renderedSide === 'front' ? 'back' : 'front';
-    haptic.medium();
-    setRenderedSide(next);
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(6);
+    }
     angleRaw.set(next === 'front' ? 0 : 180);
+    if (reduced) {
+      setRenderedSide(next);
+    }
     onChangeSide(next);
   };
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const liveAngle = angle.get();
     dragRef.current = {
       active: true,
       axis: 'none',
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      startAngle: renderedSide === 'front' ? 0 : 180,
+      startAngle: Number.isFinite(liveAngle) ? liveAngle : renderedSide === 'front' ? 0 : 180,
       didDrag: false,
       crossedMid: false,
     };
@@ -384,7 +400,7 @@ export function AnatomyFigureMotion({
     activeFreshness >= 85 ? 'fresh' : activeFreshness >= 50 ? 'recovering' : 'fatigued';
 
   const workedCount = Object.values(recoveryMap).filter(
-    (r) => (r?.freshnessPct ?? 100) < 85,
+    (r) => (r?.stimulusSets ?? 0) > 0 && (r?.freshnessPct ?? 100) < 85,
   ).length;
 
   const maskStyle: React.CSSProperties | undefined = imgFailed

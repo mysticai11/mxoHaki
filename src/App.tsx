@@ -24,6 +24,7 @@ import {
   prefersReducedMotion,
   RootPointerObserver,
   ScrubbableRail,
+  setLayer0PagerProgress,
   SheetRecessionProvider,
   SPRING,
   TactilePress,
@@ -81,7 +82,6 @@ const MiniBarElapsedClock = React.memo(function MiniBarElapsedClock({
 function ArchitecturalBootSplash({
   inkPrimary,
   inkTertiary,
-  hairline,
   reduced,
 }: {
   readonly inkPrimary: string;
@@ -92,74 +92,19 @@ function ArchitecturalBootSplash({
   return (
     <div className="min-h-dvh flex items-center justify-center px-6">
       <div className="flex flex-col items-center text-center gap-4">
-        <svg
-          width="68"
-          height="32"
-          viewBox="0 0 68 32"
-          fill="none"
-          aria-hidden="true"
+        <motion.div
+          initial={reduced ? false : { opacity: 0, scale: 0.92 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={reduced ? { duration: 0 } : { duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+          className="w-[74px] h-[74px] rounded-[20px] flex items-center justify-center overflow-hidden"
         >
-          {/* Subtle architectural registration hairline */}
-          <line x1="2" y1="16" x2="66" y2="16" stroke={hairline} strokeWidth="0.75" />
-          {/* Sculptural Barbell Monogram Trace */}
-          <motion.path
-            d="M14 16H54"
-            stroke={inkPrimary}
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            initial={reduced ? { pathLength: 1, opacity: 1 } : { pathLength: 0, opacity: 0.35 }}
-            animate={{ pathLength: 1, opacity: 1 }}
-            transition={reduced ? { duration: 0 } : { duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+          <img
+            src="/assets/brand/splash-icon.png"
+            alt="HAKI"
+            className="w-[68px] h-[68px] object-contain select-none"
+            draggable={false}
           />
-          <motion.rect
-            x="9"
-            y="8"
-            width="4"
-            height="16"
-            rx="1.2"
-            stroke={inkPrimary}
-            strokeWidth="1.35"
-            initial={reduced ? { pathLength: 1, opacity: 1 } : { pathLength: 0, opacity: 0.25 }}
-            animate={{ pathLength: 1, opacity: 1 }}
-            transition={reduced ? { duration: 0 } : { duration: 0.5, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
-          />
-          <motion.rect
-            x="15.5"
-            y="5.5"
-            width="4.5"
-            height="21"
-            rx="1.3"
-            stroke={inkPrimary}
-            strokeWidth="1.35"
-            initial={reduced ? { pathLength: 1, opacity: 1 } : { pathLength: 0, opacity: 0.25 }}
-            animate={{ pathLength: 1, opacity: 1 }}
-            transition={reduced ? { duration: 0 } : { duration: 0.52, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
-          />
-          <motion.rect
-            x="48"
-            y="5.5"
-            width="4.5"
-            height="21"
-            rx="1.3"
-            stroke={inkPrimary}
-            strokeWidth="1.35"
-            initial={reduced ? { pathLength: 1, opacity: 1 } : { pathLength: 0, opacity: 0.25 }}
-            animate={{ pathLength: 1, opacity: 1 }}
-            transition={reduced ? { duration: 0 } : { duration: 0.52, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
-          />
-          <motion.rect
-            x="55"
-            y="8"
-            width="4"
-            height="16"
-            rx="1.2"
-            stroke={inkPrimary}
-            strokeWidth="1.35"
-            initial={reduced ? { pathLength: 1, opacity: 1 } : { pathLength: 0, opacity: 0.25 }}
-            animate={{ pathLength: 1, opacity: 1 }}
-            transition={reduced ? { duration: 0 } : { duration: 0.5, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
-          />
-        </svg>
+        </motion.div>
 
         <motion.div
           initial={reduced ? false : { opacity: 0, y: 4 }}
@@ -196,12 +141,14 @@ function HakiShell() {
 
   const [tab, setTab] = useState<MainTab>('Train');
   const [overlay, setOverlay] = useState<OverlayRoute>('none');
+  const [overlayReturnTo, setOverlayReturnTo] = useState<OverlayRoute>('none');
   const [importInitialMode, setImportInitialMode] = useState<ImportMode>('history');
   const [dossierExerciseId, setDossierExerciseId] = useState<string | null>(null);
   const [posterWorkoutId, setPosterWorkoutId] = useState<string | null>(null);
 
-  const openImportStudio = (mode: ImportMode = 'history') => {
+  const openImportStudio = (mode: ImportMode = 'history', returnTo: OverlayRoute = 'none') => {
     setImportInitialMode(mode);
+    setOverlayReturnTo(returnTo);
     setOverlay('importStudio');
   };
 
@@ -212,6 +159,10 @@ function HakiShell() {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
   };
+
+  useEffect(() => {
+    setLayer0PagerProgress(tab === 'Train' ? 0 : tab === 'Programs' ? 0.5 : 1);
+  }, [tab]);
 
   useEffect(() => {
     setHapticsEnabled(hapticsEnabled);
@@ -335,7 +286,11 @@ function HakiShell() {
       >
         <SmartTextImportScreen
           initialMode={importInitialMode}
-          onBack={() => setOverlay('none')}
+          onBack={() => {
+            const target = overlayReturnTo;
+            setOverlayReturnTo('none');
+            setOverlay(target);
+          }}
         />
       </motion.div>
     );
@@ -351,7 +306,7 @@ function HakiShell() {
       >
         <SettingsVaultView
           onBack={() => setOverlay('none')}
-          onOpenImport={(mode = 'history') => openImportStudio(mode)}
+          onOpenImport={(mode = 'history') => openImportStudio(mode, 'settings')}
         />
       </motion.div>
     );
@@ -625,27 +580,27 @@ class AppErrorBoundary extends React.Component<
   public override render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-dvh bg-[#0E0F11] text-[#F3F1EA] flex items-center justify-center px-6">
-          <div className="w-full max-w-[380px] rounded-[22px] border border-white/15 bg-[#16171B] p-6 text-center space-y-4">
+        <div className="min-h-dvh bg-[#0B0C0F] text-[#F2F3F5] flex items-center justify-center px-6">
+          <div className="w-full max-w-[380px] rounded-[22px] border border-white/15 bg-[#14161C] p-6 text-center space-y-4">
             <h1 className="font-display text-[24px] font-medium">HAKI recovered from an error</h1>
-            <p className="text-[13px] text-[#9A9891] leading-relaxed">
+            <p className="text-[13px] text-[#9A9CA6] leading-relaxed">
               Your logged workouts remain safely saved on this device. Reload to continue right where you left off, or save an emergency backup first.
             </p>
             {this.state.rescueNotice && (
-              <p className="text-[12px] text-[#7FAF90] leading-snug">{this.state.rescueNotice}</p>
+              <p className="text-[12px] text-[#3FB978] leading-snug">{this.state.rescueNotice}</p>
             )}
             <div className="flex flex-col gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => window.location.reload()}
-                className="w-full h-[48px] rounded-full bg-[#F3F1EA] text-[#0E0F11] text-[14px] font-semibold cursor-pointer"
+                className="w-full h-[48px] rounded-full bg-[#F2F3F5] text-[#0B0C0F] text-[14px] font-semibold cursor-pointer"
               >
                 Reload HAKI
               </button>
               <button
                 type="button"
                 onClick={this.handleEmergencyExport}
-                className="w-full h-[44px] rounded-full border border-white/20 text-[#F3F1EA] text-[13px] font-medium cursor-pointer"
+                className="w-full h-[44px] rounded-full border border-white/20 text-[#F2F3F5] text-[13px] font-medium cursor-pointer"
               >
                 Export Emergency Backup
               </button>
@@ -656,7 +611,7 @@ class AppErrorBoundary extends React.Component<
                   clearPersistedPreferences();
                   window.location.reload();
                 }}
-                className="w-full h-[44px] rounded-full border border-white/15 text-[#9A9891] text-[13px] font-medium cursor-pointer"
+                className="w-full h-[44px] rounded-full border border-white/15 text-[#9A9CA6] text-[13px] font-medium cursor-pointer"
               >
                 Reset Local Cache
               </button>
