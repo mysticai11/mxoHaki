@@ -24,9 +24,11 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  Calendar,
   Check,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   ChevronUp,
   FileText,
   Plus,
@@ -38,7 +40,6 @@ import {
 } from 'lucide-react-native';
 import {
   EXERCISE_CATALOG,
-  getLocalDateKey,
   kgToUnit,
   textImport,
   unitToKg,
@@ -50,12 +51,19 @@ import type {
   ParseResult,
 } from '../../domain/textImport';
 import type { ExerciseDefinition, WeightUnit } from '../../domain/types';
-import { MachinedCard, RecessedWell, TactileButton } from '../../kit';
+import {
+  ChoiceChip,
+  MachinedCard,
+  RecessedWell,
+  TactileButton,
+  TactilePressable,
+} from '../../kit';
 import { pickImportDocument } from '../../native/files';
 import { tactile } from '../../native/tactile';
 import { capturePreDestructiveVaultSnapshot } from '../../native/vaultBackupService';
 import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
+import { useForegroundClock } from '../../state/useForegroundClock';
 import {
   NATIVE_FONT_FAMILY,
   SPACING,
@@ -63,10 +71,20 @@ import {
   useTheme,
 } from '../../theme';
 import {
+  buildMonthCalendarCells,
   formatExerciseCountLabel,
   formatSessionCountLabel,
   REAL_WORLD_PHONE_NOTE_FIXTURE,
 } from '../shared/phase6Helpers';
+import {
+  clampDateKey,
+  formatCalendarMonthHeading,
+  formatImportDateLabel,
+  isDateKeyAfter,
+  overrideSessionDateAndRecheck,
+  parseDateKeyParts,
+  shiftDateKey,
+} from './importDateHelpers';
 import {
   parseDurationDraft,
   parseRepsDraft,
@@ -145,6 +163,7 @@ export function SmartTextImportScreen({
 }: SmartTextImportScreenProps): React.ReactElement {
   const { palette } = useTheme();
   const insets = useSafeAreaInsets();
+  const { todayKey } = useForegroundClock();
   const { registerOverlayBackHandler } = usePhase5Overlay();
   const profile = useActiveSessionStore((s) => s.profile);
   const getRepository = useActiveSessionStore((s) => s.getRepository);
@@ -159,6 +178,12 @@ export function SmartTextImportScreen({
   const [step, setStep] = useState<ImportStep>('input');
   const [rawText, setRawText] = useState<string>('');
   const [showExamples, setShowExamples] = useState<boolean>(false);
+  const [selectedAnchorDateKey, setSelectedAnchorDateKey] = useState<string>(todayKey);
+  const [inputCalendarOpen, setInputCalendarOpen] = useState<boolean>(false);
+  const initialCalParts = parseDateKeyParts(todayKey);
+  const [calYear, setCalYear] = useState<number>(initialCalParts.year);
+  const [calMonth0, setCalMonth0] = useState<number>(initialCalParts.month0);
+  const [previewCalendarSessionId, setPreviewCalendarSessionId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ readonly tone: 'info' | 'err'; readonly text: string } | null>(
     null
   );
@@ -183,6 +208,61 @@ export function SmartTextImportScreen({
     readonly baselinesUpdated: number;
   } | null>(null);
   const [undoing, setUndoing] = useState<boolean>(false);
+
+  const yesterdayKey = useMemo(() => shiftDateKey(todayKey, -1), [todayKey]);
+  const todayParts = useMemo(() => parseDateKeyParts(todayKey), [todayKey]);
+  const calendarCells = useMemo(
+    () => buildMonthCalendarCells(calYear, calMonth0),
+    [calYear, calMonth0]
+  );
+  const canStepCalendarNext =
+    calYear < todayParts.year || (calYear === todayParts.year && calMonth0 < todayParts.month0);
+
+  const syncCalendarToDateKey = useCallback((dk: string) => {
+    const parts = parseDateKeyParts(dk);
+    setCalYear(parts.year);
+    setCalMonth0(parts.month0);
+  }, []);
+
+  const handleSelectAnchorDate = useCallback(
+    (nextKey: string) => {
+      const clamped = clampDateKey(nextKey, todayKey);
+      setSelectedAnchorDateKey(clamped);
+      syncCalendarToDateKey(clamped);
+      tactile.navTap();
+    },
+    [syncCalendarToDateKey, todayKey]
+  );
+
+  const handleOverrideSessionDate = useCallback(
+    (sessionId: string, nextDateKey: string) => {
+      const clamped = clampDateKey(nextDateKey, todayKey);
+      setSessions((prev) =>
+        overrideSessionDateAndRecheck({
+          sessions: prev,
+          sessionId,
+          nextDateKey: clamped,
+          todayKey,
+          existingWorkouts: workouts,
+          customExercises,
+        })
+      );
+      syncCalendarToDateKey(clamped);
+      tactile.navTap();
+    },
+    [customExercises, syncCalendarToDateKey, todayKey, workouts]
+  );
+
+  const stepCalendarMonth = useCallback(
+    (delta: -1 | 1) => {
+      if (delta === 1 && !canStepCalendarNext) return;
+      const d = new Date(calYear, calMonth0 + delta, 1, 12, 0, 0);
+      setCalYear(d.getFullYear());
+      setCalMonth0(d.getMonth());
+      tactile.navTap();
+    },
+    [calMonth0, calYear, canStepCalendarNext]
+  );
 
   // Back press in preview step returns to input step cleanly (`UX-013`)
   useEffect(() => {
@@ -234,7 +314,7 @@ export function SmartTextImportScreen({
     const res = await pickImportDocument();
     if (res.status === 'picked' && res.text !== null) {
       setRawText(res.text);
-      tactile.scrubDetent(1.0, 1);
+      tactile.navTap();
       setNotice({
         tone: 'info',
         text: `Loaded ${res.name ?? 'file'}. Review or tap Preview & Edit.`,
@@ -259,7 +339,7 @@ export function SmartTextImportScreen({
     const parsed = textImport.parseWorkoutTextOffline({
       rawText: trimmed,
       defaultUnit,
-      anchorDateKey: getLocalDateKey(Date.now()),
+      anchorDateKey: clampDateKey(selectedAnchorDateKey, todayKey),
       customExercises,
       existingWorkouts: workouts,
     });
@@ -288,9 +368,11 @@ export function SmartTextImportScreen({
     setDurationDrafts({});
     setBatchUnit(defaultUnit);
     setPickingBlockKey(null);
+    setPreviewCalendarSessionId(null);
+    setInputCalendarOpen(false);
     setStep('preview');
     tactile.navTap();
-  }, [customExercises, defaultUnit, rawText, workouts]);
+  }, [customExercises, defaultUnit, rawText, selectedAnchorDateKey, todayKey, workouts]);
 
   const handleSwitchBatchUnit = useCallback(
     (nextUnit: WeightUnit) => {
@@ -310,7 +392,7 @@ export function SmartTextImportScreen({
           })),
         }))
       );
-      tactile.scrubDetent(1.0, 0);
+      tactile.navTap();
     },
     [batchUnit]
   );
@@ -468,12 +550,13 @@ export function SmartTextImportScreen({
           },
         ]}
       >
-        <Pressable
+        <TactilePressable
           onPress={() => {
             if (step === 'preview') {
               tactile.navTap();
               setNotice(null);
               setPickingBlockKey(null);
+              setPreviewCalendarSessionId(null);
               setStep('input');
               return;
             }
@@ -481,15 +564,16 @@ export function SmartTextImportScreen({
             onBack();
           }}
           hitSlop={8}
+          pressedScale={0.92}
           accessibilityRole="button"
           accessibilityLabel={step === 'preview' ? 'Back to notes input' : 'Back'}
-          style={[
+          contentStyle={[
             styles.backBtn,
             { backgroundColor: palette.elevated, borderColor: palette.hairline },
           ]}
         >
           <ChevronLeft size={20} color={palette.textPrimary} strokeWidth={2.2} />
-        </Pressable>
+        </TactilePressable>
         <View style={styles.headerTitleCol}>
           <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>
             Import Workouts
@@ -587,6 +671,215 @@ export function SmartTextImportScreen({
         {/* STEP 1: INPUT */}
         {step === 'input' ? (
           <View style={styles.sectionStack}>
+            {/* Compact Session Date Bar directly above text box (Past History & Forgot Phone only) */}
+            {mode !== 'baseline' ? (
+              <MachinedCard radius={16} padding={12}>
+                <View style={styles.dateBarStack}>
+                  <View style={styles.dateBarTopRow}>
+                    <View style={styles.dateBarTitleRow}>
+                      <Calendar size={14} color={palette.accentBright} strokeWidth={2} />
+                      <Text style={[styles.sectionEyebrow, { color: palette.textMuted }]}>
+                        SESSION DATE
+                      </Text>
+                    </View>
+                    <View style={styles.dateQuickChips}>
+                      <ChoiceChip
+                        label="Today"
+                        selected={selectedAnchorDateKey === todayKey}
+                        onPress={() => {
+                          handleSelectAnchorDate(todayKey);
+                          setInputCalendarOpen(false);
+                        }}
+                      />
+                      <ChoiceChip
+                        label="Yesterday"
+                        selected={selectedAnchorDateKey === yesterdayKey}
+                        onPress={() => {
+                          handleSelectAnchorDate(yesterdayKey);
+                          setInputCalendarOpen(false);
+                        }}
+                      />
+                    </View>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.dateStepperRow,
+                      { backgroundColor: palette.well, borderColor: palette.hairline },
+                    ]}
+                  >
+                    <TactilePressable
+                      onPress={() =>
+                        handleSelectAnchorDate(shiftDateKey(selectedAnchorDateKey, -1, todayKey))
+                      }
+                      hitSlop={8}
+                      pressedScale={0.92}
+                      accessibilityRole="button"
+                      accessibilityLabel="Previous day"
+                      contentStyle={styles.dateStepBtn}
+                    >
+                      <ChevronLeft size={16} color={palette.textPrimary} strokeWidth={2.2} />
+                    </TactilePressable>
+
+                    <TactilePressable
+                      onPress={() => {
+                        tactile.navTap();
+                        if (!inputCalendarOpen) {
+                          syncCalendarToDateKey(selectedAnchorDateKey);
+                        }
+                        setInputCalendarOpen((v) => !v);
+                      }}
+                      pressedScale={0.97}
+                      accessibilityRole="button"
+                      accessibilityLabel="Choose session date from calendar"
+                      style={styles.datePillFlex}
+                      contentStyle={styles.datePillCenter}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.datePillText,
+                          TABULAR_NUMS_STYLE,
+                          { color: palette.textPrimary },
+                        ]}
+                      >
+                        {formatImportDateLabel(selectedAnchorDateKey, todayKey)}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.datePillIso,
+                          TABULAR_NUMS_STYLE,
+                          { color: palette.textMuted },
+                        ]}
+                      >
+                        {selectedAnchorDateKey}
+                      </Text>
+                      {inputCalendarOpen ? (
+                        <ChevronUp size={14} color={palette.textMuted} strokeWidth={2} />
+                      ) : (
+                        <ChevronDown size={14} color={palette.textMuted} strokeWidth={2} />
+                      )}
+                    </TactilePressable>
+
+                    <TactilePressable
+                      disabled={selectedAnchorDateKey >= todayKey}
+                      onPress={() =>
+                        handleSelectAnchorDate(shiftDateKey(selectedAnchorDateKey, 1, todayKey))
+                      }
+                      hitSlop={8}
+                      pressedScale={0.92}
+                      accessibilityRole="button"
+                      accessibilityLabel="Next day"
+                      contentStyle={[
+                        styles.dateStepBtn,
+                        { opacity: selectedAnchorDateKey >= todayKey ? 0.3 : 1 },
+                      ]}
+                    >
+                      <ChevronRight size={16} color={palette.textPrimary} strokeWidth={2.2} />
+                    </TactilePressable>
+                  </View>
+
+                  {inputCalendarOpen ? (
+                    <View style={[styles.inlineCalWrap, { borderTopColor: palette.hairline }]}>
+                      <View style={styles.inlineCalHeader}>
+                        <TactilePressable
+                          onPress={() => stepCalendarMonth(-1)}
+                          hitSlop={8}
+                          pressedScale={0.92}
+                          accessibilityRole="button"
+                          accessibilityLabel="Previous month"
+                          contentStyle={styles.calNavBtn}
+                        >
+                          <ChevronLeft size={16} color={palette.textPrimary} strokeWidth={2.2} />
+                        </TactilePressable>
+                        <Text style={[styles.inlineCalMonthTitle, { color: palette.textPrimary }]}>
+                          {formatCalendarMonthHeading(calYear, calMonth0)}
+                        </Text>
+                        <TactilePressable
+                          disabled={!canStepCalendarNext}
+                          onPress={() => stepCalendarMonth(1)}
+                          hitSlop={8}
+                          pressedScale={0.92}
+                          accessibilityRole="button"
+                          accessibilityLabel="Next month"
+                          contentStyle={[
+                            styles.calNavBtn,
+                            { opacity: canStepCalendarNext ? 1 : 0.28 },
+                          ]}
+                        >
+                          <ChevronRight size={16} color={palette.textPrimary} strokeWidth={2.2} />
+                        </TactilePressable>
+                      </View>
+
+                      <View style={styles.inlineCalDowRow}>
+                        {(['M', 'T', 'W', 'T', 'F', 'S', 'S'] as const).map((d, i) => (
+                          <Text
+                            key={`dow_${i}`}
+                            style={[styles.inlineCalDowText, { color: palette.textMuted }]}
+                          >
+                            {d}
+                          </Text>
+                        ))}
+                      </View>
+
+                      <View style={styles.inlineCalGrid}>
+                        {calendarCells.map((cell) => {
+                          if (cell.isBlank || !cell.dateKey) {
+                            return <View key={cell.key} style={styles.inlineCalCell} />;
+                          }
+                          const isFuture = isDateKeyAfter(cell.dateKey, todayKey);
+                          const isSelected = cell.dateKey === selectedAnchorDateKey;
+                          const isToday = cell.dateKey === todayKey;
+                          return (
+                            <Pressable
+                              key={cell.key}
+                              disabled={isFuture}
+                              onPress={() => {
+                                handleSelectAnchorDate(cell.dateKey!);
+                                setInputCalendarOpen(false);
+                              }}
+                              accessibilityRole="button"
+                              accessibilityLabel={`Select ${cell.dateKey}`}
+                              accessibilityState={{ selected: isSelected, disabled: isFuture }}
+                              style={[
+                                styles.inlineCalCell,
+                                isSelected && {
+                                  backgroundColor: palette.accent,
+                                  borderRadius: 9,
+                                },
+                                !isSelected &&
+                                  isToday && {
+                                    borderWidth: 1,
+                                    borderColor: palette.accentBorder,
+                                    borderRadius: 9,
+                                  },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.inlineCalDayText,
+                                  TABULAR_NUMS_STYLE,
+                                  {
+                                    color: isSelected
+                                      ? palette.accentInk
+                                      : isFuture
+                                        ? palette.textDisabled
+                                        : palette.textPrimary,
+                                  },
+                                ]}
+                              >
+                                {cell.dayNumber}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
+                </View>
+              </MachinedCard>
+            ) : null}
+
             <MachinedCard radius={18} padding={14}>
               <View style={styles.inputCardStack}>
                 <View style={styles.inputTopRow}>
@@ -780,7 +1073,7 @@ export function SmartTextImportScreen({
                   accessibilityState={{ checked: seedPR }}
                   onPress={() => {
                     setSeedPR((v) => !v);
-                    tactile.scrubDetent(1.0, 0);
+                    tactile.navTap();
                   }}
                   style={[
                     styles.optionToggle,
@@ -810,7 +1103,7 @@ export function SmartTextImportScreen({
                   accessibilityState={{ checked: markTodayComplete }}
                   onPress={() => {
                     setMarkTodayComplete((v) => !v);
-                    tactile.scrubDetent(1.0, 0);
+                    tactile.navTap();
                   }}
                   style={[
                     styles.optionToggle,
@@ -872,7 +1165,9 @@ export function SmartTextImportScreen({
               </MachinedCard>
             ) : null}
 
-            {sessions.map((sess) => (
+            {sessions.map((sess) => {
+              const isSessionCalOpen = previewCalendarSessionId === sess.id;
+              return (
               <MachinedCard key={sess.id} radius={18} padding={14}>
                 <View style={styles.sessionStack}>
                   <View style={styles.sessionHeadRow}>
@@ -881,10 +1176,186 @@ export function SmartTextImportScreen({
                         {sess.title}
                       </Text>
                       <Text style={[styles.sessionMeta, { color: palette.textMuted }]}>
-                        {sess.dateKey} · {sess.durationMinutes} min · {sess.completedTime}
+                        {formatImportDateLabel(sess.dateKey, todayKey)} ({sess.dateKey}) ·{' '}
+                        {sess.durationMinutes} min · {sess.completedTime}
                       </Text>
                     </View>
                   </View>
+
+                  {mode !== 'baseline' ? (
+                    <View style={styles.previewDateWrap}>
+                      <View
+                        style={[
+                          styles.dateStepperRow,
+                          { backgroundColor: palette.well, borderColor: palette.hairline },
+                        ]}
+                      >
+                        <TactilePressable
+                          onPress={() =>
+                            handleOverrideSessionDate(
+                              sess.id,
+                              shiftDateKey(sess.dateKey, -1, todayKey)
+                            )
+                          }
+                          hitSlop={8}
+                          pressedScale={0.92}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Move ${sess.title} back one day`}
+                          contentStyle={styles.dateStepBtn}
+                        >
+                          <ChevronLeft size={15} color={palette.textPrimary} strokeWidth={2.2} />
+                        </TactilePressable>
+
+                        <TactilePressable
+                          onPress={() => {
+                            tactile.navTap();
+                            if (!isSessionCalOpen) {
+                              syncCalendarToDateKey(sess.dateKey);
+                              setPreviewCalendarSessionId(sess.id);
+                            } else {
+                              setPreviewCalendarSessionId(null);
+                            }
+                          }}
+                          pressedScale={0.97}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Edit date for ${sess.title}`}
+                          style={styles.datePillFlex}
+                          contentStyle={styles.datePillCenter}
+                        >
+                          <Calendar size={13} color={palette.accentBright} strokeWidth={2} />
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.datePillText,
+                              TABULAR_NUMS_STYLE,
+                              { color: palette.textPrimary },
+                            ]}
+                          >
+                            {formatImportDateLabel(sess.dateKey, todayKey)}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.datePillIso,
+                              TABULAR_NUMS_STYLE,
+                              { color: palette.textMuted },
+                            ]}
+                          >
+                            {sess.dateKey}
+                          </Text>
+                        </TactilePressable>
+
+                        <TactilePressable
+                          disabled={sess.dateKey >= todayKey}
+                          onPress={() =>
+                            handleOverrideSessionDate(
+                              sess.id,
+                              shiftDateKey(sess.dateKey, 1, todayKey)
+                            )
+                          }
+                          hitSlop={8}
+                          pressedScale={0.92}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Move ${sess.title} forward one day`}
+                          contentStyle={[
+                            styles.dateStepBtn,
+                            { opacity: sess.dateKey >= todayKey ? 0.3 : 1 },
+                          ]}
+                        >
+                          <ChevronRight size={15} color={palette.textPrimary} strokeWidth={2.2} />
+                        </TactilePressable>
+                      </View>
+
+                      {isSessionCalOpen ? (
+                        <View style={[styles.inlineCalWrap, { borderTopColor: palette.hairline }]}>
+                          <View style={styles.inlineCalHeader}>
+                            <TactilePressable
+                              onPress={() => stepCalendarMonth(-1)}
+                              hitSlop={8}
+                              pressedScale={0.92}
+                              accessibilityRole="button"
+                              accessibilityLabel="Previous month"
+                              contentStyle={styles.calNavBtn}
+                            >
+                              <ChevronLeft size={15} color={palette.textPrimary} strokeWidth={2.2} />
+                            </TactilePressable>
+                            <Text style={[styles.inlineCalMonthTitle, { color: palette.textPrimary }]}>
+                              {formatCalendarMonthHeading(calYear, calMonth0)}
+                            </Text>
+                            <TactilePressable
+                              disabled={!canStepCalendarNext}
+                              onPress={() => stepCalendarMonth(1)}
+                              hitSlop={8}
+                              pressedScale={0.92}
+                              accessibilityRole="button"
+                              accessibilityLabel="Next month"
+                              contentStyle={[
+                                styles.calNavBtn,
+                                { opacity: canStepCalendarNext ? 1 : 0.28 },
+                              ]}
+                            >
+                              <ChevronRight size={15} color={palette.textPrimary} strokeWidth={2.2} />
+                            </TactilePressable>
+                          </View>
+
+                          <View style={styles.inlineCalDowRow}>
+                            {(['M', 'T', 'W', 'T', 'F', 'S', 'S'] as const).map((d, i) => (
+                              <Text
+                                key={`pdow_${sess.id}_${i}`}
+                                style={[styles.inlineCalDowText, { color: palette.textMuted }]}
+                              >
+                                {d}
+                              </Text>
+                            ))}
+                          </View>
+
+                          <View style={styles.inlineCalGrid}>
+                            {calendarCells.map((cell) => {
+                              if (cell.isBlank || !cell.dateKey) {
+                                return <View key={cell.key} style={styles.inlineCalCell} />;
+                              }
+                              const isFuture = isDateKeyAfter(cell.dateKey, todayKey);
+                              const isSelected = cell.dateKey === sess.dateKey;
+                              return (
+                                <Pressable
+                                  key={cell.key}
+                                  disabled={isFuture}
+                                  onPress={() => {
+                                    handleOverrideSessionDate(sess.id, cell.dateKey!);
+                                    setPreviewCalendarSessionId(null);
+                                  }}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Set ${sess.title} date to ${cell.dateKey}`}
+                                  style={[
+                                    styles.inlineCalCell,
+                                    isSelected && {
+                                      backgroundColor: palette.accent,
+                                      borderRadius: 9,
+                                    },
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.inlineCalDayText,
+                                      TABULAR_NUMS_STYLE,
+                                      {
+                                        color: isSelected
+                                          ? palette.accentInk
+                                          : isFuture
+                                            ? palette.textDisabled
+                                            : palette.textPrimary,
+                                      },
+                                    ]}
+                                  >
+                                    {cell.dayNumber}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      ) : null}
+                    </View>
+                  ) : null}
 
                   {mode === 'retro_session' ? (
                     <RecessedWell radius={12} padding={10}>
@@ -971,7 +1442,7 @@ export function SmartTextImportScreen({
                           ...prev,
                           skipDuplicate: !prev.skipDuplicate,
                         }));
-                        tactile.scrubDetent(1.0, 0);
+                        tactile.navTap();
                       }}
                       accessibilityRole="button"
                       style={[
@@ -1080,7 +1551,7 @@ export function SmartTextImportScreen({
                                       customName: prev.rawName,
                                     }));
                                     setPickingBlockKey(null);
-                                    tactile.scrubDetent(1.0, 0);
+                                    tactile.navTap();
                                   }}
                                   style={[
                                     styles.customKeepBtn,
@@ -1145,7 +1616,7 @@ export function SmartTextImportScreen({
                                             },
                                           }));
                                           setPickingBlockKey(null);
-                                          tactile.scrubDetent(1.0, 1);
+                                          tactile.navTap();
                                         }}
                                         style={[
                                           styles.catalogOption,
@@ -1387,7 +1858,8 @@ export function SmartTextImportScreen({
                     : null}
                 </View>
               </MachinedCard>
-            ))}
+              );
+            })}
           </View>
         ) : null}
 
@@ -1518,8 +1990,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   backBtn: {
-    width: 40,
-    height: 40,
+    width: 42,
+    height: 42,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
@@ -1996,5 +2468,108 @@ const styles = StyleSheet.create({
   },
   footerPrimaryWrap: {
     flex: 1.5,
+  },
+  dateBarStack: {
+    gap: 10,
+  },
+  dateBarTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  dateBarTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dateQuickChips: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dateStepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 42,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 4,
+  },
+  dateStepBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  datePillFlex: {
+    flex: 1,
+    minWidth: 0,
+  },
+  datePillCenter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
+  },
+  datePillText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13.5,
+  },
+  datePillIso: {
+    fontFamily: NATIVE_FONT_FAMILY.monoRegular,
+    fontSize: 11.5,
+  },
+  previewDateWrap: {
+    gap: 8,
+  },
+  inlineCalWrap: {
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    gap: 6,
+  },
+  inlineCalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  calNavBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineCalMonthTitle: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13,
+  },
+  inlineCalDowRow: {
+    flexDirection: 'row',
+  },
+  inlineCalDowText: {
+    flex: 1,
+    textAlign: 'center',
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 10.5,
+    paddingVertical: 2,
+  },
+  inlineCalGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  inlineCalCell: {
+    width: '14.2857%',
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  inlineCalDayText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 12.5,
   },
 });

@@ -19,17 +19,17 @@ export const SPRING_PRESETS = {
 
   /** Crisp light release for chips, icons, and compact controls */
   pressReleaseQuick: {
-    stiffness: 460,
-    damping: 28,
-    mass: 0.72,
+    stiffness: 420,
+    damping: 22,
+    mass: 0.68,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
   /** Weighted mechanical release for primary hardware CTAs and cards */
   pressReleaseHeavy: {
-    stiffness: 310,
-    damping: 27,
-    mass: 1.05,
+    stiffness: 330,
+    damping: 21,
+    mass: 0.92,
     reduceMotion: ReduceMotion.System,
   } satisfies WithSpringConfig,
 
@@ -108,7 +108,7 @@ export const MOTION_THRESHOLDS = {
   /** Card press-down Z-travel in dp */
   cardPressTravelDp: 1.5,
   /** TactileButton press-down Z-travel in dp */
-  buttonPressTravelDp: 1.6,
+  buttonPressTravelDp: 2.2,
   /** Scroll-intent travel threshold before cancelling card tilt/press */
   scrollCancelDp: 8,
   /** Flywheel tap-vs-drag maximum travel in dp */

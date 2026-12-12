@@ -22,6 +22,7 @@ import {
 import { Trash2 } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   interpolate,
   useAnimatedStyle,
   useSharedValue,
@@ -88,7 +89,7 @@ export function SwipeableRow({
   );
 
   const fireSnapHaptic = useCallback(() => {
-    tactile.scrubDetent(0.5, -1);
+    tactile.navTap();
   }, []);
 
   const panGesture = useMemo(
@@ -99,6 +100,7 @@ export function SwipeableRow({
         .failOffsetY([-12, 12])
         .onStart(() => {
           'worklet';
+          cancelAnimation(translateXSV);
           startXSV.value = translateXSV.value;
         })
         .onUpdate((event) => {

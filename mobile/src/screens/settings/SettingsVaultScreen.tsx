@@ -58,6 +58,7 @@ import {
   RecessedWell,
   ScrubbableRail,
   TactileButton,
+  TactilePressable,
   type ScrubbableRailOption,
 } from '../../kit';
 import { pickAvatarImage, pickImportDocument, shareTextFile } from '../../native/files';
@@ -247,7 +248,7 @@ export function SettingsVaultScreen({
     const res = await pickAvatarImage({ previousAvatarUri: profileAvatarUri });
     if (res.status === 'picked' && res.uri) {
       await setProfileAvatarUri(res.uri);
-      tactile.scrubDetent(1.0, 1);
+      tactile.navTap();
     } else if (res.status === 'permission_denied') {
       tactile.validationReject();
       setNotice({
@@ -280,7 +281,7 @@ export function SettingsVaultScreen({
     async (nextUnit: WeightUnit) => {
       if (nextUnit === unit) return;
       await updateProfile({ unit: nextUnit });
-      tactile.scrubDetent(1.0, 0);
+      tactile.navTap();
     },
     [unit, updateProfile]
   );
@@ -380,7 +381,7 @@ export function SettingsVaultScreen({
           plan,
           summary,
         });
-        tactile.scrubDetent(1.0, 0);
+        tactile.navTap();
       } catch (err) {
         tactile.validationReject();
         setNotice({
@@ -465,7 +466,7 @@ export function SettingsVaultScreen({
       });
       return;
     }
-    tactile.scrubDetent(1.0, 0);
+    tactile.navTap();
     setConfirmRerunSetup((v) => !v);
   }, [activeSession]);
 
@@ -508,18 +509,19 @@ export function SettingsVaultScreen({
           },
         ]}
       >
-        <Pressable
+        <TactilePressable
           onPress={handleBackPress}
           hitSlop={8}
+          pressedScale={0.92}
           accessibilityRole="button"
           accessibilityLabel="Back"
-          style={[
+          contentStyle={[
             styles.backBtn,
             { backgroundColor: palette.elevated, borderColor: palette.hairline },
           ]}
         >
           <ChevronLeft size={20} color={palette.textPrimary} strokeWidth={2.2} />
-        </Pressable>
+        </TactilePressable>
         <View style={styles.headerTitleCol}>
           <Text style={[styles.headerTitle, { color: palette.textPrimary }]}>
             Settings & Backup
@@ -713,11 +715,12 @@ export function SettingsVaultScreen({
                 {THEME_OPTIONS.map((opt) => {
                   const active = themePreference === opt.id;
                   return (
-                    <Pressable
+                    <TactilePressable
                       key={opt.id}
                       accessibilityRole="radio"
                       accessibilityState={{ selected: active, checked: active }}
                       accessibilityLabel={`${opt.label} theme`}
+                      pressedScale={0.96}
                       onPress={(e) => {
                         tactile.navTap();
                         applyThemeWavefront(opt.id, {
@@ -725,7 +728,8 @@ export function SettingsVaultScreen({
                           y: e.nativeEvent.pageY,
                         });
                       }}
-                      style={[
+                      style={styles.themeCardSlot}
+                      contentStyle={[
                         styles.themeCard,
                         {
                           backgroundColor: active ? palette.copperSoft : palette.well,
@@ -757,7 +761,7 @@ export function SettingsVaultScreen({
                       <Text style={[styles.themeCardSub, { color: palette.textMuted }]}>
                         {opt.sub}
                       </Text>
-                    </Pressable>
+                    </TactilePressable>
                   );
                 })}
               </View>
@@ -1386,8 +1390,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   backBtn: {
-    width: 40,
-    height: 40,
+    width: 42,
+    height: 42,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
@@ -1558,6 +1562,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'stretch',
     gap: 8,
+  },
+  themeCardSlot: {
+    flex: 1,
   },
   themeCard: {
     flex: 1,

@@ -235,7 +235,7 @@ function DraftExerciseCard({
           <Pressable
             disabled={lift.sets <= 1}
             onPress={() => {
-              tactile.scrubDetent(0.9, -1);
+              tactile.navTap();
               onStepSets(index, -1);
             }}
             hitSlop={8}
@@ -259,7 +259,7 @@ function DraftExerciseCard({
           <Pressable
             disabled={lift.sets >= 12}
             onPress={() => {
-              tactile.scrubDetent(0.9, 1);
+              tactile.navTap();
               onStepSets(index, 1);
             }}
             hitSlop={8}
@@ -371,7 +371,7 @@ export function PreWorkoutPreviewSheet({
   };
 
   const handleTrimDuration = (targetMinutes: number) => {
-    tactile.scrubDetent(1.0, 0);
+    tactile.navTap();
     const result = splitBalancer.trimSessionDraftToDuration({
       draftLifts,
       targetMinutes,
@@ -430,7 +430,7 @@ export function PreWorkoutPreviewSheet({
 
   const handleUndoRemove = () => {
     if (!removedUndo) return;
-    tactile.scrubDetent(1.0, 1);
+    tactile.navTap();
     if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current);
     const snap = removedUndo;
     setRemovedUndo(null);
@@ -651,46 +651,56 @@ export function PreWorkoutPreviewSheet({
               <Text style={[styles.sectionEyebrow, { color: palette.accentBright }]}>
                 TOP BIOMECHANICAL MATCHES
               </Text>
-              {top3Swaps.map(({ candidate, def, convertedKg, perSide }) => (
-                <Pressable
-                  key={candidate.exerciseId}
-                  onPress={() => handleConfirmSwap(candidate.exerciseId, convertedKg)}
-                  style={[
-                    styles.pickRow,
-                    {
-                      backgroundColor: palette.surface,
-                      borderColor: palette.borderStrong,
-                    },
-                  ]}
-                >
-                  <View style={styles.pickRowMain}>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.pickName, { color: palette.textPrimary }]}
-                    >
-                      {candidate.name}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.pickMeta, { color: palette.textMuted }]}
-                    >
-                      {candidate.equipment} · {candidate.reasons[0] ?? 'Matched pattern'}
-                    </Text>
-                  </View>
-                  {convertedKg !== null && convertedKg > 0 && !def?.bodyweight ? (
-                    <Text
+              <View
+                style={[
+                  styles.pickGroup,
+                  { backgroundColor: palette.surface, borderColor: palette.borderStrong },
+                ]}
+              >
+                {top3Swaps.map(({ candidate, def, convertedKg, perSide }, idx) => {
+                  const isLast = idx === top3Swaps.length - 1;
+                  return (
+                    <Pressable
+                      key={candidate.exerciseId}
+                      onPress={() => handleConfirmSwap(candidate.exerciseId, convertedKg)}
                       style={[
-                        styles.convertedBadge,
-                        TABULAR_NUMS_STYLE,
-                        { color: palette.accentBright },
+                        styles.pickRow,
+                        !isLast && {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: palette.hairline,
+                        },
                       ]}
                     >
-                      ~{formatLoadWithUnit(convertedKg, unit)}
-                      {perSide ? '/side' : ''}
-                    </Text>
-                  ) : null}
-                </Pressable>
-              ))}
+                      <View style={styles.pickRowMain}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.pickName, { color: palette.textPrimary }]}
+                        >
+                          {candidate.name}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.pickMeta, { color: palette.textMuted }]}
+                        >
+                          {candidate.equipment} · {candidate.reasons[0] ?? 'Matched pattern'}
+                        </Text>
+                      </View>
+                      {convertedKg !== null && convertedKg > 0 && !def?.bodyweight ? (
+                        <Text
+                          style={[
+                            styles.convertedBadge,
+                            TABULAR_NUMS_STYLE,
+                            { color: palette.accentBright },
+                          ]}
+                        >
+                          ~{formatLoadWithUnit(convertedKg, unit)}
+                          {perSide ? '/side' : ''}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
           ) : null}
 
@@ -714,52 +724,62 @@ export function PreWorkoutPreviewSheet({
                 </Pressable>
               </View>
             ) : (
-              filteredCatalog.map((ex) => (
-                <Pressable
-                  key={ex.id}
-                  onPress={() => {
-                    if (isSwap && swapTargetLift) {
-                      const est = swap.estimateSwapLoad({
-                        fromExerciseId: swapTargetLift.exerciseId,
-                        toExerciseId: ex.id,
-                        fromWorkingKg: swapTargetLift.prefillWeightKg ?? 40,
-                        fromReps: swapTargetLift.repMin,
-                        nowDateKey: todayKey,
-                        workouts,
-                        customExercises,
-                        availablePlatesKg,
-                        bodyweightKg,
-                      });
-                      handleConfirmSwap(ex.id, est.startKg);
-                    } else {
-                      handleAddExercise(ex);
-                    }
-                  }}
-                  style={[
-                    styles.pickRow,
-                    {
-                      backgroundColor: palette.surface,
-                      borderColor: palette.border,
-                    },
-                  ]}
-                >
-                  <View style={styles.pickRowMain}>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.pickName, { color: palette.textPrimary }]}
+              <View
+                style={[
+                  styles.pickGroup,
+                  { backgroundColor: palette.surface, borderColor: palette.border },
+                ]}
+              >
+                {filteredCatalog.map((ex, idx) => {
+                  const isLast = idx === filteredCatalog.length - 1;
+                  return (
+                    <Pressable
+                      key={ex.id}
+                      onPress={() => {
+                        if (isSwap && swapTargetLift) {
+                          const est = swap.estimateSwapLoad({
+                            fromExerciseId: swapTargetLift.exerciseId,
+                            toExerciseId: ex.id,
+                            fromWorkingKg: swapTargetLift.prefillWeightKg ?? 40,
+                            fromReps: swapTargetLift.repMin,
+                            nowDateKey: todayKey,
+                            workouts,
+                            customExercises,
+                            availablePlatesKg,
+                            bodyweightKg,
+                          });
+                          handleConfirmSwap(ex.id, est.startKg);
+                        } else {
+                          handleAddExercise(ex);
+                        }
+                      }}
+                      style={[
+                        styles.pickRow,
+                        !isLast && {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: palette.hairline,
+                        },
+                      ]}
                     >
-                      {ex.name}
-                    </Text>
-                    <Text
-                      numberOfLines={1}
-                      style={[styles.pickMeta, { color: palette.textMuted }]}
-                    >
-                      {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
-                    </Text>
-                  </View>
-                  <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
-                </Pressable>
-              ))
+                      <View style={styles.pickRowMain}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.pickName, { color: palette.textPrimary }]}
+                        >
+                          {ex.name}
+                        </Text>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.pickMeta, { color: palette.textMuted }]}
+                        >
+                          {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment}
+                        </Text>
+                      </View>
+                      <Plus size={16} strokeWidth={2} color={palette.textSecondary} />
+                    </Pressable>
+                  );
+                })}
+              </View>
             )}
           </View>
         </ScrollView>
@@ -941,7 +961,7 @@ export function PreWorkoutPreviewSheet({
       >
         <Pressable
           onPress={() => {
-            tactile.scrubDetent(1.0, 0);
+            tactile.navTap();
             setAlsoUpdateRoutine((v) => !v);
           }}
           hitSlop={6}
@@ -1216,13 +1236,16 @@ const styles = StyleSheet.create({
     fontSize: 10.5,
     letterSpacing: 0.9,
   },
+  pickGroup: {
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
   pickRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
-    borderRadius: 14,
-    borderWidth: 1,
     paddingHorizontal: 14,
     paddingVertical: 12,
   },

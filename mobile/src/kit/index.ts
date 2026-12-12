@@ -10,6 +10,7 @@ export {
   type TactileButtonSize,
   type TactileButtonVariant,
 } from './TactileButton';
+export { TactilePressable, type TactilePressableProps } from './TactilePressable';
 export {
   ScrubbableRail,
   type ScrubbableRailOption,

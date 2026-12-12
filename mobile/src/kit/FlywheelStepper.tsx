@@ -93,6 +93,7 @@ export function FlywheelStepper({
   const holdTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const coastRafRef = useRef<number | null>(null);
+  const lastAudioTickMsRef = useRef<number>(0);
 
   const minusPressSV = useSharedValue(0);
   const plusPressSV = useSharedValue(0);
@@ -142,8 +143,11 @@ export function FlywheelStepper({
       if (next === valueRef.current) return;
       const dir: 1 | -1 = next > valueRef.current ? 1 : -1;
       const normMass = Math.min(1, Math.max(0.25, next / Math.max(1, massReference)));
+      const now = Date.now();
+      const rapidBurst = now - lastAudioTickMsRef.current < 110;
+      if (!rapidBurst) lastAudioTickMsRef.current = now;
       valueRef.current = next;
-      tactile.scrubDetent(normMass, dir);
+      tactile.scrubDetent(normMass, dir, { silentAudio: rapidBurst });
       onChange(next);
     },
     [disabled, massReference, max, min, onChange, step]
@@ -167,7 +171,7 @@ export function FlywheelStepper({
   const openDirectEdit = useCallback(() => {
     if (disabled) return;
     stopCoasting();
-    tactile.scrubDetent(0.45, 1);
+    tactile.navTap();
     setDraftText(decimals > 0 ? valueRef.current.toFixed(decimals) : String(Math.round(valueRef.current)));
     setIsEditing(true);
   }, [decimals, disabled, stopCoasting]);
@@ -225,9 +229,9 @@ export function FlywheelStepper({
   const flywheelGesture = useMemo(() => {
     const pan = Gesture.Pan()
       .enabled(!disabled && !isEditing)
-      .minDistance(0)
-      .failOffsetY([-18, 18])
-      .onBegin(() => {
+      .activeOffsetX([-8, 8])
+      .failOffsetY([-14, 14])
+      .onStart(() => {
         'worklet';
         dragStartMsSV.value = Date.now();
         dragTravelSV.value = 0;
@@ -255,20 +259,6 @@ export function FlywheelStepper({
       .onEnd((event) => {
         'worklet';
         wheelShiftSV.value = withSpring(0, SPRING_PRESETS.recoil);
-        const duration = Date.now() - dragStartMsSV.value;
-        const travel = dragTravelSV.value;
-        const detents = detentCountSV.value;
-
-        // Strict tap-vs-drag guard: travel < 6dp, duration < 240ms, 0 detents fired
-        if (
-          travel < MOTION_THRESHOLDS.flywheelTapMaxDp &&
-          duration < MOTION_DURATIONS.flywheelTapMaxMs &&
-          detents === 0
-        ) {
-          scheduleOnRN(openDirectEdit);
-          return;
-        }
-
         if (Math.abs(event.velocityX) > 260) {
           scheduleOnRN(launchCoast, event.velocityX);
         }
@@ -278,7 +268,18 @@ export function FlywheelStepper({
         wheelShiftSV.value = withSpring(0, SPRING_PRESETS.recoil);
       });
 
-    return pan;
+    const tap = Gesture.Tap()
+      .enabled(!disabled && !isEditing)
+      .maxDuration(MOTION_DURATIONS.flywheelTapMaxMs)
+      .maxDistance(MOTION_THRESHOLDS.flywheelTapMaxDp)
+      .onEnd((_event, success) => {
+        'worklet';
+        if (success) {
+          scheduleOnRN(openDirectEdit);
+        }
+      });
+
+    return Gesture.Exclusive(pan, tap);
   }, [
     accumPxSV,
     detentCountSV,
@@ -355,23 +356,24 @@ export function FlywheelStepper({
             accessibilityRole="button"
             accessibilityLabel={`Decrease ${label ?? 'value'}`}
           >
-            <Animated.View
-              style={[
-                styles.keycap,
-                {
-                  borderRadius: keycapRadius,
-                  backgroundColor: palette.elevated,
-                  borderColor: palette.border,
-                  opacity: value <= min ? 0.4 : 1,
-                },
-                minusCapStyle,
-              ]}
-            >
+            <Animated.View style={minusCapStyle}>
               <View
-                pointerEvents="none"
-                style={[styles.keycapTopLip, { backgroundColor: palette.topSpecularLip }]}
-              />
-              <Minus size={18} strokeWidth={2} color={palette.textPrimary} />
+                style={[
+                  styles.keycap,
+                  {
+                    borderRadius: keycapRadius,
+                    backgroundColor: palette.elevated,
+                    borderColor: palette.border,
+                    opacity: value <= min ? 0.4 : 1,
+                  },
+                ]}
+              >
+                <View
+                  pointerEvents="none"
+                  style={[styles.keycapTopLip, { backgroundColor: palette.topSpecularLip }]}
+                />
+                <Minus size={18} strokeWidth={2} color={palette.textPrimary} />
+              </View>
             </Animated.View>
           </Pressable>
 
@@ -458,23 +460,24 @@ export function FlywheelStepper({
             accessibilityRole="button"
             accessibilityLabel={`Increase ${label ?? 'value'}`}
           >
-            <Animated.View
-              style={[
-                styles.keycap,
-                {
-                  borderRadius: keycapRadius,
-                  backgroundColor: palette.elevated,
-                  borderColor: palette.border,
-                  opacity: value >= max ? 0.4 : 1,
-                },
-                plusCapStyle,
-              ]}
-            >
+            <Animated.View style={plusCapStyle}>
               <View
-                pointerEvents="none"
-                style={[styles.keycapTopLip, { backgroundColor: palette.topSpecularLip }]}
-              />
-              <Plus size={18} strokeWidth={2} color={palette.textPrimary} />
+                style={[
+                  styles.keycap,
+                  {
+                    borderRadius: keycapRadius,
+                    backgroundColor: palette.elevated,
+                    borderColor: palette.border,
+                    opacity: value >= max ? 0.4 : 1,
+                  },
+                ]}
+              >
+                <View
+                  pointerEvents="none"
+                  style={[styles.keycapTopLip, { backgroundColor: palette.topSpecularLip }]}
+                />
+                <Plus size={18} strokeWidth={2} color={palette.textPrimary} />
+              </View>
             </Animated.View>
           </Pressable>
         </View>

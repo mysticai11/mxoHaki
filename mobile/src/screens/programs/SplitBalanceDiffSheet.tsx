@@ -222,7 +222,7 @@ export function SplitBalanceDiffSheet({
   }, [pickerQuery, customExercises]);
 
   const handleToggleDay = (dayId: string) => {
-    tactile.scrubDetent(0.45, 1);
+    tactile.navTap();
     setCommitError(null);
     setDayDiffs((prev) =>
       prev.map((d) => (d.dayId === dayId ? { ...d, enabled: !d.enabled } : d))
@@ -230,7 +230,7 @@ export function SplitBalanceDiffSheet({
   };
 
   const handleAdjustSets = (dayId: string, liftIdx: number, delta: number) => {
-    tactile.scrubDetent(0.4, delta >= 0 ? 1 : -1);
+    tactile.navTap();
     setCommitError(null);
     setDayDiffs((prev) =>
       prev.map((d) => {
@@ -335,7 +335,7 @@ export function SplitBalanceDiffSheet({
           </Text>
           <Pressable
             onPress={() => {
-              tactile.scrubDetent(0.4, -1);
+              tactile.navTap();
               setPickerMode(null);
               setPickerQuery('');
             }}
@@ -391,7 +391,7 @@ export function SplitBalanceDiffSheet({
               </Text>
               <Pressable
                 onPress={() => {
-                  tactile.scrubDetent(0.4, -1);
+                  tactile.navTap();
                   setPickerQuery('');
                 }}
                 hitSlop={10}
@@ -688,7 +688,7 @@ export function SplitBalanceDiffSheet({
 
               <Pressable
                 onPress={() => {
-                  tactile.scrubDetent(0.45, 1);
+                  tactile.navTap();
                   setPickerMode({ kind: 'add', dayId: dayDiff.dayId });
                 }}
                 hitSlop={10}
@@ -767,7 +767,7 @@ export function SplitBalanceDiffSheet({
 
                       <Pressable
                         onPress={() => {
-                          tactile.scrubDetent(0.45, 1);
+                          tactile.navTap();
                           setPickerMode({
                             kind: 'swap',
                             dayId: dayDiff.dayId,

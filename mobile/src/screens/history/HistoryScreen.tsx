@@ -11,7 +11,7 @@
  *   and all feedback routed exclusively through `tactile.ts`.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   ScrollView,
@@ -67,6 +67,7 @@ import {
   ScrubbableRail,
   SwipeableRow,
   TactileButton,
+  TactilePressable,
   useBottomDockClearance,
 } from '../../kit';
 import { useScrollStringHandler } from '../../motion';
@@ -162,27 +163,36 @@ export function HistoryScreen({
   const [calMonth0, setCalMonth0] = useState<number>(initialCalDate.getMonth());
   const [selectedCalDateKey, setSelectedCalDateKey] = useState<string>(todayKey);
 
-  // Hub card metrics (gated on isActive)
-  const latestWeightKg = useMemo(
-    () => (isActive ? resolveCanonicalBodyweightKg(weights) : null),
-    [isActive, weights]
-  );
-  const prLedger = useMemo(
-    () => (isActive ? selectPRLedgerEntries(workouts, customExercises) : []),
-    [isActive, workouts, customExercises]
-  );
-  const ironPassport = useMemo(
-    () =>
-      isActive && subTab === 'bests'
-        ? passport.computePassport({ workouts, weights, customExercises })
-        : null,
-    [isActive, subTab, workouts, weights, customExercises]
-  );
+  // Hub card metrics (cached across inactive tab frames to prevent blank flash — Phase 5.5)
+  const cachedLatestWeightRef = useRef<number | null>(null);
+  const latestWeightKg = useMemo(() => {
+    if (!isActive) return cachedLatestWeightRef.current;
+    const next = resolveCanonicalBodyweightKg(weights);
+    cachedLatestWeightRef.current = next;
+    return next;
+  }, [isActive, weights]);
 
-  // Completed workouts sorted newest first
+  const cachedPrLedgerRef = useRef<ReturnType<typeof selectPRLedgerEntries>>([]);
+  const prLedger = useMemo(() => {
+    if (!isActive) return cachedPrLedgerRef.current;
+    const next = selectPRLedgerEntries(workouts, customExercises);
+    cachedPrLedgerRef.current = next;
+    return next;
+  }, [isActive, workouts, customExercises]);
+
+  const cachedPassportRef = useRef<ReturnType<typeof passport.computePassport> | null>(null);
+  const ironPassport = useMemo(() => {
+    if (!isActive || subTab !== 'bests') return cachedPassportRef.current;
+    const next = passport.computePassport({ workouts, weights, customExercises });
+    cachedPassportRef.current = next;
+    return next;
+  }, [isActive, subTab, workouts, weights, customExercises]);
+
+  // Completed workouts sorted newest first (cached when inactive for zero-flash tab switching)
+  const cachedCompletedDescRef = useRef<WorkoutRecord[]>([]);
   const completedWorkoutsDesc = useMemo(() => {
-    if (!isActive) return [];
-    return workouts
+    if (!isActive) return cachedCompletedDescRef.current;
+    const next = workouts
       .filter(hasCompletedWorkingSets)
       .slice()
       .sort((a, b) => {
@@ -190,30 +200,37 @@ export function HistoryScreen({
         if (cmp !== 0) return cmp;
         return (b.endTime ?? '').localeCompare(a.endTime ?? '');
       });
+    cachedCompletedDescRef.current = next;
+    return next;
   }, [isActive, workouts]);
 
-  // Higher timeline tiers (strictly gated on active tab + selected tier — ENG-026)
-  const weeklyBlocks = useMemo(
-    () =>
-      isActive && subTab === 'timeline' && periodTier === 'week'
-        ? selectWeeklyHistoryBlocks(workouts, customExercises)
-        : [],
-    [isActive, subTab, periodTier, workouts, customExercises]
-  );
-  const monthlyBlocks = useMemo(
-    () =>
-      isActive && subTab === 'timeline' && periodTier === 'month'
-        ? selectMonthlyHistoryBlocks(workouts, customExercises)
-        : [],
-    [isActive, subTab, periodTier, workouts, customExercises]
-  );
-  const quarterBlocks = useMemo(
-    () =>
-      isActive && subTab === 'timeline' && periodTier === 'quarter'
-        ? selectQuarterHistoryBlocks(workouts, customExercises)
-        : [],
-    [isActive, subTab, periodTier, workouts, customExercises]
-  );
+  // Higher timeline tiers (strictly gated on active tab + selected tier, cached on tab switch)
+  const cachedWeeklyRef = useRef<WeeklyHistoryBlock[]>([]);
+  const weeklyBlocks = useMemo(() => {
+    if (!isActive) return cachedWeeklyRef.current;
+    if (subTab !== 'timeline' || periodTier !== 'week') return cachedWeeklyRef.current;
+    const next = selectWeeklyHistoryBlocks(workouts, customExercises);
+    cachedWeeklyRef.current = next;
+    return next;
+  }, [isActive, subTab, periodTier, workouts, customExercises]);
+
+  const cachedMonthlyRef = useRef<MonthlyHistoryBlock[]>([]);
+  const monthlyBlocks = useMemo(() => {
+    if (!isActive) return cachedMonthlyRef.current;
+    if (subTab !== 'timeline' || periodTier !== 'month') return cachedMonthlyRef.current;
+    const next = selectMonthlyHistoryBlocks(workouts, customExercises);
+    cachedMonthlyRef.current = next;
+    return next;
+  }, [isActive, subTab, periodTier, workouts, customExercises]);
+
+  const cachedQuarterRef = useRef<QuarterHistoryBlock[]>([]);
+  const quarterBlocks = useMemo(() => {
+    if (!isActive) return cachedQuarterRef.current;
+    if (subTab !== 'timeline' || periodTier !== 'quarter') return cachedQuarterRef.current;
+    const next = selectQuarterHistoryBlocks(workouts, customExercises);
+    cachedQuarterRef.current = next;
+    return next;
+  }, [isActive, subTab, periodTier, workouts, customExercises]);
 
   // Unified flat list rows for active Timeline tier
   const timelineTotalCount = useMemo(() => {
@@ -267,36 +284,41 @@ export function HistoryScreen({
     timelineLimit,
   ]);
 
-  // Calendar lookup & cells (strictly gated on calendar sub-tab — ENG-026)
-  const calendarLookup = useMemo(
-    () =>
-      isActive && subTab === 'calendar'
-        ? selectCalendarDayLookup(workouts, weights)
-        : null,
-    [isActive, subTab, workouts, weights]
-  );
-  const calendarCells = useMemo(
-    () => (isActive && subTab === 'calendar' ? buildMonthCalendarCells(calYear, calMonth0) : []),
-    [isActive, subTab, calYear, calMonth0]
-  );
+  // Calendar lookup & cells (cached when inactive for zero-flash tab switching)
+  const cachedCalendarLookupRef = useRef<ReturnType<typeof selectCalendarDayLookup> | null>(null);
+  const calendarLookup = useMemo(() => {
+    if (!isActive || subTab !== 'calendar') return cachedCalendarLookupRef.current;
+    const next = selectCalendarDayLookup(workouts, weights);
+    cachedCalendarLookupRef.current = next;
+    return next;
+  }, [isActive, subTab, workouts, weights]);
+
+  const cachedCalendarCellsRef = useRef<ReturnType<typeof buildMonthCalendarCells>>([]);
+  const calendarCells = useMemo(() => {
+    if (!isActive || subTab !== 'calendar') return cachedCalendarCellsRef.current;
+    const next = buildMonthCalendarCells(calYear, calMonth0);
+    cachedCalendarCellsRef.current = next;
+    return next;
+  }, [isActive, subTab, calYear, calMonth0]);
+
   const selectedDayWorkouts = useMemo(
     () => calendarLookup?.workoutsByDate.get(selectedCalDateKey) ?? [],
     [calendarLookup, selectedCalDateKey]
   );
 
-  // Stats overview (strictly gated on stats sub-tab — ENG-026)
-  const statsOverview = useMemo(
-    () =>
-      isActive && subTab === 'stats'
-        ? selectStatsOverview({
-            workouts,
-            range: statsRange,
-            todayKey,
-            customExercises,
-          })
-        : null,
-    [isActive, subTab, workouts, statsRange, todayKey, customExercises]
-  );
+  // Stats overview (cached when inactive for zero-flash tab switching)
+  const cachedStatsOverviewRef = useRef<ReturnType<typeof selectStatsOverview> | null>(null);
+  const statsOverview = useMemo(() => {
+    if (!isActive || subTab !== 'stats') return cachedStatsOverviewRef.current;
+    const next = selectStatsOverview({
+      workouts,
+      range: statsRange,
+      todayKey,
+      customExercises,
+    });
+    cachedStatsOverviewRef.current = next;
+    return next;
+  }, [isActive, subTab, workouts, statsRange, todayKey, customExercises]);
 
   const maxBarVolume = useMemo(
     () =>
@@ -307,7 +329,7 @@ export function HistoryScreen({
   );
 
   const shiftCalMonth = (delta: number) => {
-    tactile.scrubDetent(0.45, delta > 0 ? 1 : -1);
+    tactile.navTap();
     const d = new Date(calYear, calMonth0 + delta, 1, 12, 0, 0);
     setCalYear(d.getFullYear());
     setCalMonth0(d.getMonth());
@@ -328,14 +350,16 @@ export function HistoryScreen({
           </Text>
         </View>
 
-        <Pressable
+        <TactilePressable
           onPress={() => {
-            tactile.glide(true);
+            tactile.navTap();
             openFullscreenOverlay({ id: 'smart_import', initialMode: 'history' });
           }}
+          hitSlop={6}
+          pressedScale={0.95}
           accessibilityRole="button"
           accessibilityLabel="Import past workouts"
-          style={[
+          contentStyle={[
             styles.importPill,
             { backgroundColor: palette.surface, borderColor: palette.border },
           ]}
@@ -344,19 +368,21 @@ export function HistoryScreen({
           <Text style={[styles.importPillText, { color: palette.textPrimary }]}>
             Import
           </Text>
-        </Pressable>
+        </TactilePressable>
       </View>
 
       {/* Equal-Height Twin Hub Cards — Zero Mid-Word Truncation */}
       <View style={styles.hubRow}>
-        <Pressable
+        <TactilePressable
           onPress={() => {
-            tactile.glide(true);
+            tactile.navTap();
             openPhase5Sheet({ id: 'weight_trend' });
           }}
+          pressedScale={0.975}
           accessibilityRole="button"
           accessibilityLabel="Open Weight Trend"
           style={styles.hubCardSlot}
+          contentStyle={styles.hubCardSlot}
         >
           <MachinedCard elevation="L1" padding={13} radius={17} style={styles.hubCardInner}>
             <View style={styles.hubIconRow}>
@@ -380,16 +406,18 @@ export function HistoryScreen({
               {latestWeightKg ? formatBodyweight(latestWeightKg, unit) : 'Tap to log'}
             </Text>
           </MachinedCard>
-        </Pressable>
+        </TactilePressable>
 
-        <Pressable
+        <TactilePressable
           onPress={() => {
-            tactile.glide(true);
+            tactile.navTap();
             openPhase5Sheet({ id: 'strength_records' });
           }}
+          pressedScale={0.975}
           accessibilityRole="button"
           accessibilityLabel="Open Strength Records"
           style={styles.hubCardSlot}
+          contentStyle={styles.hubCardSlot}
         >
           <MachinedCard elevation="L1" padding={13} radius={17} style={styles.hubCardInner}>
             <View style={styles.hubIconRow}>
@@ -413,7 +441,7 @@ export function HistoryScreen({
               {prLedger.length} {prLedger.length === 1 ? 'record' : 'records'}
             </Text>
           </MachinedCard>
-        </Pressable>
+        </TactilePressable>
       </View>
 
       {/* Deleted Workout 6s Undo Banner */}
@@ -433,7 +461,7 @@ export function HistoryScreen({
           </Text>
           <Pressable
             onPress={() => {
-              tactile.scrubDetent(0.5, -1);
+              tactile.hydraulicRelease();
               void restoreWorkout(lastDeletedWorkout);
             }}
             hitSlop={8}
@@ -469,18 +497,19 @@ export function HistoryScreen({
             deleteLabel="Delete"
             radius={16}
             onDelete={() => {
-              tactile.setLatch(0.45, false);
+              tactile.hydraulicRelease();
               void deleteWorkoutRecord(w.id);
             }}
           >
-            <Pressable
+            <TactilePressable
               onPress={() => {
-                tactile.glide(true);
+                tactile.navTap();
                 openFullscreenOverlay({ id: 'workout_detail', workout: w });
               }}
+              pressedScale={0.985}
               accessibilityRole="button"
               accessibilityLabel={`${w.name}, ${formatDateShort(w.dateKey)}, ${sets} sets`}
-              style={[
+              contentStyle={[
                 styles.workoutRowCard,
                 {
                   backgroundColor: palette.surface,
@@ -510,26 +539,30 @@ export function HistoryScreen({
                 </Text>
               </View>
 
-              <Pressable
-                onPress={(e) => {
-                  e.stopPropagation();
-                  tactile.glide(true);
-                  openPhase5Sheet({
-                    id: 'poster_studio',
-                    target: { scope: 'day', workout: w },
-                  });
-                }}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel={`Share ${w.name} poster`}
-                style={[
-                  styles.shareMiniBtn,
-                  { backgroundColor: palette.well, borderColor: palette.border },
-                ]}
-              >
-                <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-              </Pressable>
-            </Pressable>
+              <View style={styles.rowActionsInline}>
+                <TactilePressable
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    tactile.navTap();
+                    openPhase5Sheet({
+                      id: 'poster_studio',
+                      target: { scope: 'day', workout: w },
+                    });
+                  }}
+                  hitSlop={8}
+                  pressedScale={0.92}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Share ${w.name} poster`}
+                  contentStyle={[
+                    styles.shareMiniBtn,
+                    { backgroundColor: palette.well, borderColor: palette.border },
+                  ]}
+                >
+                  <Share2 size={15} strokeWidth={2} color={palette.textSecondary} />
+                </TactilePressable>
+                <ChevronRight size={16} strokeWidth={2} color={palette.textMuted} />
+              </View>
+            </TactilePressable>
           </SwipeableRow>
         );
       }
@@ -554,24 +587,25 @@ export function HistoryScreen({
                   {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
                 </Text>
               </View>
-              <Pressable
+              <TactilePressable
                 onPress={() => {
-                  tactile.glide(true);
+                  tactile.navTap();
                   openPhase5Sheet({
                     id: 'poster_studio',
                     target: { scope: 'week', block },
                   });
                 }}
                 hitSlop={8}
+                pressedScale={0.92}
                 accessibilityRole="button"
                 accessibilityLabel={`Share weekly poster for ${block.rangeLabel}`}
-                style={[
+                contentStyle={[
                   styles.shareMiniBtn,
                   { backgroundColor: palette.well, borderColor: palette.border },
                 ]}
               >
-                <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-              </Pressable>
+                <Share2 size={15} strokeWidth={2} color={palette.textSecondary} />
+              </TactilePressable>
             </View>
           </MachinedCard>
         );
@@ -597,24 +631,25 @@ export function HistoryScreen({
                   {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
                 </Text>
               </View>
-              <Pressable
+              <TactilePressable
                 onPress={() => {
-                  tactile.glide(true);
+                  tactile.navTap();
                   openPhase5Sheet({
                     id: 'poster_studio',
                     target: { scope: 'month', block },
                   });
                 }}
                 hitSlop={8}
+                pressedScale={0.92}
                 accessibilityRole="button"
                 accessibilityLabel={`Share monthly poster for ${block.monthLabel}`}
-                style={[
+                contentStyle={[
                   styles.shareMiniBtn,
                   { backgroundColor: palette.well, borderColor: palette.border },
                 ]}
               >
-                <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-              </Pressable>
+                <Share2 size={15} strokeWidth={2} color={palette.textSecondary} />
+              </TactilePressable>
             </View>
           </MachinedCard>
         );
@@ -639,24 +674,25 @@ export function HistoryScreen({
                 {formatInlineTonnageNoBreak(block.totalVolumeKg, unit)}
               </Text>
             </View>
-            <Pressable
+            <TactilePressable
               onPress={() => {
-                tactile.glide(true);
+                tactile.navTap();
                 openPhase5Sheet({
                   id: 'poster_studio',
                   target: { scope: 'quarter', block },
                 });
               }}
               hitSlop={8}
+              pressedScale={0.92}
               accessibilityRole="button"
               accessibilityLabel={`Share 3-month poster for ${block.title}`}
-              style={[
+              contentStyle={[
                 styles.shareMiniBtn,
                 { backgroundColor: palette.well, borderColor: palette.border },
               ]}
             >
-              <Share2 size={14} strokeWidth={2} color={palette.textSecondary} />
-            </Pressable>
+              <Share2 size={15} strokeWidth={2} color={palette.textSecondary} />
+            </TactilePressable>
           </View>
         </MachinedCard>
       );
@@ -666,6 +702,9 @@ export function HistoryScreen({
       openFullscreenOverlay,
       openPhase5Sheet,
       palette.border,
+      palette.dangerBorder,
+      palette.dangerSoft,
+      palette.dangerText,
       palette.surface,
       palette.textMuted,
       palette.textPrimary,
@@ -673,6 +712,11 @@ export function HistoryScreen({
       palette.well,
       unit,
     ]
+  );
+
+  const renderTimelineSeparator = useCallback(
+    () => <View style={styles.listGap10} />,
+    []
   );
 
   // Virtualized FlatList path for 4-Tier Timeline (Year-3 450+ workout scalability — UX-036)
@@ -698,12 +742,11 @@ export function HistoryScreen({
           initialNumToRender={12}
           maxToRenderPerBatch={10}
           windowSize={5}
-          removeClippedSubviews
           contentContainerStyle={[
             styles.scrollContent,
             { paddingBottom: dockClearance + 24 },
           ]}
-          ItemSeparatorComponent={() => <View style={styles.listGap10} />}
+          ItemSeparatorComponent={renderTimelineSeparator}
           ListHeaderComponent={
             <View style={styles.timelineHeaderWrap}>
               {topHeaderBlock}
@@ -714,7 +757,7 @@ export function HistoryScreen({
                     <Pressable
                       key={tier.id}
                       onPress={() => {
-                        tactile.scrubDetent(0.45, 1);
+                        tactile.navTap();
                         setPeriodTier(tier.id);
                         setTimelineLimit(TIMELINE_PAGE_SIZE);
                       }}
@@ -757,7 +800,7 @@ export function HistoryScreen({
                   size="md"
                   fullWidth
                   onPress={() => {
-                    tactile.glide(true);
+                    tactile.navTap();
                     openFullscreenOverlay({ id: 'smart_import', initialMode: 'history' });
                   }}
                 />
@@ -773,7 +816,6 @@ export function HistoryScreen({
                   size="md"
                   fullWidth
                   onPress={() => {
-                    tactile.scrubDetent(0.5, 1);
                     setTimelineLimit((n) => n + TIMELINE_PAGE_SIZE);
                   }}
                 />
@@ -862,7 +904,7 @@ export function HistoryScreen({
                     <Pressable
                       key={cell.key}
                       onPress={() => {
-                        tactile.scrubDetent(0.45, 0);
+                        tactile.navTap();
                         setSelectedCalDateKey(cell.dateKey!);
                       }}
                       accessibilityRole="button"
@@ -970,13 +1012,13 @@ export function HistoryScreen({
               {STATS_RANGES.map((r) => {
                 const active = statsRange === r.id;
                 return (
-                  <Pressable
-                    key={r.id}
-                    onPress={() => {
-                      tactile.scrubDetent(0.45, 1);
-                      setStatsRange(r.id);
-                      setSelectedBarId(null);
-                    }}
+                    <Pressable
+                      key={r.id}
+                      onPress={() => {
+                        tactile.navTap();
+                        setStatsRange(r.id);
+                        setSelectedBarId(null);
+                      }}
                     accessibilityRole="button"
                     accessibilityState={{ selected: active }}
                     style={[
@@ -1116,7 +1158,7 @@ export function HistoryScreen({
                         <Pressable
                           key={bar.id}
                           onPress={() => {
-                            tactile.scrubDetent(0.45, 0);
+                            tactile.navTap();
                             setSelectedBarId(isSel ? null : bar.id);
                           }}
                           accessibilityRole="button"
@@ -1280,42 +1322,68 @@ export function HistoryScreen({
                 </MachinedCard>
               ) : (
                 <>
-                  {prLedger.slice(0, bestsLimit).map((entry) => (
-                    <MachinedCard key={entry.exerciseId} elevation="L1" padding={13} radius={15}>
-                      <View style={styles.prRow}>
-                        <View style={styles.flexMin}>
-                          <Text
-                            style={[styles.workoutRowTitle, { color: palette.textPrimary }]}
-                            numberOfLines={2}
-                          >
-                            {entry.exerciseName}
-                          </Text>
-                          <Text style={[styles.workoutRowDate, { color: palette.textMuted }]}>
-                            {formatDateShort(entry.dateKey)}
-                            {entry.topWeightKg && entry.topWeightKg > 0
-                              ? ` · ${formatLoadWithUnit(entry.topWeightKg, unit)} × ${entry.topReps}`
-                              : ` · ${entry.topReps} reps`}
-                          </Text>
-                        </View>
-                        <View style={styles.prRight}>
-                          <Text
-                            style={[
-                              styles.prValue,
-                              TABULAR_NUMS_STYLE,
-                              { color: palette.copperText },
-                            ]}
-                          >
-                            {entry.e1rmKg
+                  <MachinedCard elevation="L1" padding={0} radius={18}>
+                    {prLedger.slice(0, bestsLimit).map((entry, idx, arr) => (
+                      <React.Fragment key={entry.exerciseId}>
+                        <TactilePressable
+                          onPress={() => {
+                            tactile.navTap();
+                            openPhase5Sheet({
+                              id: 'lift_dossier',
+                              exerciseId: entry.exerciseId,
+                            });
+                          }}
+                          pressedScale={0.985}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${entry.exerciseName}, estimated 1RM ${
+                            entry.e1rmKg
                               ? formatE1RM(entry.e1rmKg, unit)
-                              : `${entry.topReps} reps`}
-                          </Text>
-                          <Text style={[styles.prTag, { color: palette.textMuted }]}>
-                            Est. 1RM
-                          </Text>
-                        </View>
-                      </View>
-                    </MachinedCard>
-                  ))}
+                              : `${entry.topReps} reps`
+                          }`}
+                          contentStyle={styles.prUnifiedRow}
+                        >
+                          <View style={styles.flexMin}>
+                            <Text
+                              style={[styles.workoutRowTitle, { color: palette.textPrimary }]}
+                              numberOfLines={2}
+                            >
+                              {entry.exerciseName}
+                            </Text>
+                            <Text style={[styles.workoutRowDate, { color: palette.textMuted }]}>
+                              {formatDateShort(entry.dateKey)}
+                              {entry.topWeightKg && entry.topWeightKg > 0
+                                ? ` · ${formatLoadWithUnit(entry.topWeightKg, unit)} × ${entry.topReps}`
+                                : ` · ${entry.topReps} reps`}
+                            </Text>
+                          </View>
+                          <View style={styles.prRight}>
+                            <Text
+                              style={[
+                                styles.prValue,
+                                TABULAR_NUMS_STYLE,
+                                { color: palette.copperText },
+                              ]}
+                            >
+                              {entry.e1rmKg
+                                ? formatE1RM(entry.e1rmKg, unit)
+                                : `${entry.topReps} reps`}
+                            </Text>
+                            <Text style={[styles.prTag, { color: palette.textMuted }]}>
+                              Est. 1RM
+                            </Text>
+                          </View>
+                        </TactilePressable>
+                        {idx < arr.length - 1 ? (
+                          <View
+                            style={[
+                              styles.prRowDivider,
+                              { backgroundColor: palette.hairline },
+                            ]}
+                          />
+                        ) : null}
+                      </React.Fragment>
+                    ))}
+                  </MachinedCard>
 
                   {bestsLimit < prLedger.length ? (
                     <TactileButton
@@ -1324,7 +1392,6 @@ export function HistoryScreen({
                       size="md"
                       fullWidth
                       onPress={() => {
-                        tactile.scrubDetent(0.5, 1);
                         setBestsLimit((n) => n + BESTS_PAGE_SIZE);
                       }}
                     />
@@ -1493,10 +1560,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     marginTop: 3,
   },
+  rowActionsInline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   shareMiniBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1681,11 +1753,17 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
     fontSize: 12,
   },
-  prRow: {
+  prUnifiedRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  prRowDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginHorizontal: 14,
   },
   prRight: {
     alignItems: 'flex-end',

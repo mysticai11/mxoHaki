@@ -16,7 +16,7 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import { ChevronRight, Play, Plus, Scale } from 'lucide-react-native';
 import Animated from 'react-native-reanimated';
 import {
@@ -43,6 +43,7 @@ import {
   RecessedWell,
   SafeScreen,
   TactileButton,
+  TactilePressable,
   useBottomDockClearance,
   WidgetErrorBoundary,
 } from '../../kit';
@@ -310,7 +311,7 @@ export function TrainScreen(): React.ReactElement {
   };
 
   const handleEmptyWorkoutPress = () => {
-    tactile.scrubDetent(0.5, 1);
+    tactile.navTap();
     if (activeSession) {
       openPhase5Sheet({
         id: 'overwrite_active_confirm',
@@ -362,15 +363,16 @@ export function TrainScreen(): React.ReactElement {
 
           <View style={styles.topRightActions}>
             {/* Canonical Single-Source Bodyweight Pill */}
-            <Pressable
+            <TactilePressable
               onPress={() => {
                 tactile.glide(true);
                 openSheet('weight_log', {});
               }}
               hitSlop={6}
+              pressedScale={0.94}
               accessibilityRole="button"
               accessibilityLabel={`Bodyweight ${bodyweightLabel}. Tap to log weight`}
-              style={[
+              contentStyle={[
                 styles.weightPill,
                 {
                   backgroundColor: palette.surface,
@@ -389,18 +391,19 @@ export function TrainScreen(): React.ReactElement {
               >
                 {bodyweightLabel}
               </Text>
-            </Pressable>
+            </TactilePressable>
 
             {/* 36×36 Circular Machined Avatar Badge (>= 44×44 with hitSlop) */}
-            <Pressable
+            <TactilePressable
               onPress={() => {
                 tactile.glide(true);
                 openFullscreenOverlay({ id: 'settings_vault' });
               }}
               hitSlop={6}
+              pressedScale={0.92}
               accessibilityRole="button"
               accessibilityLabel="Open settings and backup"
-              style={[
+              contentStyle={[
                 styles.avatarCircle,
                 {
                   backgroundColor: palette.elevated,
@@ -415,27 +418,18 @@ export function TrainScreen(): React.ReactElement {
                   {monogram}
                 </Text>
               )}
-            </Pressable>
+            </TactilePressable>
           </View>
         </View>
 
         {/* Card 1 — Hero Today's Session DepthCard */}
         <View style={styles.heroBlock}>
-          <Pressable
-            onPress={handleHeroPrimaryPress}
-            accessibilityRole="button"
-            accessibilityLabel={
-              activeSession
-                ? `Resume active workout ${heroTitle}`
-                : `Preview and start ${heroTitle}`
-            }
+          <DepthCard
+            depthMultiplier={1.0}
+            tiltEnabled
+            radius={22}
+            padding={20}
           >
-            <DepthCard
-              depthMultiplier={1.0}
-              tiltEnabled
-              radius={22}
-              padding={20}
-            >
             <View style={styles.heroInner}>
               {/* Eyebrow + Honest Readiness / Live Telemetry */}
               <View style={styles.heroMetaRow}>
@@ -506,15 +500,15 @@ export function TrainScreen(): React.ReactElement {
               </View>
             </View>
           </DepthCard>
-          </Pressable>
 
           {/* Quiet + Empty Workout Row */}
-          <Pressable
+          <TactilePressable
             onPress={handleEmptyWorkoutPress}
             hitSlop={6}
+            pressedScale={0.98}
             accessibilityRole="button"
             accessibilityLabel="Start an empty workout"
-            style={styles.emptyWorkoutRow}
+            contentStyle={styles.emptyWorkoutRow}
           >
             <View style={styles.emptyWorkoutLeft}>
               <Plus size={15} strokeWidth={2} color={palette.textSecondary} />
@@ -523,7 +517,7 @@ export function TrainScreen(): React.ReactElement {
               </Text>
             </View>
             <ChevronRight size={15} strokeWidth={2} color={palette.textMuted} />
-          </Pressable>
+          </TactilePressable>
         </View>
 
         {/* Card 2 — Weekly Cadence DepthCard */}

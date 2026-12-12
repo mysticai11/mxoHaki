@@ -36,6 +36,7 @@ import Animated, {
   useDerivedValue,
   useSharedValue,
   withTiming,
+  type SharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useTheme, type ThemeRevealOrigin } from '../theme';
@@ -293,13 +294,44 @@ export function WavefrontThemeReveal({
     width,
   ]);
 
+  if (snapshotState) {
+    return (
+      <WavefrontSnapshotCanvas
+        snapshotState={snapshotState}
+        progress={progress}
+        width={width}
+        height={height}
+      />
+    );
+  }
+
+  if (fallbackState) {
+    return (
+      <WavefrontFallbackOverlay
+        prevBg={fallbackState.prevBg}
+        fallbackOpacity={fallbackOpacity}
+      />
+    );
+  }
+
+  return null;
+}
+
+function WavefrontSnapshotCanvas({
+  snapshotState,
+  progress,
+  width,
+  height,
+}: {
+  readonly snapshotState: SnapshotRevealState;
+  readonly progress: SharedValue<number>;
+  readonly width: number;
+  readonly height: number;
+}): React.ReactElement {
   const snapshotPicture = useDerivedValue<SkPicture>(() => {
     'worklet';
     const w = Math.max(1, width);
     const h = Math.max(1, height);
-    if (!snapshotState) {
-      return createPicture(() => {}, { width: w, height: h });
-    }
     const { image, originX, originY, maxRadius } = snapshotState;
     const radius = progress.value * maxRadius;
     const imgW = image.width();
@@ -329,32 +361,34 @@ export function WavefrontThemeReveal({
     );
   }, [height, snapshotState, width]);
 
+  return (
+    <Canvas style={styles.overlay} pointerEvents="none">
+      <Picture picture={snapshotPicture} />
+    </Canvas>
+  );
+}
+
+function WavefrontFallbackOverlay({
+  prevBg,
+  fallbackOpacity,
+}: {
+  readonly prevBg: string;
+  readonly fallbackOpacity: SharedValue<number>;
+}): React.ReactElement {
   const fallbackStyle = useAnimatedStyle(() => ({
     opacity: fallbackOpacity.value,
   }));
 
-  if (snapshotState) {
-    return (
-      <Canvas style={styles.overlay} pointerEvents="none">
-        <Picture picture={snapshotPicture} />
-      </Canvas>
-    );
-  }
-
-  if (fallbackState) {
-    return (
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.overlay,
-          { backgroundColor: fallbackState.prevBg },
-          fallbackStyle,
-        ]}
-      />
-    );
-  }
-
-  return null;
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.overlay,
+        { backgroundColor: prevBg },
+        fallbackStyle,
+      ]}
+    />
+  );
 }
 
 const styles = StyleSheet.create({
@@ -365,6 +399,5 @@ const styles = StyleSheet.create({
     bottom: 0,
     left: 0,
     zIndex: 9999,
-    elevation: 9999,
   },
 });

@@ -26,6 +26,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { ChevronLeft, X } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   interpolate,
   useAnimatedStyle,
   useSharedValue,
@@ -41,6 +42,7 @@ import { tactile } from '../native/tactile';
 import { isPhase5SheetCurrentlyOpen } from '../navigation/Phase5OverlayHost';
 import { useSheetStore, type ActiveSheetEntry } from '../state/sheetStore';
 import { NATIVE_FONT_FAMILY, RADII, SPACING, useTheme } from '../theme';
+import { TactilePressable } from './TactilePressable';
 
 export interface SheetDescriptor {
   readonly title: string;
@@ -71,21 +73,29 @@ export function PhysicsSheetPortal({
 
   const sheetHeightSV = useSharedValue(Math.round(windowHeight * 0.56));
   const translateYSV = useSharedValue(windowHeight);
+  const dragStartYSV = useSharedValue(0);
   const keyboardLiftSV = useSharedValue(0);
   const backdropSV = useSharedValue(0);
 
+  // Single-source keyboard ownership: Android uses softwareKeyboardLayoutMode="resize"
+  // so the OS already shrinks windowHeight; only iOS needs explicit translateY lift.
   useEffect(() => {
-    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
-    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const isIOS = Platform.OS === 'ios';
+    const showEvent = isIOS ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = isIOS ? 'keyboardWillHide' : 'keyboardDidHide';
     const showSub = Keyboard.addListener(showEvent, (e) => {
       const h = e.endCoordinates?.height ?? 0;
       setKeyboardHeight(h);
-      const lift = h > 0 ? Math.max(0, h - insets.bottom) : 0;
-      keyboardLiftSV.value = withTiming(lift, { duration: 220 });
+      if (isIOS) {
+        const lift = h > 0 ? Math.max(0, h - insets.bottom) : 0;
+        keyboardLiftSV.value = withTiming(lift, { duration: 220 });
+      }
     });
     const hideSub = Keyboard.addListener(hideEvent, () => {
       setKeyboardHeight(0);
-      keyboardLiftSV.value = withTiming(0, { duration: 220 });
+      if (isIOS) {
+        keyboardLiftSV.value = withTiming(0, { duration: 220 });
+      }
     });
     return () => {
       showSub.remove();
@@ -96,7 +106,10 @@ export function PhysicsSheetPortal({
   const finalizeUnmount = useCallback(() => {
     setIsVisible(false);
     setRenderedSheet(null);
-  }, []);
+    if (!useSheetStore.getState().activeSheet && !isPhase5SheetCurrentlyOpen()) {
+      motionDepth.sheetProgress.value = 0;
+    }
+  }, [motionDepth.sheetProgress]);
 
   const dismissWithFeedback = useCallback(() => {
     if (!useSheetStore.getState().activeSheet) return;
@@ -116,6 +129,9 @@ export function PhysicsSheetPortal({
 
   useEffect(() => {
     if (activeSheet) {
+      if (!isVisible) {
+        translateYSV.value = windowHeight;
+      }
       setRenderedSheet(activeSheet);
       setIsVisible(true);
       tactile.glide(true);
@@ -163,11 +179,15 @@ export function PhysicsSheetPortal({
         .activeOffsetY([-6, 6])
         .onStart(() => {
           'worklet';
+          cancelAnimation(translateYSV);
+          cancelAnimation(backdropSV);
+          cancelAnimation(motionDepth.sheetProgress);
+          dragStartYSV.value = translateYSV.value;
           scheduleOnRN(dismissKeyboardFromWorklet);
         })
         .onUpdate((event) => {
           'worklet';
-          const dy = event.translationY;
+          const dy = dragStartYSV.value + event.translationY;
           if (dy < 0) {
             translateYSV.value = rubberBand(dy, 28, 0.45);
           } else {
@@ -198,6 +218,7 @@ export function PhysicsSheetPortal({
       backdropSV,
       dismissKeyboardFromWorklet,
       dismissWithFeedback,
+      dragStartYSV,
       motionDepth.sheetProgress,
       sheetHeightSV,
       translateYSV,
@@ -221,9 +242,10 @@ export function PhysicsSheetPortal({
   }
 
   const descriptor = resolveSheet(renderedSheet);
+  const iosKeyboardReserve = Platform.OS === 'ios' ? keyboardHeight * 0.85 : 0;
   const maxSheetHeight = Math.max(
-    280,
-    Math.round(windowHeight - Math.max(insets.top, 24) - 24 - keyboardHeight * 0.85)
+    260,
+    Math.round(windowHeight - Math.max(insets.top, 24) - 24 - iosKeyboardReserve)
   );
 
   return (
@@ -249,30 +271,30 @@ export function PhysicsSheetPortal({
         />
       </Pressable>
 
-      {/* Machined L2 Root-Portal Sheet Container (Strict Split-Node Rule) */}
-      <Animated.View
-        onLayout={handleSheetLayout}
-        style={[
-          styles.sheetFrame,
-          {
-            maxHeight: maxSheetHeight,
-            borderTopLeftRadius: RADII.sheet,
-            borderTopRightRadius: RADII.sheet,
-            backgroundColor: palette.elevated,
-            borderColor: palette.borderStrong,
-            paddingBottom:
-              keyboardHeight > 0 ? 12 : Math.max(insets.bottom, 16) + 8,
-          },
-          sheetAnimatedStyle,
-        ]}
-      >
-        <LinearGradient
-          colors={palette.elevatedGradient}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={styles.fullFill}
-          pointerEvents="none"
-        />
+      {/* Machined L2 Root-Portal Sheet Container (Strict Split-Node Rule: outer transform, inner surface) */}
+      <Animated.View style={[styles.sheetPositioner, sheetAnimatedStyle]} pointerEvents="box-none">
+        <View
+          onLayout={handleSheetLayout}
+          style={[
+            styles.sheetFrame,
+            {
+              maxHeight: maxSheetHeight,
+              borderTopLeftRadius: RADII.sheet,
+              borderTopRightRadius: RADII.sheet,
+              backgroundColor: palette.elevated,
+              borderColor: palette.borderStrong,
+              paddingBottom:
+                keyboardHeight > 0 ? 12 : Math.max(insets.bottom, 16) + 8,
+            },
+          ]}
+        >
+          <LinearGradient
+            colors={palette.elevatedGradient}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 1 }}
+            style={styles.fullFill}
+            pointerEvents="none"
+          />
 
         {/* 1px top specular hairline */}
         <View
@@ -294,12 +316,13 @@ export function PhysicsSheetPortal({
             <View style={styles.titleRow}>
               <View style={styles.titleLeft}>
                 {stackDepth > 0 ? (
-                  <Pressable
+                  <TactilePressable
                     onPress={handleBackStep}
-                    hitSlop={6}
+                    hitSlop={8}
+                    pressedScale={0.92}
                     accessibilityRole="button"
                     accessibilityLabel="Go back to previous sheet"
-                    style={[
+                    contentStyle={[
                       styles.circleBtn,
                       {
                         backgroundColor: palette.surface,
@@ -308,7 +331,7 @@ export function PhysicsSheetPortal({
                     ]}
                   >
                     <ChevronLeft size={18} strokeWidth={2} color={palette.textPrimary} />
-                  </Pressable>
+                  </TactilePressable>
                 ) : null}
 
                 <View style={styles.titleStack}>
@@ -331,12 +354,13 @@ export function PhysicsSheetPortal({
                 </View>
               </View>
 
-              <Pressable
+              <TactilePressable
                 onPress={dismissWithFeedback}
-                hitSlop={6}
+                hitSlop={8}
+                pressedScale={0.92}
                 accessibilityRole="button"
                 accessibilityLabel="Close sheet"
-                style={[
+                contentStyle={[
                   styles.circleBtn,
                   {
                     backgroundColor: palette.surface,
@@ -345,7 +369,7 @@ export function PhysicsSheetPortal({
                 ]}
               >
                 <X size={17} strokeWidth={2} color={palette.textSecondary} />
-              </Pressable>
+              </TactilePressable>
             </View>
           </View>
         </GestureDetector>
@@ -353,6 +377,7 @@ export function PhysicsSheetPortal({
         <View style={[styles.divider, { backgroundColor: palette.hairline }]} />
 
         <View style={styles.body}>{descriptor.content}</View>
+        </View>
       </Animated.View>
     </View>
   );
@@ -375,6 +400,9 @@ const styles = StyleSheet.create({
     zIndex: 9998,
     elevation: 9998,
     justifyContent: 'flex-end',
+  },
+  sheetPositioner: {
+    width: '100%',
   },
   sheetFrame: {
     width: '100%',
@@ -432,9 +460,9 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   circleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',

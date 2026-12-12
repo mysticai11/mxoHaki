@@ -11,12 +11,8 @@
 import {
   addDaysToDateKey,
   computePeriodAnalytics,
-  computeWorkoutVolumeKg,
   getIsoWeekStartKey,
-  getWorkingSetsCount,
-  hasCompletedWorkingSets,
   isWorkingSet,
-  rankWorkoutMuscles,
 } from '../analytics';
 import { CANONICAL_MUSCLE_ORDER, getExerciseById } from '../exercises/catalog';
 import {
@@ -41,6 +37,7 @@ export type HistoryPeriodTier = 'day' | 'week' | 'month' | 'quarter';
 export type StatsRangeKey = '7d' | '30d' | '90d' | 'all';
 
 const WEEKDAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+const WEEKDAY_SUN_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTH_SHORT = [
   'Jan',
   'Feb',
@@ -199,12 +196,16 @@ const CANONICAL_MUSCLE_RANK_LOCAL: Readonly<Record<CanonicalMuscleId, number>> =
     return acc;
   }, {} as Record<CanonicalMuscleId, number>);
 
+const CANONICAL_MUSCLE_LABELS: readonly string[] = CANONICAL_MUSCLE_ORDER.map((m) =>
+  formatMuscleLabel(m)
+);
+
 function compareIsoDesc(a: string, b: string): number {
   return a > b ? -1 : a < b ? 1 : 0;
 }
 
 interface PrecomputedExerciseSummary {
-  readonly muscle: CanonicalMuscleId | 'other';
+  readonly muscleIdx: number; // -1 for 'other', 0..9 for CANONICAL_MUSCLE_ORDER
   readonly liftKey: string;
   readonly name: string;
   readonly bodyweight: boolean;
@@ -220,24 +221,59 @@ interface PeriodWorkoutMetrics {
   readonly volumeKg: number;
   readonly prCount: number;
   readonly durationMinutes: number;
+  readonly dayNum: number | null;
+  readonly year: number;
+  readonly month: number;
+  readonly day: number;
+  readonly monthPrefix: string;
+  readonly quarterKey: string;
+  readonly weekStartKey: string;
+  readonly weekStartDayNum: number | null;
   readonly exercises: readonly PrecomputedExerciseSummary[];
 }
 
 const DEFAULT_WORKOUT_METRICS_CACHE = new WeakMap<WorkoutRecord, PeriodWorkoutMetrics | null>();
+const LIFT_KEY_CACHE = new Map<string, string>();
+const MONTH_PREFIX_CACHE = new Map<number, string>();
+const QUARTER_KEY_CACHE = new Map<number, string>();
+const CIVIL_ISO_CACHE = new Map<number, string>();
 
-function countPRs(sessions: readonly WorkoutRecord[]): number {
-  let count = 0;
-  for (let i = 0; i < sessions.length; i++) {
-    const exs = sessions[i]!.exercises;
-    for (let j = 0; j < exs.length; j++) {
-      const sets = exs[j]!.sets;
-      for (let k = 0; k < sets.length; k++) {
-        const s = sets[k]!;
-        if (isWorkingSet(s) && s.isPR) count += 1;
-      }
-    }
-  }
-  return count;
+function cachedLiftKey(name: string): string {
+  const hit = LIFT_KEY_CACHE.get(name);
+  if (hit !== undefined) return hit;
+  const normalized = name.trim().toLowerCase();
+  if (LIFT_KEY_CACHE.size > 1024) LIFT_KEY_CACHE.clear();
+  LIFT_KEY_CACHE.set(name, normalized);
+  return normalized;
+}
+
+function cachedMonthPrefix(year: number, month: number): string {
+  const k = year * 16 + month;
+  const hit = MONTH_PREFIX_CACHE.get(k);
+  if (hit !== undefined) return hit;
+  const s = `${year}-${month < 10 ? '0' : ''}${month}`;
+  if (MONTH_PREFIX_CACHE.size > 512) MONTH_PREFIX_CACHE.clear();
+  MONTH_PREFIX_CACHE.set(k, s);
+  return s;
+}
+
+function cachedQuarterKey(year: number, q: number): string {
+  const k = year * 8 + q;
+  const hit = QUARTER_KEY_CACHE.get(k);
+  if (hit !== undefined) return hit;
+  const s = `${year}-Q${q}`;
+  if (QUARTER_KEY_CACHE.size > 256) QUARTER_KEY_CACHE.clear();
+  QUARTER_KEY_CACHE.set(k, s);
+  return s;
+}
+
+function cachedCivilIso(dayNum: number): string {
+  const hit = CIVIL_ISO_CACHE.get(dayNum);
+  if (hit !== undefined) return hit;
+  const s = formatCivilIso(dayNum);
+  if (CIVIL_ISO_CACHE.size > 2048) CIVIL_ISO_CACHE.clear();
+  CIVIL_ISO_CACHE.set(dayNum, s);
+  return s;
 }
 
 function computeSingleWorkoutMetrics(
@@ -255,8 +291,9 @@ function computeSingleWorkoutMetrics(
   let prCount = 0;
   const exercises: PrecomputedExerciseSummary[] = [];
 
-  for (let i = 0; i < w.exercises.length; i++) {
-    const ex = w.exercises[i]!;
+  const exList = w.exercises;
+  for (let i = 0; i < exList.length; i++) {
+    const ex = exList[i]!;
     const sets = ex.sets;
     let exWorkingSets = 0;
     let exTonnage = 0;
@@ -265,7 +302,7 @@ function computeSingleWorkoutMetrics(
 
     for (let j = 0; j < sets.length; j++) {
       const s = sets[j]!;
-      if (!isWorkingSet(s)) continue;
+      if (!s.isCompleted || s.setType === 'warmup') continue;
       exWorkingSets += 1;
       if (s.isPR) prCount += 1;
       const wKg = s.weightKg ?? 0;
@@ -290,10 +327,11 @@ function computeSingleWorkoutMetrics(
       ex.primaryMuscle ??
       getExerciseById(ex.exerciseId || ex.name, customExercises)?.primaryMuscle ??
       'other';
+    const muscleIdx = muscle === 'other' ? -1 : (CANONICAL_MUSCLE_RANK_LOCAL[muscle] ?? -1);
 
     exercises.push({
-      muscle,
-      liftKey: ex.name.trim().toLowerCase(),
+      muscleIdx,
+      liftKey: cachedLiftKey(ex.name),
       name: ex.name,
       bodyweight: Boolean(ex.bodyweight),
       workingSets: exWorkingSets,
@@ -303,17 +341,56 @@ function computeSingleWorkoutMetrics(
     });
   }
 
-  const result: PeriodWorkoutMetrics | null =
-    workingSets === 0
-      ? null
-      : {
-          workout: w,
-          workingSets,
-          volumeKg,
-          prCount,
-          durationMinutes: Math.max(0, Number(w.durationMinutes) || 0),
-          exercises,
-        };
+  let result: PeriodWorkoutMetrics | null = null;
+  if (workingSets > 0) {
+    const dk = w.dateKey;
+    let year = 2026;
+    let month = 1;
+    let day = 1;
+    let dayNum: number | null = null;
+    if (dk.length >= 10 && dk.charCodeAt(4) === 45 && dk.charCodeAt(7) === 45) {
+      const y =
+        (dk.charCodeAt(0) - 48) * 1000 +
+        (dk.charCodeAt(1) - 48) * 100 +
+        (dk.charCodeAt(2) - 48) * 10 +
+        (dk.charCodeAt(3) - 48);
+      const mo = (dk.charCodeAt(5) - 48) * 10 + (dk.charCodeAt(6) - 48);
+      const d = (dk.charCodeAt(8) - 48) * 10 + (dk.charCodeAt(9) - 48);
+      if (y >= 1900 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        year = y;
+        month = mo;
+        day = d;
+        dayNum = daysFromCivil(y, mo, d);
+      }
+    }
+    const q = Math.floor((month - 1) / 3) + 1;
+    let weekStartKey: string;
+    let weekStartDayNum: number | null;
+    if (dayNum !== null) {
+      const monBasedDow = (((dayNum + 3) % 7) + 7) % 7;
+      weekStartDayNum = dayNum - monBasedDow;
+      weekStartKey = cachedCivilIso(weekStartDayNum);
+    } else {
+      weekStartKey = getIsoWeekStartKey(dk);
+      weekStartDayNum = parseIsoDayNumber(weekStartKey);
+    }
+    result = {
+      workout: w,
+      workingSets,
+      volumeKg,
+      prCount,
+      durationMinutes: Math.max(0, Number(w.durationMinutes) || 0),
+      dayNum,
+      year,
+      month,
+      day,
+      monthPrefix: dayNum !== null ? cachedMonthPrefix(year, month) : dk.slice(0, 7),
+      quarterKey: cachedQuarterKey(year, q),
+      weekStartKey,
+      weekStartDayNum,
+      exercises,
+    };
+  }
 
   if (useCache) {
     DEFAULT_WORKOUT_METRICS_CACHE.set(w, result);
@@ -321,23 +398,29 @@ function computeSingleWorkoutMetrics(
   return result;
 }
 
+const MUSCLE_COUNT = CANONICAL_MUSCLE_ORDER.length;
+const SCRATCH_MUSCLE_SETS = new Float64Array(MUSCLE_COUNT);
+const SCRATCH_MUSCLE_TONNAGE = new Float64Array(MUSCLE_COUNT);
+const SCRATCH_LIFT_MAP = new Map<
+  string,
+  {
+    name: string;
+    bestWeightKg: number | null;
+    bestReps: number;
+    sessionsCount: number;
+    lastWorkoutId: string;
+    bodyweight: boolean;
+  }
+>();
+
 function summarizePeriodDetails(
   items: readonly PeriodWorkoutMetrics[],
   muscleLimit = 5,
   liftLimit = 6
 ): { topMuscles: PeriodMuscleShare[]; topLifts: PeriodTopLift[] } {
-  const muscleMap = new Map<CanonicalMuscleId, { workingSets: number; tonnageKg: number }>();
-  const liftMap = new Map<
-    string,
-    {
-      name: string;
-      bestWeightKg: number | null;
-      bestReps: number;
-      sessionsCount: number;
-      lastWorkoutId: string;
-      bodyweight: boolean;
-    }
-  >();
+  SCRATCH_MUSCLE_SETS.fill(0);
+  SCRATCH_MUSCLE_TONNAGE.fill(0);
+  SCRATCH_LIFT_MAP.clear();
 
   let totalMuscleSets = 0;
 
@@ -347,21 +430,16 @@ function summarizePeriodDetails(
     const exercises = item.exercises;
     for (let eIdx = 0; eIdx < exercises.length; eIdx++) {
       const ex = exercises[eIdx]!;
-
-      if (ex.muscle !== 'other') {
+      const mIdx = ex.muscleIdx;
+      if (mIdx >= 0) {
         totalMuscleSets += ex.workingSets;
-        const prevM = muscleMap.get(ex.muscle);
-        if (prevM) {
-          prevM.workingSets += ex.workingSets;
-          prevM.tonnageKg += ex.tonnageKg;
-        } else {
-          muscleMap.set(ex.muscle, { workingSets: ex.workingSets, tonnageKg: ex.tonnageKg });
-        }
+        SCRATCH_MUSCLE_SETS[mIdx] = (SCRATCH_MUSCLE_SETS[mIdx] ?? 0) + ex.workingSets;
+        SCRATCH_MUSCLE_TONNAGE[mIdx] = (SCRATCH_MUSCLE_TONNAGE[mIdx] ?? 0) + ex.tonnageKg;
       }
 
-      const curL = liftMap.get(ex.liftKey);
+      const curL = SCRATCH_LIFT_MAP.get(ex.liftKey);
       if (!curL) {
-        liftMap.set(ex.liftKey, {
+        SCRATCH_LIFT_MAP.set(ex.liftKey, {
           name: ex.name,
           bestWeightKg: ex.bestWeightKg,
           bestReps: ex.bestReps,
@@ -388,66 +466,127 @@ function summarizePeriodDetails(
     }
   }
 
-  const topMuscles: PeriodMuscleShare[] =
-    totalMuscleSets <= 0
-      ? []
-      : Array.from(muscleMap.entries())
-          .sort(
-            (a, b) =>
-              b[1].workingSets - a[1].workingSets ||
-              b[1].tonnageKg - a[1].tonnageKg ||
-              CANONICAL_MUSCLE_RANK_LOCAL[a[0]] - CANONICAL_MUSCLE_RANK_LOCAL[b[0]]
-          )
-          .slice(0, muscleLimit)
-          .map(([id, st]) => ({
-            id,
-            label: formatMuscleLabel(id),
-            sets: Math.round(st.workingSets * 10) / 10,
-            pct: Math.round((st.workingSets / totalMuscleSets) * 100),
-          }));
+  let topMuscles: PeriodMuscleShare[];
+  if (totalMuscleSets <= 0) {
+    topMuscles = [];
+  } else {
+    const activeIndices: number[] = [];
+    for (let idx = 0; idx < MUSCLE_COUNT; idx++) {
+      if ((SCRATCH_MUSCLE_SETS[idx] ?? 0) > 0) activeIndices.push(idx);
+    }
+    activeIndices.sort(
+      (a, b) =>
+        (SCRATCH_MUSCLE_SETS[b] ?? 0) - (SCRATCH_MUSCLE_SETS[a] ?? 0) ||
+        (SCRATCH_MUSCLE_TONNAGE[b] ?? 0) - (SCRATCH_MUSCLE_TONNAGE[a] ?? 0) ||
+        a - b
+    );
+    const take = Math.min(muscleLimit, activeIndices.length);
+    topMuscles = new Array(take);
+    for (let i = 0; i < take; i++) {
+      const idx = activeIndices[i]!;
+      const sets = SCRATCH_MUSCLE_SETS[idx]!;
+      topMuscles[i] = {
+        id: CANONICAL_MUSCLE_ORDER[idx]!,
+        label: CANONICAL_MUSCLE_LABELS[idx]!,
+        sets: Math.round(sets * 10) / 10,
+        pct: Math.round((sets / totalMuscleSets) * 100),
+      };
+    }
+  }
 
-  const topLifts: PeriodTopLift[] = Array.from(liftMap.values())
-    .sort((a, b) => {
-      if (b.sessionsCount !== a.sessionsCount) return b.sessionsCount - a.sessionsCount;
-      return (b.bestWeightKg ?? 0) - (a.bestWeightKg ?? 0);
-    })
-    .slice(0, liftLimit)
-    .map((item) => ({
+  const liftArr = Array.from(SCRATCH_LIFT_MAP.values());
+  liftArr.sort((a, b) => {
+    if (b.sessionsCount !== a.sessionsCount) return b.sessionsCount - a.sessionsCount;
+    return (b.bestWeightKg ?? 0) - (a.bestWeightKg ?? 0);
+  });
+  const takeLifts = Math.min(liftLimit, liftArr.length);
+  const topLifts: PeriodTopLift[] = new Array(takeLifts);
+  for (let i = 0; i < takeLifts; i++) {
+    const item = liftArr[i]!;
+    topLifts[i] = {
       name: item.name,
       bestWeightKg: item.bestWeightKg,
       bestReps: item.bestReps,
       sessionsCount: item.sessionsCount,
       bodyweight: item.bodyweight,
-    }));
+    };
+  }
 
   return { topMuscles, topLifts };
 }
 
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
 function getDaysInCalendarMonth(monthPrefix: string): number {
-  const year = Number(monthPrefix.slice(0, 4)) || 2026;
-  const month = Number(monthPrefix.slice(5, 7)) || 1;
-  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const year =
+    (monthPrefix.charCodeAt(0) - 48) * 1000 +
+    (monthPrefix.charCodeAt(1) - 48) * 100 +
+    (monthPrefix.charCodeAt(2) - 48) * 10 +
+    (monthPrefix.charCodeAt(3) - 48);
+  const month = (monthPrefix.charCodeAt(5) - 48) * 10 + (monthPrefix.charCodeAt(6) - 48);
+  if (month < 1 || month > 12 || !Number.isFinite(year)) return 30;
+  if (month === 2) {
+    const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    return isLeap ? 29 : 28;
+  }
+  return DAYS_IN_MONTH[month - 1] ?? 30;
 }
 
-function formatIsoUtc(dt: Date): string {
-  const y = dt.getUTCFullYear();
-  const m = dt.getUTCMonth() + 1;
-  const d = dt.getUTCDate();
+/** Howard Hinnant O(1) civil date -> days since 1970-01-01 (zero Date allocations). */
+function daysFromCivil(y: number, m: number, d: number): number {
+  const yr = m <= 2 ? y - 1 : y;
+  const era = Math.floor(yr >= 0 ? yr / 400 : (yr - 399) / 400);
+  const yoe = yr - era * 400;
+  const doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  return era * 146097 + doe - 719468;
+}
+
+/** Inverse O(1) civil date parts from days since 1970-01-01. */
+function civilPartsFromDays(z: number): { y: number; m: number; d: number } {
+  const zz = z + 719468;
+  const era = Math.floor(zz >= 0 ? zz / 146097 : (zz - 146096) / 146097);
+  const doe = zz - era * 146097;
+  const yoe = Math.floor(
+    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365
+  );
+  const yBase = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const d = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const m = mp + (mp < 10 ? 3 : -9);
+  return { y: yBase + (m <= 2 ? 1 : 0), m, d };
+}
+
+function formatCivilIsoFromParts(y: number, m: number, d: number): string {
   return `${y}-${m < 10 ? '0' : ''}${m}-${d < 10 ? '0' : ''}${d}`;
 }
 
-function fastIsoWeekStartKey(dk: string): string {
+function formatCivilIso(dayNum: number): string {
+  const p = civilPartsFromDays(dayNum);
+  return formatCivilIsoFromParts(p.y, p.m, p.d);
+}
+
+function parseIsoDayNumber(dk: string): number | null {
   if (dk.length < 10 || dk.charCodeAt(4) !== 45 || dk.charCodeAt(7) !== 45) {
-    return getIsoWeekStartKey(dk);
+    return null;
   }
-  const y = (dk.charCodeAt(0) - 48) * 1000 + (dk.charCodeAt(1) - 48) * 100 + (dk.charCodeAt(2) - 48) * 10 + (dk.charCodeAt(3) - 48);
+  const y =
+    (dk.charCodeAt(0) - 48) * 1000 +
+    (dk.charCodeAt(1) - 48) * 100 +
+    (dk.charCodeAt(2) - 48) * 10 +
+    (dk.charCodeAt(3) - 48);
   const m = (dk.charCodeAt(5) - 48) * 10 + (dk.charCodeAt(6) - 48);
   const d = (dk.charCodeAt(8) - 48) * 10 + (dk.charCodeAt(9) - 48);
-  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-  const dow = dt.getUTCDay();
-  const offset = dow === 0 ? -6 : 1 - dow;
-  if (offset !== 0) dt.setUTCDate(dt.getUTCDate() + offset);
-  return formatIsoUtc(dt);
+  if (y < 1900 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return daysFromCivil(y, m, d);
+}
+
+function daysInMonthParts(y: number, m: number): number {
+  if (m === 2) {
+    return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28;
+  }
+  return DAYS_IN_MONTH[m - 1] ?? 30;
 }
 
 /**
@@ -459,24 +598,35 @@ export function selectWeeklyHistoryBlocks(
 ): WeeklyHistoryBlock[] {
   if (workouts.length === 0) return [];
 
-  const weekKeyCache = new Map<string, string>();
-  const groups = new Map<string, { items: PeriodWorkoutMetrics[]; totalVolumeKg: number }>();
+  const groups = new Map<
+    string,
+    {
+      items: PeriodWorkoutMetrics[];
+      totalVolumeKg: number;
+      startDayNum: number | null;
+      lastDateKey: string;
+      isDescSorted: boolean;
+    }
+  >();
 
   for (let i = 0; i < workouts.length; i++) {
     const m = computeSingleWorkoutMetrics(workouts[i]!, customExercises);
     if (!m) continue;
     const dk = m.workout.dateKey;
-    let startKey = weekKeyCache.get(dk);
-    if (!startKey) {
-      startKey = fastIsoWeekStartKey(dk);
-      weekKeyCache.set(dk, startKey);
-    }
-    const g = groups.get(startKey);
+    const g = groups.get(m.weekStartKey);
     if (g) {
+      if (dk > g.lastDateKey) g.isDescSorted = false;
+      g.lastDateKey = dk;
       g.items.push(m);
       g.totalVolumeKg += m.volumeKg;
     } else {
-      groups.set(startKey, { items: [m], totalVolumeKg: m.volumeKg });
+      groups.set(m.weekStartKey, {
+        items: [m],
+        totalVolumeKg: m.volumeKg,
+        startDayNum: m.weekStartDayNum,
+        lastDateKey: dk,
+        isDescSorted: true,
+      });
     }
   }
 
@@ -486,17 +636,18 @@ export function selectWeeklyHistoryBlocks(
 
   return sortedKeysDesc.map((weekStartKey) => {
     const g = groups.get(weekStartKey)!;
-    const items = g.items.slice().sort((a, b) => compareIsoDesc(a.workout.dateKey, b.workout.dateKey));
-    const sessions = items.map((x) => x.workout);
+    const items = g.isDescSorted
+      ? g.items
+      : g.items.slice().sort((a, b) => compareIsoDesc(a.workout.dateKey, b.workout.dateKey));
+    const sessions = new Array<WorkoutRecord>(items.length);
 
-    const wy = Number(weekStartKey.slice(0, 4)) || 2026;
-    const wm = Number(weekStartKey.slice(5, 7)) || 1;
-    const wd = Number(weekStartKey.slice(8, 10)) || 1;
-    const baseMs = Date.UTC(wy, wm - 1, wd, 12, 0, 0);
-    const prevWeekKey = formatIsoUtc(new Date(baseMs - 7 * 86_400_000));
+    const startDayNum = g.startDayNum ?? parseIsoDayNumber(weekStartKey) ?? daysFromCivil(2026, 1, 1);
+    const prevWeekKey = formatCivilIso(startDayNum - 7);
     const prevVol = groups.get(prevWeekKey)?.totalVolumeKg ?? 0;
 
-    const dayTotals = new Map<string, { sets: number; volumeKg: number }>();
+    const daySets = [0, 0, 0, 0, 0, 0, 0];
+    const dayVol = [0, 0, 0, 0, 0, 0, 0];
+    let activeDays = 0;
     let totalSets = 0;
     let totalVolumeKg = 0;
     let totalDurationMinutes = 0;
@@ -504,38 +655,44 @@ export function selectWeeklyHistoryBlocks(
 
     for (let i = 0; i < items.length; i++) {
       const m = items[i]!;
+      sessions[i] = m.workout;
       totalSets += m.workingSets;
       totalVolumeKg += m.volumeKg;
       totalDurationMinutes += m.durationMinutes;
       totalPRs += m.prCount;
-      const prev = dayTotals.get(m.workout.dateKey);
-      if (prev) {
-        prev.sets += m.workingSets;
-        prev.volumeKg += m.volumeKg;
-      } else {
-        dayTotals.set(m.workout.dateKey, { sets: m.workingSets, volumeKg: m.volumeKg });
+      const offset = m.dayNum !== null ? m.dayNum - startDayNum : -1;
+      if (offset >= 0 && offset < 7) {
+        if (daySets[offset] === 0) activeDays += 1;
+        daySets[offset]! += m.workingSets;
+        dayVol[offset]! += m.volumeKg;
       }
     }
 
     let maxSets = 1;
-    for (const d of dayTotals.values()) {
-      if (d.sets > maxSets) maxSets = d.sets;
+    for (let i = 0; i < 7; i++) {
+      if (daySets[i]! > maxSets) maxSets = daySets[i]!;
     }
+
+    const startParts = civilPartsFromDays(startDayNum);
+    let cy = startParts.y;
+    let cm = startParts.m;
+    let cd = startParts.d;
+    let dim = daysInMonthParts(cy, cm);
 
     const dayCells: WeeklyDayCell[] = new Array(7);
     let weekEndKey = weekStartKey;
-    const endDt = new Date(baseMs + 6 * 86_400_000);
+    let endMonth = cm;
+    let endDay = cd;
+
     for (let i = 0; i < 7; i++) {
-      const dateKey =
-        i === 0
-          ? weekStartKey
-          : i === 6
-            ? formatIsoUtc(endDt)
-            : formatIsoUtc(new Date(baseMs + i * 86_400_000));
-      if (i === 6) weekEndKey = dateKey;
-      const agg = dayTotals.get(dateKey);
-      const sets = agg ? agg.sets : 0;
-      const vol = agg ? agg.volumeKg : 0;
+      const dateKey = i === 0 ? weekStartKey : formatCivilIsoFromParts(cy, cm, cd);
+      if (i === 6) {
+        weekEndKey = dateKey;
+        endMonth = cm;
+        endDay = cd;
+      }
+      const sets = daySets[i]!;
+      const vol = dayVol[i]!;
       dayCells[i] = {
         dateKey,
         weekday: WEEKDAY_SHORT[i]!,
@@ -544,11 +701,23 @@ export function selectWeeklyHistoryBlocks(
         ratio: sets > 0 ? Math.max(0.18, sets / maxSets) : 0,
         isActive: sets > 0,
       };
+      if (i < 6) {
+        cd += 1;
+        if (cd > dim) {
+          cd = 1;
+          cm += 1;
+          if (cm > 12) {
+            cm = 1;
+            cy += 1;
+          }
+          dim = daysInMonthParts(cy, cm);
+        }
+      }
     }
 
     const { topMuscles, topLifts } = summarizePeriodDetails(items, 5, 6);
-    const startLabel = `Mon, ${MONTH_SHORT[wm - 1] ?? ''}\u00A0${wd}`;
-    const endLabel = `Sun, ${MONTH_SHORT[endDt.getUTCMonth()] ?? ''}\u00A0${endDt.getUTCDate()}`;
+    const startLabel = `Mon, ${MONTH_SHORT[startParts.m - 1] ?? ''}\u00A0${startParts.d}`;
+    const endLabel = `Sun, ${MONTH_SHORT[endMonth - 1] ?? ''}\u00A0${endDay}`;
 
     return {
       id: `week-${weekStartKey}`,
@@ -557,7 +726,7 @@ export function selectWeeklyHistoryBlocks(
       rangeLabel: `${startLabel} – ${endLabel}`,
       sessions,
       sessionCount: sessions.length,
-      activeDays: dayTotals.size,
+      activeDays,
       totalSets,
       totalVolumeKg: Math.round(totalVolumeKg),
       totalDurationMinutes: Math.round(totalDurationMinutes),
@@ -571,10 +740,16 @@ export function selectWeeklyHistoryBlocks(
 }
 
 function getPreviousMonthPrefix(monthPrefix: string): string {
-  const year = Number(monthPrefix.slice(0, 4)) || 2026;
-  const month = Number(monthPrefix.slice(5, 7)) || 1;
+  const year =
+    (monthPrefix.charCodeAt(0) - 48) * 1000 +
+    (monthPrefix.charCodeAt(1) - 48) * 100 +
+    (monthPrefix.charCodeAt(2) - 48) * 10 +
+    (monthPrefix.charCodeAt(3) - 48);
+  const month = (monthPrefix.charCodeAt(5) - 48) * 10 + (monthPrefix.charCodeAt(6) - 48);
+  if (!Number.isFinite(year) || month < 1 || month > 12) return '2025-12';
   if (month === 1) return `${year - 1}-12`;
-  return `${year}-${String(month - 1).padStart(2, '0')}`;
+  const pm = month - 1;
+  return `${year}-${pm < 10 ? '0' : ''}${pm}`;
 }
 
 /**
@@ -586,17 +761,28 @@ export function selectMonthlyHistoryBlocks(
 ): MonthlyHistoryBlock[] {
   if (workouts.length === 0) return [];
 
-  const groups = new Map<string, { items: PeriodWorkoutMetrics[]; totalVolumeKg: number }>();
+  const groups = new Map<
+    string,
+    { items: PeriodWorkoutMetrics[]; totalVolumeKg: number; lastDateKey: string; isDescSorted: boolean }
+  >();
   for (let i = 0; i < workouts.length; i++) {
     const m = computeSingleWorkoutMetrics(workouts[i]!, customExercises);
     if (!m) continue;
-    const prefix = m.workout.dateKey.slice(0, 7);
+    const prefix = m.monthPrefix;
+    const dk = m.workout.dateKey;
     const g = groups.get(prefix);
     if (g) {
+      if (dk > g.lastDateKey) g.isDescSorted = false;
+      g.lastDateKey = dk;
       g.items.push(m);
       g.totalVolumeKg += m.volumeKg;
     } else {
-      groups.set(prefix, { items: [m], totalVolumeKg: m.volumeKg });
+      groups.set(prefix, {
+        items: [m],
+        totalVolumeKg: m.volumeKg,
+        lastDateKey: dk,
+        isDescSorted: true,
+      });
     }
   }
 
@@ -606,13 +792,16 @@ export function selectMonthlyHistoryBlocks(
 
   return sortedPrefixesDesc.map((monthPrefix) => {
     const g = groups.get(monthPrefix)!;
-    const items = g.items.slice().sort((a, b) => compareIsoDesc(a.workout.dateKey, b.workout.dateKey));
-    const sessions = items.map((x) => x.workout);
+    const items = g.isDescSorted
+      ? g.items
+      : g.items.slice().sort((a, b) => compareIsoDesc(a.workout.dateKey, b.workout.dateKey));
+    const sessions = new Array<WorkoutRecord>(items.length);
     const daysInMonth = getDaysInCalendarMonth(monthPrefix);
     const prevMonthPrefix = getPreviousMonthPrefix(monthPrefix);
     const prevVol = groups.get(prevMonthPrefix)?.totalVolumeKg ?? 0;
 
-    const uniqueDays = new Set<string>();
+    let dayMask = 0;
+    let activeDays = 0;
     let totalSets = 0;
     let totalVolumeKg = 0;
     let totalDurationMinutes = 0;
@@ -628,13 +817,17 @@ export function selectMonthlyHistoryBlocks(
 
     for (let i = 0; i < items.length; i++) {
       const m = items[i]!;
-      uniqueDays.add(m.workout.dateKey);
+      sessions[i] = m.workout;
+      const bit = 1 << (m.day - 1);
+      if ((dayMask & bit) === 0) {
+        dayMask |= bit;
+        activeDays += 1;
+      }
       totalSets += m.workingSets;
       totalVolumeKg += m.volumeKg;
       totalDurationMinutes += m.durationMinutes;
       totalPRs += m.prCount;
-      const dayNum = Number(m.workout.dateKey.slice(8, 10)) || 1;
-      const bucketIdx = Math.min(4, Math.floor((dayNum - 1) / 7));
+      const bucketIdx = Math.min(4, Math.floor((m.day - 1) / 7));
       const b = weekBuckets[bucketIdx]!;
       b.sets += m.workingSets;
       b.volumeKg += m.volumeKg;
@@ -642,18 +835,27 @@ export function selectMonthlyHistoryBlocks(
     }
 
     let maxWeekVol = 1;
-    for (let i = 0; i < weekBuckets.length; i++) {
+    for (let i = 0; i < 5; i++) {
       if (weekBuckets[i]!.volumeKg > maxWeekVol) maxWeekVol = weekBuckets[i]!.volumeKg;
     }
-    const weeklyBreakdown = weekBuckets
-      .filter((b, idx) => idx < 4 || b.sessions > 0)
-      .map((b) => ({
+    const weeklyBreakdown: Array<{
+      readonly weekLabel: string;
+      readonly sets: number;
+      readonly volumeKg: number;
+      readonly sessions: number;
+      readonly ratio: number;
+    }> = [];
+    for (let i = 0; i < 5; i++) {
+      const b = weekBuckets[i]!;
+      if (i === 4 && b.sessions === 0) continue;
+      weeklyBreakdown.push({
         weekLabel: b.weekLabel,
         sets: b.sets,
         volumeKg: Math.round(b.volumeKg),
         sessions: b.sessions,
         ratio: b.volumeKg > 0 ? Math.max(0.16, b.volumeKg / maxWeekVol) : 0,
-      }));
+      });
+    }
 
     const { topMuscles, topLifts } = summarizePeriodDetails(items, 5, 6);
 
@@ -664,7 +866,7 @@ export function selectMonthlyHistoryBlocks(
       daysInMonth,
       sessions,
       sessionCount: sessions.length,
-      activeDays: uniqueDays.size,
+      activeDays,
       avgSessionsPerWeek: Math.round((sessions.length / (daysInMonth / 7)) * 10) / 10,
       totalSets,
       totalVolumeKg: Math.round(totalVolumeKg),
@@ -687,20 +889,28 @@ export function selectQuarterHistoryBlocks(
 ): QuarterHistoryBlock[] {
   if (workouts.length === 0) return [];
 
-  const groups = new Map<string, { items: PeriodWorkoutMetrics[]; totalVolumeKg: number }>();
+  const groups = new Map<
+    string,
+    { items: PeriodWorkoutMetrics[]; totalVolumeKg: number; lastDateKey: string; isDescSorted: boolean }
+  >();
   for (let i = 0; i < workouts.length; i++) {
     const m = computeSingleWorkoutMetrics(workouts[i]!, customExercises);
     if (!m) continue;
-    const year = Number(m.workout.dateKey.slice(0, 4)) || 2026;
-    const month = Number(m.workout.dateKey.slice(5, 7)) || 1;
-    const q = (Math.floor((month - 1) / 3) + 1) as 1 | 2 | 3 | 4;
-    const key = `${year}-Q${q}`;
+    const key = m.quarterKey;
+    const dk = m.workout.dateKey;
     const g = groups.get(key);
     if (g) {
+      if (dk > g.lastDateKey) g.isDescSorted = false;
+      g.lastDateKey = dk;
       g.items.push(m);
       g.totalVolumeKg += m.volumeKg;
     } else {
-      groups.set(key, { items: [m], totalVolumeKg: m.volumeKg });
+      groups.set(key, {
+        items: [m],
+        totalVolumeKg: m.volumeKg,
+        lastDateKey: dk,
+        isDescSorted: true,
+      });
     }
   }
 
@@ -716,60 +926,62 @@ export function selectQuarterHistoryBlocks(
       quarterIndex === 1 ? `${year - 1}-Q4` : `${year}-Q${quarterIndex - 1}`;
     const prevVol = groups.get(prevKey)?.totalVolumeKg ?? 0;
 
-    const items = g.items.slice().sort((a, b) => compareIsoDesc(a.workout.dateKey, b.workout.dateKey));
-    const sessions = items.map((x) => x.workout);
+    const items = g.isDescSorted
+      ? g.items
+      : g.items.slice().sort((a, b) => compareIsoDesc(a.workout.dateKey, b.workout.dateKey));
+    const sessions = new Array<WorkoutRecord>(items.length);
 
     const startMonth = (quarterIndex - 1) * 3 + 1;
-    const monthIndices = [startMonth, startMonth + 1, startMonth + 2];
     const rangeLabel = `${MONTH_SHORT[startMonth - 1]} – ${MONTH_SHORT[startMonth + 1]} ${year}`;
 
-    const uniqueDays = new Set<string>();
+    const monthDayMasks = [0, 0, 0];
+    let activeDays = 0;
     let totalSets = 0;
     let totalVolumeKg = 0;
     let totalDurationMinutes = 0;
     let totalPRs = 0;
 
-    const monthAgg = new Map<string, { sessions: number; sets: number; volumeKg: number }>();
-    for (const m of monthIndices) {
-      monthAgg.set(`${year}-${String(m).padStart(2, '0')}`, {
-        sessions: 0,
-        sets: 0,
-        volumeKg: 0,
-      });
-    }
+    const mSessions = [0, 0, 0];
+    const mSets = [0, 0, 0];
+    const mVol = [0, 0, 0];
 
     for (let i = 0; i < items.length; i++) {
       const m = items[i]!;
-      uniqueDays.add(m.workout.dateKey);
+      sessions[i] = m.workout;
       totalSets += m.workingSets;
       totalVolumeKg += m.volumeKg;
       totalDurationMinutes += m.durationMinutes;
       totalPRs += m.prCount;
-      const prefix = m.workout.dateKey.slice(0, 7);
-      const cur = monthAgg.get(prefix);
-      if (cur) {
-        cur.sessions += 1;
-        cur.sets += m.workingSets;
-        cur.volumeKg += m.volumeKg;
+      const slot = m.month - startMonth;
+      if (slot >= 0 && slot < 3) {
+        const bit = 1 << (m.day - 1);
+        if ((monthDayMasks[slot]! & bit) === 0) {
+          monthDayMasks[slot]! |= bit;
+          activeDays += 1;
+        }
+        mSessions[slot]! += 1;
+        mSets[slot]! += m.workingSets;
+        mVol[slot]! += m.volumeKg;
       }
     }
 
     let maxMonthVol = 1;
-    for (const m of monthAgg.values()) {
-      if (m.volumeKg > maxMonthVol) maxMonthVol = m.volumeKg;
+    for (let s = 0; s < 3; s++) {
+      if (mVol[s]! > maxMonthVol) maxMonthVol = mVol[s]!;
     }
-    const monthSlices: QuarterMonthSlice[] = monthIndices.map((m) => {
-      const prefix = `${year}-${String(m).padStart(2, '0')}`;
-      const cur = monthAgg.get(prefix) ?? { sessions: 0, sets: 0, volumeKg: 0 };
-      return {
-        monthPrefix: prefix,
-        shortMonth: MONTH_SHORT[m - 1]!,
-        sessions: cur.sessions,
-        sets: cur.sets,
-        volumeKg: Math.round(cur.volumeKg),
-        ratio: cur.volumeKg > 0 ? Math.max(0.16, cur.volumeKg / maxMonthVol) : 0,
+    const monthSlices: QuarterMonthSlice[] = new Array(3);
+    for (let s = 0; s < 3; s++) {
+      const mo = startMonth + s;
+      const vol = mVol[s]!;
+      monthSlices[s] = {
+        monthPrefix: `${year}-${mo < 10 ? '0' : ''}${mo}`,
+        shortMonth: MONTH_SHORT[mo - 1]!,
+        sessions: mSessions[s]!,
+        sets: mSets[s]!,
+        volumeKg: Math.round(vol),
+        ratio: vol > 0 ? Math.max(0.16, vol / maxMonthVol) : 0,
       };
-    });
+    }
 
     const { topMuscles, topLifts } = summarizePeriodDetails(items, 5, 6);
 
@@ -781,7 +993,7 @@ export function selectQuarterHistoryBlocks(
       rangeLabel,
       sessions,
       sessionCount: sessions.length,
-      activeDays: uniqueDays.size,
+      activeDays,
       totalSets,
       totalVolumeKg: Math.round(totalVolumeKg),
       totalDurationMinutes: Math.round(totalDurationMinutes),
@@ -855,50 +1067,65 @@ export function selectStatsOverview(params: {
     muscleTargets = {},
   } = params;
 
-  const valid = workouts.filter(hasCompletedWorkingSets);
   const windowDays =
     range === '7d' ? 7 : range === '30d' ? 30 : range === '90d' ? 90 : null;
+  const startKey = windowDays ? addDaysToDateKey(todayKey, -windowDays + 1) : null;
+  const prevEnd = windowDays ? addDaysToDateKey(todayKey, -windowDays) : null;
+  const prevStart = windowDays ? addDaysToDateKey(todayKey, -windowDays * 2 + 1) : null;
+  const cutoff84 = addDaysToDateKey(todayKey, -83);
 
-  const filtered = (
-    windowDays
-      ? valid.filter((w) => {
-          const start = addDaysToDateKey(todayKey, -windowDays + 1);
-          return w.dateKey >= start && w.dateKey <= todayKey;
-        })
-      : valid
-  )
-    .slice()
-    .sort((a, b) => a.dateKey.localeCompare(b.dateKey));
-
-  // Previous window volume for safe period-over-period delta
+  const filteredMetrics: PeriodWorkoutMetrics[] = [];
+  const activeDaysLast84 = new Set<string>();
   let prevVolumeKg = 0;
-  if (windowDays) {
-    const prevEnd = addDaysToDateKey(todayKey, -windowDays);
-    const prevStart = addDaysToDateKey(todayKey, -windowDays * 2 + 1);
-    prevVolumeKg = valid
-      .filter((w) => w.dateKey >= prevStart && w.dateKey <= prevEnd)
-      .reduce((sum, w) => sum + computeWorkoutVolumeKg(w), 0);
+
+  for (let i = 0; i < workouts.length; i++) {
+    const m = computeSingleWorkoutMetrics(workouts[i]!, customExercises);
+    if (!m) continue;
+    const dk = m.workout.dateKey;
+    if (dk >= cutoff84 && dk <= todayKey) {
+      activeDaysLast84.add(dk);
+    }
+    if (startKey === null || (dk >= startKey && dk <= todayKey)) {
+      filteredMetrics.push(m);
+    } else if (prevStart !== null && prevEnd !== null && dk >= prevStart && dk <= prevEnd) {
+      prevVolumeKg += m.volumeKg;
+    }
   }
+
+  filteredMetrics.sort((a, b) => {
+    const da = a.workout.dateKey;
+    const db = b.workout.dateKey;
+    return da < db ? -1 : da > db ? 1 : 0;
+  });
 
   let totalSets = 0;
   let totalVolumeKg = 0;
   let totalDurationMinutes = 0;
+  let totalPRs = 0;
+  const filtered: WorkoutRecord[] = new Array(filteredMetrics.length);
+  const bars: StatsBarPoint[] = new Array(filteredMetrics.length);
 
-  const bars: StatsBarPoint[] = filtered.map((w) => {
-    const sets = getWorkingSetsCount(w);
-    const vol = computeWorkoutVolumeKg(w);
-    totalSets += sets;
-    totalVolumeKg += vol;
-    totalDurationMinutes += Math.max(0, Number(w.durationMinutes) || 0);
-    return {
+  for (let i = 0; i < filteredMetrics.length; i++) {
+    const m = filteredMetrics[i]!;
+    const w = m.workout;
+    filtered[i] = w;
+    totalSets += m.workingSets;
+    totalVolumeKg += m.volumeKg;
+    totalDurationMinutes += m.durationMinutes;
+    totalPRs += m.prCount;
+    const label =
+      m.dayNum !== null
+        ? `${WEEKDAY_SUN_SHORT[(((m.dayNum + 4) % 7) + 7) % 7]}, ${MONTH_SHORT[m.month - 1]}\u00A0${m.day}`
+        : formatDateShort(w.dateKey);
+    bars[i] = {
       id: w.id,
       dateKey: w.dateKey,
-      label: formatDateShort(w.dateKey),
-      volumeKg: Math.round(vol),
-      sets,
+      label,
+      volumeKg: Math.round(m.volumeKg),
+      sets: m.workingSets,
       workoutName: w.name,
     };
-  });
+  }
 
   const periodAnalytics = computePeriodAnalytics(
     filtered,
@@ -933,21 +1160,13 @@ export function selectStatsOverview(params: {
     };
   }).sort((a, b) => b.totalSets - a.totalSets);
 
-  const activeDaysLast84 = new Set<string>();
-  const cutoff84 = addDaysToDateKey(todayKey, -83);
-  for (const w of valid) {
-    if (w.dateKey >= cutoff84 && w.dateKey <= todayKey) {
-      activeDaysLast84.add(w.dateKey);
-    }
-  }
-
   return {
     range,
     sessionCount: filtered.length,
     totalSets,
     totalVolumeKg: Math.round(totalVolumeKg),
     totalDurationMinutes: Math.round(totalDurationMinutes),
-    totalPRs: countPRs(filtered),
+    totalPRs,
     avgDurationMinutes:
       filtered.length > 0 ? Math.round(totalDurationMinutes / filtered.length) : 0,
     volumeDelta: windowDays

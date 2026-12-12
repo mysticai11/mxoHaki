@@ -6,8 +6,9 @@
  * - `LiftDossierSheetBody`: Compact exercise dossier (equipment, muscles, PR, recent history).
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,7 +16,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { Check, Plus, Search } from 'lucide-react-native';
+import { Check, Minus, Plus, Search } from 'lucide-react-native';
 import {
   addLiftToProgramDay,
   createProgramFromPreset,
@@ -23,14 +24,18 @@ import {
   EXERCISE_CATALOG,
   formatDateShort,
   formatE1RM,
+  formatLoadNumber,
   formatLoadWithUnit,
   formatMuscleLabel,
   getExerciseById,
   getExerciseHistorySeries,
+  getProgramTrainingDaysCount,
+  kgToUnit,
   SPLIT_PRESETS,
+  unitToKg,
   type SplitPresetId,
 } from '../../domain';
-import { RecessedWell, TactileButton } from '../../kit';
+import { RecessedWell, TactileButton, TactilePressable } from '../../kit';
 import { tactile } from '../../native/tactile';
 import { capturePreDestructiveVaultSnapshot } from '../../native/vaultBackupService';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
@@ -123,32 +128,55 @@ export function ChangeSplitSheetBody({
 
         {presetPreviews.map(({ preset, previewProg }) => {
           const isSelected = preset.id === selectedId;
+          const dayCount = getProgramTrainingDaysCount(previewProg);
           return (
-            <Pressable
+            <TactilePressable
               key={preset.id}
+              pressedScale={0.98}
               onPress={() => {
-                tactile.scrubDetent(0.45, 1);
+                tactile.navTap();
                 setErrorMsg(null);
                 setSelectedId(preset.id);
               }}
               accessibilityRole="radio"
               accessibilityState={{ selected: isSelected, checked: isSelected }}
-              style={[
+              contentStyle={[
                 styles.presetCard,
                 {
                   backgroundColor: isSelected ? palette.elevated : palette.surface,
-                  borderColor: isSelected ? palette.accentBorder : palette.border,
+                  borderColor: isSelected ? palette.accentBorder : palette.hairline,
                 },
               ]}
             >
               <View style={styles.presetHeader}>
                 <View style={styles.flexMin}>
-                  <Text
-                    style={[styles.presetTitle, { color: palette.textPrimary }]}
-                    numberOfLines={2}
-                  >
-                    {preset.name}
-                  </Text>
+                  <View style={styles.presetTitleRow}>
+                    <Text
+                      style={[styles.presetTitle, { color: palette.textPrimary }]}
+                      numberOfLines={2}
+                    >
+                      {preset.name}
+                    </Text>
+                    <View
+                      style={[
+                        styles.dayCountBadge,
+                        {
+                          backgroundColor: isSelected ? palette.accentSoft : palette.well,
+                          borderColor: isSelected ? palette.accentBorder : palette.hairline,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.dayCountBadgeText,
+                          TABULAR_NUMS_STYLE,
+                          { color: isSelected ? palette.accentBright : palette.textSecondary },
+                        ]}
+                      >
+                        {dayCount}-Day
+                      </Text>
+                    </View>
+                  </View>
                   <Text style={[styles.presetDesc, { color: palette.textSecondary }]}>
                     {preset.tagline}
                   </Text>
@@ -168,7 +196,7 @@ export function ChangeSplitSheetBody({
                 </View>
               </View>
 
-              <View style={styles.dotsRow}>
+              <View style={[styles.dotsRow, { borderTopColor: palette.hairline }]}>
                 {MON_FIRST_KEYS.map((dayKey, idx) => {
                   const slot = previewProg.weekSchedule[dayKey];
                   const isTrain = Boolean(slot && !slot.rest && slot.dayId);
@@ -194,7 +222,7 @@ export function ChangeSplitSheetBody({
                   );
                 })}
               </View>
-            </Pressable>
+            </TactilePressable>
           );
         })}
       </ScrollView>
@@ -330,7 +358,7 @@ export function AddProgramExerciseSheetBody({
             </Text>
             <Pressable
               onPress={() => {
-                tactile.scrubDetent(0.4, -1);
+                tactile.navTap();
                 setQuery('');
               }}
               hitSlop={8}
@@ -347,29 +375,42 @@ export function AddProgramExerciseSheetBody({
             </Pressable>
           </View>
         ) : (
-          filtered.map((ex) => (
-            <Pressable
-              key={ex.id}
-              disabled={savingId !== null}
-              onPress={() => void handleAdd(ex.id)}
-              accessibilityRole="button"
-              accessibilityLabel={`Add ${ex.name}`}
-              style={[
-                styles.exRow,
-                { backgroundColor: palette.surface, borderColor: palette.border },
-              ]}
-            >
-              <View style={styles.flexMin}>
-                <Text style={[styles.exName, { color: palette.textPrimary }]} numberOfLines={1}>
-                  {ex.name}
-                </Text>
-                <Text style={[styles.exMeta, { color: palette.textMuted }]} numberOfLines={1}>
-                  {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
-                </Text>
-              </View>
-              <Plus size={16} strokeWidth={2.2} color={palette.accentBright} />
-            </Pressable>
-          ))
+          <View
+            style={[
+              styles.exGroup,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            {filtered.map((ex, idx) => {
+              const isLast = idx === filtered.length - 1;
+              return (
+                <Pressable
+                  key={ex.id}
+                  disabled={savingId !== null}
+                  onPress={() => void handleAdd(ex.id)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Add ${ex.name}`}
+                  style={[
+                    styles.exRow,
+                    !isLast && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: palette.hairline,
+                    },
+                  ]}
+                >
+                  <View style={styles.flexMin}>
+                    <Text style={[styles.exName, { color: palette.textPrimary }]} numberOfLines={1}>
+                      {ex.name}
+                    </Text>
+                    <Text style={[styles.exMeta, { color: palette.textMuted }]} numberOfLines={1}>
+                      {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
+                    </Text>
+                  </View>
+                  <Plus size={16} strokeWidth={2.2} color={palette.accentBright} />
+                </Pressable>
+              );
+            })}
+          </View>
         )}
       </ScrollView>
     </View>
@@ -387,7 +428,12 @@ export function LiftDossierSheetBody({
 }): React.ReactElement {
   const { palette } = useTheme();
   const unit = usePreferencesStore((s) => s.unit);
+  const weightIncrementKg = usePreferencesStore((s) => s.weightIncrementKg);
+  const weightIncrementLb = usePreferencesStore((s) => s.weightIncrementLb);
   const profile = useActiveSessionStore((s) => s.profile);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
+  const setManualExerciseBaseline = useActiveSessionStore((s) => s.setManualExerciseBaseline);
+  const clearExerciseBaseline = useActiveSessionStore((s) => s.clearExerciseBaseline);
 
   const customExercises = useMemo(
     () => profile?.customExercises ?? [],
@@ -411,9 +457,86 @@ export function LiftDossierSheetBody({
     );
   }, [series]);
 
+  const savedBaseline = exerciseBaselines[exerciseId] ?? null;
+  const stepUnit = unit === 'lb' ? Math.max(1, weightIncrementLb || 5) : Math.max(0.5, weightIncrementKg || 2.5);
+
+  const [weightText, setWeightText] = useState<string>(() => {
+    const kg = savedBaseline?.workingWeightKg;
+    return kg && kg > 0 ? formatLoadNumber(kgToUnit(kg, unit)) : '';
+  });
+  const [repsDraft, setRepsDraft] = useState<number>(() => savedBaseline?.workingReps ?? 8);
+  const [savingBaseline, setSavingBaseline] = useState<boolean>(false);
+  const [baselineNotice, setBaselineNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    const kg = savedBaseline?.workingWeightKg;
+    setWeightText(kg && kg > 0 ? formatLoadNumber(kgToUnit(kg, unit)) : '');
+    setRepsDraft(savedBaseline?.workingReps ?? 8);
+    setBaselineNotice(null);
+  }, [exerciseId, savedBaseline?.workingWeightKg, savedBaseline?.workingReps, unit]);
+
+  const parsedWeightUnit = useMemo(() => {
+    const n = Number(weightText.replace(',', '.').trim());
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }, [weightText]);
+
+  const stepWeight = (dir: -1 | 1) => {
+    const current = parsedWeightUnit;
+    const next = Math.max(0, Math.round((current + dir * stepUnit) * 10) / 10);
+    setWeightText(next > 0 ? formatLoadNumber(next) : '');
+    setBaselineNotice(null);
+    tactile.navTap();
+  };
+
+  const stepReps = (dir: -1 | 1) => {
+    setRepsDraft((r) => Math.max(1, Math.min(50, r + dir)));
+    setBaselineNotice(null);
+    tactile.navTap();
+  };
+
+  const handleSaveBaseline = async () => {
+    if (savingBaseline || parsedWeightUnit <= 0) {
+      tactile.validationReject();
+      return;
+    }
+    Keyboard.dismiss();
+    setSavingBaseline(true);
+    try {
+      const weightKg = unitToKg(parsedWeightUnit, unit);
+      await setManualExerciseBaseline({
+        exerciseId,
+        weightKg,
+        reps: repsDraft,
+      });
+      tactile.magneticSnap();
+      setBaselineNotice('Baseline saved');
+    } catch {
+      tactile.validationReject();
+    } finally {
+      setSavingBaseline(false);
+    }
+  };
+
+  const handleClearBaseline = async () => {
+    if (savingBaseline || !savedBaseline) return;
+    Keyboard.dismiss();
+    setSavingBaseline(true);
+    try {
+      await clearExerciseBaseline(exerciseId);
+      tactile.hydraulicRelease();
+      setWeightText('');
+      setRepsDraft(8);
+      setBaselineNotice('Baseline cleared');
+    } finally {
+      setSavingBaseline(false);
+    }
+  };
+
   return (
     <ScrollView
       contentContainerStyle={styles.dossierScroll}
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
       showsVerticalScrollIndicator={false}
     >
       <RecessedWell radius={15} padding={14}>
@@ -447,42 +570,204 @@ export function LiftDossierSheetBody({
         </View>
       </RecessedWell>
 
+      {/* Working Baseline Editor */}
+      {!def?.bodyweight ? (
+        <View
+          style={[
+            styles.baselineCard,
+            { backgroundColor: palette.surface, borderColor: palette.hairline },
+          ]}
+        >
+          <View style={styles.baselineTopRow}>
+            <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
+              WORKING BASELINE
+            </Text>
+            <Text
+              style={[
+                styles.baselineCurrentText,
+                TABULAR_NUMS_STYLE,
+                {
+                  color: savedBaseline?.workingWeightKg
+                    ? palette.accentBright
+                    : palette.textMuted,
+                },
+              ]}
+            >
+              {savedBaseline?.workingWeightKg
+                ? `${formatLoadWithUnit(savedBaseline.workingWeightKg, unit)} × ${savedBaseline.workingReps}`
+                : 'Not set'}
+            </Text>
+          </View>
+
+          <View style={styles.baselineControlsRow}>
+            <View
+              style={[
+                styles.baselineStepperGroup,
+                { backgroundColor: palette.well, borderColor: palette.hairline },
+              ]}
+            >
+              <TactilePressable
+                onPress={() => stepWeight(-1)}
+                hitSlop={6}
+                pressedScale={0.92}
+                accessibilityRole="button"
+                accessibilityLabel={`Decrease baseline weight by ${stepUnit} ${unit}`}
+                contentStyle={styles.baselineStepBtn}
+              >
+                <Minus size={15} strokeWidth={2.2} color={palette.textPrimary} />
+              </TactilePressable>
+
+              <TextInput
+                value={weightText}
+                onChangeText={(txt) => {
+                  const cleaned = txt.replace(/[^0-9.,]/g, '');
+                  setWeightText(cleaned);
+                  setBaselineNotice(null);
+                }}
+                keyboardType="decimal-pad"
+                returnKeyType="done"
+                onSubmitEditing={() => Keyboard.dismiss()}
+                placeholder="0"
+                placeholderTextColor={palette.textDisabled}
+                accessibilityLabel={`Baseline weight in ${unit}`}
+                style={[
+                  styles.baselineWeightInput,
+                  TABULAR_NUMS_STYLE,
+                  { color: palette.textPrimary },
+                ]}
+              />
+              <Text style={[styles.baselineUnitTag, { color: palette.textMuted }]}>{unit}</Text>
+
+              <TactilePressable
+                onPress={() => stepWeight(1)}
+                hitSlop={6}
+                pressedScale={0.92}
+                accessibilityRole="button"
+                accessibilityLabel={`Increase baseline weight by ${stepUnit} ${unit}`}
+                contentStyle={styles.baselineStepBtn}
+              >
+                <Plus size={15} strokeWidth={2.2} color={palette.textPrimary} />
+              </TactilePressable>
+            </View>
+
+            <View
+              style={[
+                styles.baselineRepsGroup,
+                { backgroundColor: palette.well, borderColor: palette.hairline },
+              ]}
+            >
+              <TactilePressable
+                onPress={() => stepReps(-1)}
+                hitSlop={6}
+                pressedScale={0.92}
+                accessibilityRole="button"
+                accessibilityLabel="Decrease baseline reps"
+                contentStyle={styles.baselineStepBtnSm}
+              >
+                <Minus size={13} strokeWidth={2.2} color={palette.textPrimary} />
+              </TactilePressable>
+              <Text
+                style={[
+                  styles.baselineRepsVal,
+                  TABULAR_NUMS_STYLE,
+                  { color: palette.textPrimary },
+                ]}
+              >
+                {repsDraft}r
+              </Text>
+              <TactilePressable
+                onPress={() => stepReps(1)}
+                hitSlop={6}
+                pressedScale={0.92}
+                accessibilityRole="button"
+                accessibilityLabel="Increase baseline reps"
+                contentStyle={styles.baselineStepBtnSm}
+              >
+                <Plus size={13} strokeWidth={2.2} color={palette.textPrimary} />
+              </TactilePressable>
+            </View>
+          </View>
+
+          <View style={styles.baselineBtnRow}>
+            <View style={styles.flexOne}>
+              <TactileButton
+                label="Save Baseline"
+                variant="primary"
+                size="sm"
+                fullWidth
+                disabled={savingBaseline || parsedWeightUnit <= 0}
+                onPress={() => void handleSaveBaseline()}
+              />
+            </View>
+            {savedBaseline ? (
+              <TactileButton
+                label="Clear"
+                variant="secondary"
+                size="sm"
+                disabled={savingBaseline}
+                onPress={() => void handleClearBaseline()}
+              />
+            ) : null}
+          </View>
+
+          {baselineNotice ? (
+            <View style={styles.baselineNoticeRow}>
+              <Check size={13} strokeWidth={2.4} color={palette.accentBright} />
+              <Text style={[styles.baselineNoticeText, { color: palette.accentBright }]}>
+                {baselineNotice}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
       {series.length > 0 ? (
         <View style={styles.historyBlock}>
           <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
             RECENT SESSIONS
           </Text>
-          {series
-            .slice(-6)
-            .reverse()
-            .map((pt, idx) => (
-              <View
-                key={`${pt.dateKey}-${idx}`}
-                style={[
-                  styles.historyRow,
-                  { backgroundColor: palette.surface, borderColor: palette.border },
-                ]}
-              >
-                <Text style={[styles.historyDate, { color: palette.textSecondary }]}>
-                  {formatDateShort(pt.dateKey)}
-                </Text>
-                <Text
+          <View
+            style={[
+              styles.historyGroup,
+              { backgroundColor: palette.surface, borderColor: palette.hairline },
+            ]}
+          >
+            {series
+              .slice(-6)
+              .reverse()
+              .map((pt, idx, arr) => (
+                <View
+                  key={`${pt.dateKey}-${idx}`}
                   style={[
-                    styles.historyLoad,
-                    TABULAR_NUMS_STYLE,
-                    { color: palette.textPrimary },
+                    styles.historyRow,
+                    idx < arr.length - 1 && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: palette.hairline,
+                    },
                   ]}
                 >
-                  {pt.topWeightKg > 0
-                    ? `${formatLoadWithUnit(pt.topWeightKg, unit)} × ${pt.topReps}`
-                    : `${pt.topReps} reps`}
-                </Text>
-              </View>
-            ))}
+                  <Text style={[styles.historyDate, { color: palette.textSecondary }]}>
+                    {formatDateShort(pt.dateKey)}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.historyLoad,
+                      TABULAR_NUMS_STYLE,
+                      { color: palette.textPrimary },
+                    ]}
+                  >
+                    {pt.topWeightKg > 0
+                      ? `${formatLoadWithUnit(pt.topWeightKg, unit)} × ${pt.topReps}`
+                      : `${pt.topReps} reps`}
+                  </Text>
+                </View>
+              ))}
+          </View>
         </View>
       ) : (
         <Text style={[styles.emptyDossier, { color: palette.textMuted }]}>
-          No logged sets for this exercise yet. Start a workout to establish your baseline.
+          No logged sets for this exercise yet. Set a working baseline above or start a workout to
+          prefill future sessions.
         </Text>
       )}
     </ScrollView>
@@ -515,9 +800,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
   },
+  presetTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
   presetTitle: {
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
     fontSize: 16.5,
+    flexShrink: 1,
+  },
+  dayCountBadge: {
+    borderRadius: 7,
+    borderWidth: 1,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    flexShrink: 0,
+  },
+  dayCountBadgeText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 10.5,
   },
   presetDesc: {
     fontFamily: NATIVE_FONT_FAMILY.sansRegular,
@@ -532,12 +835,15 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   dotsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 4,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   dotCol: {
     alignItems: 'center',
@@ -578,10 +884,13 @@ const styles = StyleSheet.create({
     fontSize: 14,
     paddingVertical: 0,
   },
-  exRow: {
-    borderRadius: 13,
+  exGroup: {
+    borderRadius: 14,
     borderWidth: 1,
-    paddingHorizontal: 13,
+    overflow: 'hidden',
+  },
+  exRow: {
+    paddingHorizontal: 14,
     paddingVertical: 11,
     flexDirection: 'row',
     alignItems: 'center',
@@ -623,8 +932,99 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     textTransform: 'capitalize',
   },
+  baselineCard: {
+    borderRadius: 15,
+    borderWidth: 1,
+    padding: 13,
+    gap: 10,
+  },
+  baselineTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  baselineCurrentText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 12.5,
+  },
+  baselineControlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  baselineStepperGroup: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 42,
+    borderRadius: 11,
+    borderWidth: 1,
+    paddingHorizontal: 4,
+  },
+  baselineStepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  baselineWeightInput: {
+    flex: 1,
+    minWidth: 44,
+    textAlign: 'center',
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 15,
+    paddingVertical: 0,
+  },
+  baselineUnitTag: {
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 11.5,
+    marginRight: 4,
+  },
+  baselineRepsGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 42,
+    borderRadius: 11,
+    borderWidth: 1,
+    paddingHorizontal: 3,
+    gap: 2,
+  },
+  baselineStepBtnSm: {
+    width: 30,
+    height: 34,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  baselineRepsVal: {
+    minWidth: 30,
+    textAlign: 'center',
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 13,
+  },
+  baselineBtnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  baselineNoticeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  baselineNoticeText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 12,
+  },
   historyBlock: {
     gap: 8,
+  },
+  historyGroup: {
+    borderRadius: 14,
+    borderWidth: 1,
+    overflow: 'hidden',
   },
   eyebrow: {
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
@@ -632,10 +1032,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.9,
   },
   historyRow: {
-    borderRadius: 12,
-    borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',

@@ -18,6 +18,7 @@ import {
   View,
 } from 'react-native';
 import {
+  BookmarkCheck,
   Check,
   ChevronDown,
   ChevronUp,
@@ -33,6 +34,7 @@ import {
   formatMuscleLabel,
   getExerciseById,
   getLocalDateKey,
+  isWarmupRampEligible,
   resolveBodyweightKgAt,
   splitBalancer,
   swap,
@@ -139,7 +141,7 @@ export function WorkoutQueueSheetBody({
                 <Pressable
                   disabled={idx === 0}
                   onPress={() => {
-                    tactile.scrubDetent(1.0, 1);
+                    tactile.navTap();
                     void moveExercise(idx, idx - 1);
                   }}
                   hitSlop={8}
@@ -153,7 +155,7 @@ export function WorkoutQueueSheetBody({
                 <Pressable
                   disabled={idx === activeSession.exercises.length - 1}
                   onPress={() => {
-                    tactile.scrubDetent(1.0, -1);
+                    tactile.navTap();
                     void moveExercise(idx, idx + 1);
                   }}
                   hitSlop={8}
@@ -656,9 +658,11 @@ export function WorkoutLiftOptionsSheetBody({
   onClose,
 }: WorkoutLiftOptionsSheetBodyProps): React.ReactElement | null {
   const { palette } = useTheme();
+  const unit = usePreferencesStore((s) => s.unit);
   const activeSession = useActiveSessionStore((s) => s.activeSession);
   const exerciseStickyNotes = useActiveSessionStore((s) => s.exerciseStickyNotes);
   const saveExerciseStickyNote = useActiveSessionStore((s) => s.saveExerciseStickyNote);
+  const setManualExerciseBaseline = useActiveSessionStore((s) => s.setManualExerciseBaseline);
   const insertWarmupRamp = useActiveSessionStore((s) => s.insertWarmupRamp);
   const duplicateSet = useActiveSessionStore((s) => s.duplicateSet);
   const deleteSet = useActiveSessionStore((s) => s.deleteSet);
@@ -669,14 +673,19 @@ export function WorkoutLiftOptionsSheetBody({
   const [noteDraft, setNoteDraft] = useState<string>(
     exercise ? (exerciseStickyNotes[exercise.exerciseId] ?? '') : ''
   );
+  const [baselineSavedMsg, setBaselineSavedMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!activeSession || !exercise) return null;
 
-  const workingWeight =
-    currentSet?.weightKg ??
-    exercise.sets.find((s) => s.weightKg && s.weightKg > 0)?.weightKg ??
-    40;
+  const activeWeightKg =
+    currentSet?.weightKg !== null && currentSet?.weightKg !== undefined && currentSet.weightKg > 0
+      ? currentSet.weightKg
+      : (exercise.sets.find((s) => s.weightKg && s.weightKg > 0)?.weightKg ?? 0);
+  const canAddWarmupRamp = isWarmupRampEligible(
+    exercise,
+    activeWeightKg > 0 ? activeWeightKg : null
+  );
 
   const runAction = async (fn: () => Promise<void>, release = false) => {
     setErrorMsg(null);
@@ -731,14 +740,48 @@ export function WorkoutLiftOptionsSheetBody({
       </View>
 
       <View style={styles.actionStack}>
-        {!exercise.bodyweight && workingWeight > 0 ? (
+        {!exercise.bodyweight && activeWeightKg > 0 ? (
+          <TactileButton
+            label={
+              baselineSavedMsg ??
+              `Save ${formatLoadWithUnit(activeWeightKg, unit)} as Baseline`
+            }
+            variant="secondary"
+            size="md"
+            fullWidth
+            leftIcon={
+              baselineSavedMsg ? (
+                <Check size={15} strokeWidth={2.4} color={palette.accentBright} />
+              ) : (
+                <BookmarkCheck size={15} strokeWidth={2} color={palette.accentBright} />
+              )
+            }
+            onPress={async () => {
+              setErrorMsg(null);
+              try {
+                await setManualExerciseBaseline({
+                  exerciseId: exercise.exerciseId,
+                  weightKg: activeWeightKg,
+                  reps: currentSet?.reps ?? 8,
+                });
+                tactile.magneticSnap();
+                setBaselineSavedMsg(`Baseline saved (${formatLoadWithUnit(activeWeightKg, unit)})`);
+              } catch (err) {
+                tactile.validationReject();
+                setErrorMsg(err instanceof Error ? err.message : 'Unable to save baseline.');
+              }
+            }}
+          />
+        ) : null}
+
+        {canAddWarmupRamp ? (
           <TactileButton
             label="Add Warm-Up Ramp Sets"
             variant="secondary"
             size="md"
             fullWidth
             leftIcon={<Flame size={15} strokeWidth={2} color={palette.textPrimary} />}
-            onPress={() => void runAction(() => insertWarmupRamp(exerciseIndex, workingWeight))}
+            onPress={() => void runAction(() => insertWarmupRamp(exerciseIndex, activeWeightKg))}
           />
         ) : null}
 

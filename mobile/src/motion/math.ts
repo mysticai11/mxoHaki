@@ -68,3 +68,56 @@ export function clampNumber(value: number, min: number, max: number): number {
   if (value > max) return max;
   return value;
 }
+
+/**
+ * Pure Layer-0 pause gate: freezes dynamic shader/sensor ticks when app is backgrounded,
+ * a modal bottom sheet covers the viewport (`sheetProgress > 0.05`), or OS Reduce Motion is on.
+ */
+export function shouldPauseLayer0Ticks(
+  isAppActive: boolean,
+  sheetProgress: number,
+  reducedMotion: boolean
+): boolean {
+  'worklet';
+  return !isAppActive || reducedMotion || sheetProgress > 0.05;
+}
+
+/**
+ * Pure Layer-0 wake/decay invariant:
+ * - While a finger is touching (`touchActive === 1`), hold wake at `1` without restarting decay timers.
+ * - On touch release (`touchActive === 0`), schedule a single decay back to `0`.
+ */
+export function resolveLayer0WakeTarget(
+  touchActive: number,
+  paused: boolean
+): { readonly holdWake: boolean; readonly shouldStartDecay: boolean } {
+  'worklet';
+  if (paused) {
+    return { holdWake: false, shouldStartDecay: false };
+  }
+  if (touchActive > 0.5) {
+    return { holdWake: true, shouldStartDecay: false };
+  }
+  return { holdWake: false, shouldStartDecay: true };
+}
+
+/**
+ * Sakuga directional smear-stretch calculation for sliding dock & segmented rail pills.
+ * Velocity-driven elongation (`scaleX: 1.0 -> 1.20`, `scaleY: 1.0 -> 0.86`) mid-flight,
+ * snapping cleanly to `1.0` at rest or under Reduce Motion.
+ */
+export function computePillSmearScales(
+  velocityPxPerFrame: number,
+  reducedMotion: boolean
+): { readonly scaleX: number; readonly scaleY: number } {
+  'worklet';
+  if (reducedMotion) {
+    return { scaleX: 1, scaleY: 1 };
+  }
+  const speed = Math.min(1, Math.abs(velocityPxPerFrame) / 26);
+  const stretch = speed * 0.20;
+  return {
+    scaleX: 1 + stretch,
+    scaleY: 1 - stretch * 0.68,
+  };
+}

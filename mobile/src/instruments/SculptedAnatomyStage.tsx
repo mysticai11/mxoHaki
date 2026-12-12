@@ -42,6 +42,7 @@ import {
 import { ChevronRight, RotateCw } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   ReduceMotion,
   useAnimatedReaction,
   useAnimatedStyle,
@@ -56,7 +57,7 @@ import {
   type AnatomyRegionSpec,
   type AnatomySide,
 } from '../graphics/anatomy/anatomyVectors';
-import { RecessedWell, TactileButton } from '../kit';
+import { RecessedWell, TactileButton, TactilePressable } from '../kit';
 import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../theme';
 import {
@@ -266,7 +267,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       const projected = projectTouchToAnatomyViewBox(touchX, touchY, imageRect, visibleSide);
       if (!projected.insideImage) {
         if (selectedMuscle !== null) {
-          tactile.scrubDetent(0.35, -1);
+          tactile.navTap();
           onSelectMuscle?.(null);
         }
         return;
@@ -290,10 +291,10 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       }
 
       if (matchedId) {
-        tactile.scrubDetent(0.55, 1);
+        tactile.navTap();
         onSelectMuscle?.(matchedId === selectedMuscle && !hideInspectorBar ? null : matchedId);
       } else if (selectedMuscle !== null) {
-        tactile.scrubDetent(0.35, -1);
+        tactile.navTap();
         onSelectMuscle?.(null);
       }
     },
@@ -302,7 +303,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
 
   const handleAccessibleMusclePress = useCallback(
     (muscleId: AnatomyRegionId) => {
-      tactile.scrubDetent(0.55, 1);
+      tactile.navTap();
       onSelectMuscle?.(muscleId);
     },
     [onSelectMuscle]
@@ -314,6 +315,8 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
       .activeOffsetX([-10, 10])
       .failOffsetY([-12, 12])
       .onBegin(() => {
+        'worklet';
+        cancelAnimation(flipDeg);
         dragStartDeg.value = flipDeg.value;
       })
       .onUpdate((e) => {
@@ -654,11 +657,12 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
 
       {/* Optional 2-Line Selected Muscle Inspector Bar (omitted when TrainScreen opens sheet directly) */}
       {!hideInspectorBar ? (
-        <Pressable
+        <TactilePressable
           disabled={!selectedMuscle || !onInspectMuscle}
+          pressedScale={0.985}
           onPress={() => {
             if (selectedMuscle && onInspectMuscle) {
-              tactile.scrubDetent(0.55, 1);
+              tactile.navTap();
               onInspectMuscle(selectedMuscle);
             }
           }}
@@ -718,7 +722,7 @@ export const SculptedAnatomyStage = React.memo(function SculptedAnatomyStage({
               ) : null}
             </View>
           </RecessedWell>
-        </Pressable>
+        </TactilePressable>
       ) : null}
     </View>
   );

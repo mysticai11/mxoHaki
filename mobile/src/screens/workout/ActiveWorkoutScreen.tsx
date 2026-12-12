@@ -58,6 +58,9 @@ import {
 } from 'lucide-react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  FadeIn,
+  FadeOut,
+  cancelAnimation,
   useAnimatedStyle,
   useSharedValue,
   withSequence,
@@ -75,9 +78,10 @@ import {
   formatRest,
   formatTonnage,
   getExerciseById,
-  getPreviousExerciseSets,
+  isWarmupRampEligible,
   isWorkingSet,
   kgToUnit,
+  resolveSplitDayGhostTarget,
   unitToKg,
 } from '../../domain';
 import { classifyExerciseRig } from '../../domain/equipmentRig';
@@ -86,6 +90,7 @@ import {
   DepthCard,
   RecessedWell,
   TactileButton,
+  TactilePressable,
   WidgetErrorBoundary,
 } from '../../kit';
 import { computeMassFactor, useMotionDepth } from '../../motion';
@@ -196,6 +201,7 @@ function PocketGuardOverlay({
 }: PocketGuardOverlayProps): React.ReactElement {
   const rest = useRestTimer();
   const thumbX = useSharedValue(0);
+  const dragStartX = useSharedValue(0);
 
   const finishUnlock = useCallback(() => {
     tactile.magneticSnap();
@@ -205,20 +211,26 @@ function PocketGuardOverlay({
   const slideGesture = useMemo(
     () =>
       Gesture.Pan()
+        .onBegin(() => {
+          'worklet';
+          cancelAnimation(thumbX);
+          dragStartX.value = thumbX.value;
+        })
         .onUpdate((e) => {
           'worklet';
-          thumbX.value = Math.max(0, Math.min(SLIDE_MAX_X, e.translationX));
+          thumbX.value = Math.max(0, Math.min(SLIDE_MAX_X, dragStartX.value + e.translationX));
         })
-        .onEnd(() => {
+        .onEnd((e) => {
           'worklet';
-          if (thumbX.value >= SLIDE_MAX_X * 0.72) {
+          const projected = thumbX.value + e.velocityX * 0.08;
+          if (projected >= SLIDE_MAX_X * 0.72) {
             thumbX.value = withSpring(SLIDE_MAX_X, SPRING_PRESETS.settle);
             scheduleOnRN(finishUnlock);
           } else {
             thumbX.value = withSpring(0, SPRING_PRESETS.settle);
           }
         }),
-    [finishUnlock, thumbX]
+    [dragStartX, finishUnlock, thumbX]
   );
 
   const thumbStyle = useAnimatedStyle(() => ({
@@ -489,7 +501,7 @@ function PostWorkoutSummaryView({
 
             <Pressable
               onPress={() => {
-                tactile.scrubDetent(0.45, 1);
+                tactile.navTap();
                 setEditingTime((v) => !v);
               }}
               hitSlop={8}
@@ -638,10 +650,12 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   const saveExerciseSetupPin = useActiveSessionStore((s) => s.saveExerciseSetupPin);
   const exerciseStickyNotes = useActiveSessionStore((s) => s.exerciseStickyNotes);
   const saveExerciseStickyNote = useActiveSessionStore((s) => s.saveExerciseStickyNote);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
   const logSet = useActiveSessionStore((s) => s.logSet);
   const updateSetValues = useActiveSessionStore((s) => s.updateSetValues);
   const updateSetType = useActiveSessionStore((s) => s.updateSetType);
   const addSetToExercise = useActiveSessionStore((s) => s.addSetToExercise);
+  const insertWarmupRamp = useActiveSessionStore((s) => s.insertWarmupRamp);
   const lastLoggedSetCursor = useActiveSessionStore((s) => s.lastLoggedSetCursor);
   const unlogLastCompletedSet = useActiveSessionStore((s) => s.unlogLastCompletedSet);
   const clearUndoBanner = useActiveSessionStore((s) => s.clearUndoBanner);
@@ -680,6 +694,8 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
 
   const cardPress = useSharedValue(0);
   const ctaShakeX = useSharedValue(0);
+  const vernierProgressSV = useSharedValue(0);
+  const vernierTrackWidthSV = useSharedValue(1);
 
   // Drag-scrub tracking for Hero Weight Input (worklet-safe flat SharedValues)
   const scrubStartMsSV = useSharedValue(0);
@@ -793,17 +809,31 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     setZeroLoadHint(null);
   }, [flushPendingSetWrite, safeExIdx, safeSetIdx, activeSet?.id]);
 
-  // Clear stale cross-exercise Undo whisper & expired Rest Complete banner when switching exercises
+  // Clear stale cross-exercise Undo whisper & expired Rest Complete banner on manual switches,
+  // while keeping the 6s Undo whisper visible when logSet auto-advanced to the next exercise.
   useEffect(() => {
     if (prevExIdxRef.current !== safeExIdx) {
       prevExIdxRef.current = safeExIdx;
-      setUndoVisible(false);
-      clearUndoBanner();
+      const isAutoAdvanceDestination =
+        lastLoggedSetCursor?.autoAdvancedToExerciseIndex === safeExIdx;
+      if (!isAutoAdvanceDestination) {
+        setUndoVisible(false);
+        clearUndoBanner();
+      }
       if (rest.isExpired) {
         rest.dismissRest();
       }
     }
-  }, [clearUndoBanner, rest, safeExIdx]);
+  }, [clearUndoBanner, lastLoggedSetCursor?.autoAdvancedToExerciseIndex, rest, safeExIdx]);
+
+  useEffect(() => {
+    const targetProgress = rest.hasTimer
+      ? rest.isExpired
+        ? 1
+        : Math.max(0, Math.min(1, rest.progressFraction))
+      : 0;
+    vernierProgressSV.value = withTiming(targetProgress, { duration: 220 });
+  }, [rest.hasTimer, rest.isExpired, rest.progressFraction, vernierProgressSV]);
 
   // Sync live lifted mass into VolumetricDepthProvider
   const effectiveWeightKg =
@@ -817,25 +847,30 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     motionDepth.setLoadKg(activeWeightKg > 0 ? activeWeightKg : 0);
   }, [activeWeightKg, motionDepth]);
 
-  // Working-set Ghost Target & Historical Best e1RM (STRICTLY filtering via isWorkingSet)
+  // Split-Day Precedence Ghost Target & Historical Best e1RM (STRICTLY filtering via isWorkingSet)
   const ghostModel = useMemo(() => {
     if (!activeExercise) {
-      return { ghostLabel: null as string | null, priorBestE1rmKg: 0 };
+      return {
+        ghostLabel: null as string | null,
+        ghostWeightKg: null as number | null,
+        ghostReps: null as number | null,
+        priorBestE1rmKg: 0,
+      };
     }
     const workouts = profile?.workouts ?? [];
-    const prevSets = getPreviousExerciseSets(
-      workouts,
-      activeExercise.exerciseId,
-      profile?.customExercises ?? []
-    ).filter(isWorkingSet);
+    const workingIndex =
+      activeExercise.sets
+        .slice(0, safeSetIdx + 1)
+        .filter((s) => s.setType !== 'warmup').length - 1;
 
-    const workingIndex = activeExercise.sets
-      .slice(0, safeSetIdx + 1)
-      .filter((s) => s.setType !== 'warmup').length - 1;
-    const matchedPrev =
-      workingIndex >= 0
-        ? (prevSets[workingIndex] ?? prevSets[prevSets.length - 1] ?? null)
-        : null;
+    const resolved = resolveSplitDayGhostTarget({
+      workouts,
+      exerciseId: activeExercise.exerciseId,
+      programDayId: activeSession?.programDayId ?? null,
+      baselines: exerciseBaselines,
+      customExercises: profile?.customExercises ?? [],
+      setIndex: Math.max(0, workingIndex),
+    });
 
     let priorBestE1rmKg = 0;
     for (const w of workouts) {
@@ -851,15 +886,29 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       }
     }
 
+    const prefix = resolved.source === 'baseline' ? 'TARGET' : 'LAST';
     const ghostLabel =
-      matchedPrev && matchedPrev.weightKg && matchedPrev.weightKg > 0
-        ? `LAST: ${formatLoadWithUnit(matchedPrev.weightKg, unit)} × ${matchedPrev.reps}`
-        : matchedPrev && matchedPrev.reps > 0
-          ? `LAST: ${matchedPrev.reps} reps`
+      resolved.weightKg !== null && resolved.weightKg > 0 && resolved.reps && resolved.reps > 0
+        ? `${prefix}: ${formatLoadWithUnit(resolved.weightKg, unit)} × ${resolved.reps}`
+        : resolved.reps && resolved.reps > 0
+          ? `${prefix}: ${resolved.reps} reps`
           : null;
 
-    return { ghostLabel, priorBestE1rmKg };
-  }, [activeExercise, profile?.workouts, safeSetIdx, unit]);
+    return {
+      ghostLabel,
+      ghostWeightKg: resolved.weightKg,
+      ghostReps: resolved.reps,
+      priorBestE1rmKg,
+    };
+  }, [
+    activeExercise,
+    activeSession?.programDayId,
+    exerciseBaselines,
+    profile?.customExercises,
+    profile?.workouts,
+    safeSetIdx,
+    unit,
+  ]);
 
   const isBodyweight = Boolean(activeExercise?.bodyweight || exerciseDef?.bodyweight);
   const weightStep = unit === 'lb' ? weightIncrementLb : weightIncrementKg;
@@ -981,7 +1030,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   );
 
   const openDirectWeightEdit = useCallback(() => {
-    tactile.scrubDetent(0.45, 1);
+    tactile.navTap();
     setWeightDraft(displayWeightRef.current > 0 ? String(displayWeightRef.current) : '');
     setEditingWeight(true);
   }, []);
@@ -1066,6 +1115,17 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
     transform: [{ translateX: ctaShakeX.value }],
   }));
 
+  const vernierFillStyle = useAnimatedStyle(() => {
+    const p = vernierProgressSV.value;
+    const w = vernierTrackWidthSV.value;
+    return {
+      transform: [
+        { translateX: -((1 - p) * w) / 2 },
+        { scaleX: Math.max(0.0001, p) },
+      ],
+    };
+  });
+
   const triggerZeroLoadRejection = useCallback(() => {
     tactile.validationReject();
     const message = 'Enter a weight greater than 0 to log this set';
@@ -1121,18 +1181,19 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
       >
         <WorkoutWakeLock />
         <View style={[styles.whisperHeader, { borderBottomColor: palette.hairline }]}>
-          <Pressable
+          <TactilePressable
             onPress={() => {
-              tactile.glide(false);
+              tactile.navTap();
               minimizeWorkout();
             }}
             hitSlop={10}
-            style={styles.headerIconBtn}
+            pressedScale={0.92}
+            contentStyle={styles.headerIconBtn}
             accessibilityRole="button"
             accessibilityLabel="Minimize workout"
           >
             <ChevronDown size={20} strokeWidth={2.2} color={palette.textPrimary} />
-          </Pressable>
+          </TactilePressable>
           <View style={styles.headerCenter}>
             <Text numberOfLines={1} style={[styles.headerExerciseTitle, { color: palette.textPrimary }]}>
               {activeSession.name}
@@ -1140,21 +1201,22 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           </View>
           <View style={styles.headerRightCluster}>
             <ActiveElapsedClock />
-            <Pressable
+            <TactilePressable
               onPress={() => {
-                tactile.scrubDetent(0.45, 1);
+                tactile.navTap();
                 openPhase5Sheet({ id: 'finish_workout' });
               }}
               hitSlop={8}
+              pressedScale={0.95}
               accessibilityRole="button"
               accessibilityLabel="Finish workout"
-              style={[
+              contentStyle={[
                 styles.finishQuietPill,
                 { borderColor: palette.borderStrong, backgroundColor: palette.surface },
               ]}
             >
               <Text style={[styles.finishQuietText, { color: palette.textPrimary }]}>Finish</Text>
-            </Pressable>
+            </TactilePressable>
           </View>
         </View>
 
@@ -1223,13 +1285,57 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
   };
 
   const handleRirSelect = (val: number | null) => {
-    tactile.scrubDetent(0.42, 1);
+    tactile.navTap();
     void updateSetValues(safeExIdx, safeSetIdx, { rir: val });
   };
 
   const handleToggleWarmup = () => {
-    tactile.scrubDetent(0.45, isWarmup ? 1 : -1);
+    tactile.navTap();
     void updateSetType(safeExIdx, safeSetIdx, isWarmup ? 'working' : 'warmup');
+  };
+
+  const handleApplyGhostTarget = () => {
+    if (ghostModel.ghostWeightKg === null && ghostModel.ghostReps === null) return;
+    if (pendingWriteTimerRef.current !== null) {
+      clearTimeout(pendingWriteTimerRef.current);
+      pendingWriteTimerRef.current = null;
+    }
+    pendingSetWriteRef.current = null;
+    const patch: { weightKg?: number | null; reps?: number } = {};
+    if (ghostModel.ghostWeightKg !== null && ghostModel.ghostWeightKg > 0) {
+      const displayVal =
+        unit === 'lb'
+          ? Math.round(kgToUnit(ghostModel.ghostWeightKg, 'lb') * 2) / 2
+          : Math.round(ghostModel.ghostWeightKg * 4) / 4;
+      setOptimisticWeightDisplay(displayVal);
+      patch.weightKg = ghostModel.ghostWeightKg;
+    }
+    if (ghostModel.ghostReps !== null && ghostModel.ghostReps > 0) {
+      const clampedReps = Math.max(1, Math.min(200, Math.round(ghostModel.ghostReps)));
+      setOptimisticReps(clampedReps);
+      patch.reps = clampedReps;
+    }
+    setZeroLoadHint(null);
+    tactile.magneticSnap();
+    void updateSetValues(safeExIdx, safeSetIdx, patch);
+  };
+
+  const warmupReferenceKg =
+    activeWeightKg > 0
+      ? activeWeightKg
+      : ghostModel.ghostWeightKg !== null && ghostModel.ghostWeightKg > 0
+        ? ghostModel.ghostWeightKg
+        : null;
+  const hasLoggedAnyInExercise = activeExercise.sets.some((s) => s.isCompleted);
+  const canShowInlineWarmupChip =
+    !isWarmup &&
+    !hasLoggedAnyInExercise &&
+    isWarmupRampEligible(activeExercise, warmupReferenceKg);
+
+  const handleQuickInsertWarmup = () => {
+    if (warmupReferenceKg === null) return;
+    tactile.magneticSnap();
+    void insertWarmupRamp(safeExIdx, warmupReferenceKg);
   };
 
   const handleCommitSetupPin = () => {
@@ -1335,18 +1441,19 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           },
         ]}
       >
-        <Pressable
+        <TactilePressable
           onPress={() => {
             tactile.navTap();
             minimizeWorkout();
           }}
           hitSlop={10}
+          pressedScale={0.92}
           accessibilityRole="button"
           accessibilityLabel="Minimize workout"
-          style={styles.headerIconBtn}
+          contentStyle={styles.headerIconBtn}
         >
           <ChevronDown size={20} strokeWidth={2.2} color={palette.textPrimary} />
-        </Pressable>
+        </TactilePressable>
 
         {/* Compact center session index & live 1 Hz clock */}
         <View style={styles.headerMetaCenter}>
@@ -1362,28 +1469,30 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
 
         {/* flexShrink: 0 so Lock and Finish NEVER clip on 320dp screens */}
         <View style={styles.headerRightCluster}>
-          <Pressable
+          <TactilePressable
             onPress={openPocketGuard}
             hitSlop={8}
+            pressedScale={0.92}
             accessibilityRole="button"
             accessibilityLabel="Lock screen with Pocket Guard"
-            style={[
+            contentStyle={[
               styles.headerLockBtn,
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}
           >
             <Lock size={14} strokeWidth={2} color={palette.textSecondary} />
-          </Pressable>
+          </TactilePressable>
 
-          <Pressable
+          <TactilePressable
             onPress={() => {
               tactile.navTap();
               openPhase5Sheet({ id: 'finish_workout' });
             }}
             hitSlop={8}
+            pressedScale={0.95}
             accessibilityRole="button"
             accessibilityLabel="Finish workout"
-            style={[
+            contentStyle={[
               styles.finishQuietPill,
               { backgroundColor: palette.surface, borderColor: palette.borderStrong },
             ]}
@@ -1391,7 +1500,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
             <Text style={[styles.finishQuietText, { color: palette.textPrimary }]}>
               Finish
             </Text>
-          </Pressable>
+          </TactilePressable>
         </View>
       </View>
 
@@ -1403,19 +1512,20 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.bodyScrollContent,
-          { paddingBottom: 62 },
+          { paddingBottom: 24 },
         ]}
       >
         {/* Full-Width Untruncated Exercise Title Row (Tap to Swap) */}
-        <Pressable
+        <TactilePressable
           onPress={() => {
             tactile.navTap();
             openPhase5Sheet({ id: 'workout_swap', exerciseIndex: safeExIdx });
           }}
           hitSlop={6}
+          pressedScale={0.985}
           accessibilityRole="button"
           accessibilityLabel={`${activeExercise.name}. Tap to swap exercise`}
-          style={styles.exerciseTitleRow}
+          contentStyle={styles.exerciseTitleRow}
         >
           <Text
             numberOfLines={2}
@@ -1424,7 +1534,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
             {activeExercise.name}
           </Text>
           <ChevronDown size={16} strokeWidth={2.2} color={palette.textMuted} />
-        </Pressable>
+        </TactilePressable>
 
         {/* ═══════════════════════════════════════════════════════════════════
             ZONE 2 — FRAMELESS 2.5D COUPLED-PHYSICS EQUIPMENT RIG (~28%)
@@ -1452,16 +1562,19 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           radius={22}
           padding={0}
         >
-          {/* 2dp Top Vernier Rest Hairline (Strict drift-proof timestamp progress) */}
+          {/* 2dp Top Vernier Rest Hairline (Strict GPU scaleX — zero layout reflow) */}
           {rest.hasTimer ? (
-            <View style={[styles.vernierTrack, { backgroundColor: palette.hairline }]}>
-              <View
+            <View
+              onLayout={(e) => {
+                vernierTrackWidthSV.value = Math.max(1, e.nativeEvent.layout.width);
+              }}
+              style={[styles.vernierTrack, { backgroundColor: palette.hairline }]}
+            >
+              <Animated.View
                 style={[
                   styles.vernierFill,
-                  {
-                    width: `${rest.isExpired ? 100 : Math.round(rest.progressFraction * 100)}%`,
-                    backgroundColor: vernierBarColor,
-                  },
+                  { backgroundColor: vernierBarColor },
+                  vernierFillStyle,
                 ]}
               />
             </View>
@@ -1470,7 +1583,9 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
           <View style={styles.cockpitInner}>
             {/* Inline Rest Timer Pill Strip (appears ONLY when rest timer is active/expired) */}
             {rest.hasTimer ? (
-              <View
+              <Animated.View
+                entering={FadeIn.duration(160)}
+                exiting={FadeOut.duration(120)}
                 style={[
                   styles.inlineRestBar,
                   {
@@ -1505,39 +1620,46 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                 </Text>
 
                 <View style={styles.inlineRestBtns}>
-                  <Pressable
-                    onPress={() => rest.adjustRest(-15)}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="Subtract 15 seconds rest"
-                    style={[styles.restStepBtn, { borderColor: palette.border }]}
-                  >
-                    <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
-                      −15s
-                    </Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={() => rest.adjustRest(30)}
-                    hitSlop={8}
-                    accessibilityRole="button"
-                    accessibilityLabel="Add 30 seconds rest"
-                    style={[styles.restStepBtn, { borderColor: palette.border }]}
-                  >
-                    <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
-                      +30s
-                    </Text>
-                  </Pressable>
-                  <Pressable
+                  {!rest.isExpired ? (
+                    <>
+                      <TactilePressable
+                        onPress={() => rest.adjustRest(-15)}
+                        hitSlop={8}
+                        pressedScale={0.93}
+                        accessibilityRole="button"
+                        accessibilityLabel="Subtract 15 seconds rest"
+                        contentStyle={[styles.restStepBtn, { borderColor: palette.border }]}
+                      >
+                        <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
+                          −15s
+                        </Text>
+                      </TactilePressable>
+                      <TactilePressable
+                        onPress={() => rest.adjustRest(30)}
+                        hitSlop={8}
+                        pressedScale={0.93}
+                        accessibilityRole="button"
+                        accessibilityLabel="Add 30 seconds rest"
+                        contentStyle={[styles.restStepBtn, { borderColor: palette.border }]}
+                      >
+                        <Text style={[styles.restStepText, TABULAR_NUMS_STYLE, { color: palette.textSecondary }]}>
+                          +30s
+                        </Text>
+                      </TactilePressable>
+                    </>
+                  ) : null}
+                  <TactilePressable
                     onPress={rest.dismissRest}
                     hitSlop={10}
+                    pressedScale={0.9}
                     accessibilityRole="button"
                     accessibilityLabel="Dismiss rest timer"
-                    style={styles.restDismissBtn}
+                    contentStyle={styles.restDismissBtn}
                   >
                     <X size={14} strokeWidth={2.2} color={palette.textMuted} />
-                  </Pressable>
+                  </TactilePressable>
                 </View>
-              </View>
+              </Animated.View>
             ) : null}
 
             {/* Set Chips + Warm-up (W) Toggle + Options */}
@@ -1553,17 +1675,18 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                   const isDone = s.isCompleted;
                   const prefix = s.setType === 'warmup' ? 'W' : 'S';
                   return (
-                    <Pressable
+                    <TactilePressable
                       key={s.id}
                       onPress={() => {
-                        tactile.scrubDetent(0.4, 1);
+                        tactile.navTap();
                         setActiveFocusCursor(safeExIdx, idx);
                       }}
                       hitSlop={4}
+                      pressedScale={0.94}
                       accessibilityRole="radio"
                       accessibilityLabel={`${s.setType === 'warmup' ? 'Warm-up' : 'Set'} ${idx + 1}${isDone ? ', completed' : ''}`}
                       accessibilityState={{ selected: isSelected, checked: isSelected }}
-                      style={[
+                      contentStyle={[
                         styles.setChip,
                         {
                           backgroundColor: isDone
@@ -1598,37 +1721,39 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                         {prefix}
                         {idx + 1}
                       </Text>
-                    </Pressable>
+                    </TactilePressable>
                   );
                 })}
 
-                <Pressable
+                <TactilePressable
                   onPress={() => {
-                    tactile.scrubDetent(0.45, 1);
+                    tactile.navTap();
                     void addSetToExercise(safeExIdx);
                   }}
                   hitSlop={6}
+                  pressedScale={0.94}
                   accessibilityRole="button"
                   accessibilityLabel="Add set"
-                  style={[
+                  contentStyle={[
                     styles.setChip,
                     { backgroundColor: palette.well, borderColor: palette.border },
                   ]}
                 >
                   <Plus size={12} strokeWidth={2.2} color={palette.textSecondary} />
                   <Text style={[styles.setChipText, { color: palette.textSecondary }]}>Set</Text>
-                </Pressable>
+                </TactilePressable>
               </ScrollView>
 
               {/* Warm-up (W) Tag Toggle + Exercise Options */}
               <View style={styles.setRightActions}>
-                <Pressable
+                <TactilePressable
                   onPress={handleToggleWarmup}
                   hitSlop={8}
+                  pressedScale={0.93}
                   accessibilityRole="checkbox"
                   accessibilityLabel="Mark set as warm-up"
                   accessibilityState={{ checked: isWarmup, selected: isWarmup }}
-                  style={[
+                  contentStyle={[
                     styles.warmupTagBtn,
                     {
                       backgroundColor: isWarmup ? palette.warningSoft : palette.well,
@@ -1649,11 +1774,11 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                   >
                     W
                   </Text>
-                </Pressable>
+                </TactilePressable>
 
-                <Pressable
+                <TactilePressable
                   onPress={() => {
-                    tactile.scrubDetent(0.45, 1);
+                    tactile.navTap();
                     openPhase5Sheet({
                       id: 'workout_lift_options',
                       exerciseIndex: safeExIdx,
@@ -1661,19 +1786,20 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                     });
                   }}
                   hitSlop={8}
+                  pressedScale={0.93}
                   accessibilityRole="button"
                   accessibilityLabel="Exercise options"
-                  style={[
+                  contentStyle={[
                     styles.moreOptionsBtn,
                     { backgroundColor: palette.well, borderColor: palette.border },
                   ]}
                 >
                   <MoreHorizontal size={15} strokeWidth={2} color={palette.textSecondary} />
-                </Pressable>
+                </TactilePressable>
               </View>
             </View>
 
-            {/* Ghost Target & PR Pace Line (+ Saved Setup Pin if populated) */}
+            {/* Ghost Target (1-Tap Immediate Load) & PR Pace + Gated Quiet Warm-Up Chip */}
             <View style={styles.contextStrip}>
               <View style={styles.ghostRow}>
                 {isPRPace ? (
@@ -1693,14 +1819,52 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                     WARM-UP SET · EXCLUDED FROM PRS & VOLUME
                   </Text>
                 ) : ghostModel.ghostLabel ? (
-                  <Text style={[styles.ghostText, TABULAR_NUMS_STYLE, { color: palette.textMuted }]}>
-                    {ghostModel.ghostLabel}
-                  </Text>
+                  <TactilePressable
+                    onPress={handleApplyGhostTarget}
+                    hitSlop={6}
+                    pressedScale={0.96}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${ghostModel.ghostLabel}. Tap to load weight and reps`}
+                    contentStyle={[
+                      styles.ghostTapChip,
+                      { backgroundColor: palette.well, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.ghostText,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textSecondary },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {ghostModel.ghostLabel}
+                    </Text>
+                  </TactilePressable>
                 ) : (
                   <Text style={[styles.ghostText, { color: palette.textMuted }]}>
                     FIRST LOGGED BASELINE
                   </Text>
                 )}
+
+                {canShowInlineWarmupChip ? (
+                  <TactilePressable
+                    onPress={handleQuickInsertWarmup}
+                    hitSlop={6}
+                    pressedScale={0.95}
+                    accessibilityRole="button"
+                    accessibilityLabel="Insert 3-step warm-up ramp"
+                    contentStyle={[
+                      styles.inlineWarmupChip,
+                      { backgroundColor: palette.well, borderColor: palette.border },
+                    ]}
+                  >
+                    <Flame size={11} strokeWidth={2.1} color={palette.textMuted} />
+                    <Text style={[styles.inlineWarmupText, { color: palette.textSecondary }]}>
+                      Warm-up
+                    </Text>
+                  </TactilePressable>
+                ) : null}
               </View>
 
               {editingPin ? (
@@ -1879,18 +2043,19 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               <View style={styles.repsCol}>
                 <Text style={[styles.microEyebrow, { color: palette.textMuted }]}>REPS</Text>
                 <View style={styles.repsStepper}>
-                  <Pressable
+                  <TactilePressable
                     onPress={() => handleRepsStep(-1)}
                     hitSlop={8}
+                    pressedScale={0.92}
                     accessibilityRole="button"
                     accessibilityLabel="Decrease reps"
-                    style={[
+                    contentStyle={[
                       styles.miniStepBtn,
                       { backgroundColor: palette.well, borderColor: palette.border },
                     ]}
                   >
                     <Minus size={14} strokeWidth={2.2} color={palette.textPrimary} />
-                  </Pressable>
+                  </TactilePressable>
 
                   {editingReps ? (
                     <TextInput
@@ -1906,16 +2071,17 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                       style={[styles.repsInput, TABULAR_NUMS_STYLE, { color: palette.textPrimary }]}
                     />
                   ) : (
-                    <Pressable
+                    <TactilePressable
                       onPress={() => {
-                        tactile.scrubDetent(0.4, 1);
+                        tactile.navTap();
                         setRepsDraft(String(repsValue));
                         setEditingReps(true);
                       }}
                       hitSlop={8}
+                      pressedScale={0.94}
                       accessibilityRole="button"
                       accessibilityLabel={`${repsValue} reps. Tap to type`}
-                      style={styles.repsReadoutBtn}
+                      contentStyle={styles.repsReadoutBtn}
                     >
                       <Text
                         style={[
@@ -1926,21 +2092,22 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                       >
                         {repsValue}
                       </Text>
-                    </Pressable>
+                    </TactilePressable>
                   )}
 
-                  <Pressable
+                  <TactilePressable
                     onPress={() => handleRepsStep(1)}
                     hitSlop={8}
+                    pressedScale={0.92}
                     accessibilityRole="button"
                     accessibilityLabel="Increase reps"
-                    style={[
+                    contentStyle={[
                       styles.miniStepBtn,
                       { backgroundColor: palette.well, borderColor: palette.border },
                     ]}
                   >
                     <Plus size={14} strokeWidth={2.2} color={palette.textPrimary} />
-                  </Pressable>
+                  </TactilePressable>
                 </View>
               </View>
 
@@ -1953,14 +2120,15 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                   {RIR_CHOICES.map((opt) => {
                     const active = currentRir === opt.value;
                     return (
-                      <Pressable
+                      <TactilePressable
                         key={opt.label}
                         onPress={() => handleRirSelect(opt.value)}
                         hitSlop={4}
+                        pressedScale={0.92}
                         accessibilityRole="radio"
                         accessibilityLabel={opt.value === null ? 'No RIR' : `${opt.value} reps in reserve`}
                         accessibilityState={{ selected: active, checked: active }}
-                        style={[
+                        contentStyle={[
                           styles.rirChip,
                           {
                             backgroundColor: active ? palette.accentSoft : palette.well,
@@ -1977,7 +2145,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                         >
                           {opt.label}
                         </Text>
-                      </Pressable>
+                      </TactilePressable>
                     );
                   })}
                 </View>
@@ -2092,12 +2260,14 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
 
             {/* Inline 2s Zero-Load Rejection Hint */}
             {zeroLoadHint ? (
-              <Text
-                accessibilityRole="alert"
-                style={[styles.zeroLoadHintText, { color: palette.dangerText }]}
-              >
-                {zeroLoadHint}
-              </Text>
+              <Animated.View entering={FadeIn.duration(140)} exiting={FadeOut.duration(120)}>
+                <Text
+                  accessibilityRole="alert"
+                  style={[styles.zeroLoadHintText, { color: palette.dangerText }]}
+                >
+                  {zeroLoadHint}
+                </Text>
+              </Animated.View>
             ) : null}
 
             {/* Synchronized Tap-or-Slide Commit Bar (`SlideToLogBar`) */}
@@ -2121,7 +2291,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
 
         {/* Stationary Next-Exercise Bar (Zero 3.2s Auto-Next Yank — UX-016) */}
         {allSetsDoneInCurrentExercise && nextIncompleteExercise ? (
-          <Pressable
+          <TactilePressable
             onPress={() => {
               tactile.magneticSnap();
               setUndoVisible(false);
@@ -2133,9 +2303,10 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                 firstUnlogged >= 0 ? firstUnlogged : 0
               );
             }}
+            pressedScale={0.98}
             accessibilityRole="button"
             accessibilityLabel={`Move to next exercise: ${nextIncompleteExercise.name}`}
-            style={[
+            contentStyle={[
               styles.nextExBar,
               {
                 backgroundColor: rest.isExpired ? palette.copperSoft : palette.surface,
@@ -2164,19 +2335,20 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               strokeWidth={2.2}
               color={rest.isExpired ? palette.copperText : palette.accentBright}
             />
-          </Pressable>
+          </TactilePressable>
         ) : null}
 
         {/* All Sets Done Bar */}
         {allSetsDoneInWorkout ? (
-          <Pressable
+          <TactilePressable
             onPress={() => {
               tactile.magneticSnap();
               openPhase5Sheet({ id: 'finish_workout' });
             }}
+            pressedScale={0.98}
             accessibilityRole="button"
             accessibilityLabel="All sets complete. Finish workout"
-            style={[
+            contentStyle={[
               styles.nextExBar,
               { backgroundColor: palette.accentSoft, borderColor: palette.accentBorder },
             ]}
@@ -2190,22 +2362,25 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               </Text>
             </View>
             <Check size={18} strokeWidth={2.5} color={palette.accentBright} />
-          </Pressable>
+          </TactilePressable>
         ) : null}
       </ScrollView>
 
-      {/* Floating 6-Second Calm Undo Whisper Pill (anchored above pinned Queue — ZERO vertical jump!) */}
+      {/* Floating 6-Second Calm Undo Whisper Pill (persists across auto-advance; Undo jumps back) */}
       {undoVisible &&
       lastLoggedSetCursor &&
-      lastLoggedSetCursor.exerciseIndex === safeExIdx ? (
+      (lastLoggedSetCursor.exerciseIndex === safeExIdx ||
+        lastLoggedSetCursor.autoAdvancedToExerciseIndex === safeExIdx) ? (
         <View
           pointerEvents="box-none"
           style={[
             styles.floatingUndoWrap,
-            { bottom: Math.max(insets.bottom, 10) + 60 },
+            { top: Math.max(insets.top, 12) + 46, bottom: undefined },
           ]}
         >
-          <View
+          <Animated.View
+            entering={FadeIn.duration(160)}
+            exiting={FadeOut.duration(120)}
             style={[
               styles.floatingUndoPill,
               {
@@ -2215,26 +2390,28 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
             ]}
           >
             <Text style={[styles.whisperText, { color: palette.textPrimary }]} numberOfLines={1}>
-              Set {lastLoggedSetCursor.setIndex + 1} logged
+              {lastLoggedSetCursor.autoAdvancedToExerciseIndex === safeExIdx
+                ? `Logged ${lastLoggedSetCursor.exerciseName} · S${lastLoggedSetCursor.setIndex + 1}`
+                : `Set ${lastLoggedSetCursor.setIndex + 1} logged`}
             </Text>
-            <Pressable
+            <TactilePressable
               onPress={() => {
                 tactile.hydraulicRelease();
                 setUndoVisible(false);
-                clearUndoBanner();
                 void unlogLastCompletedSet();
               }}
               hitSlop={10}
+              pressedScale={0.93}
               accessibilityRole="button"
               accessibilityLabel="Undo last logged set"
-              style={styles.whisperUndoBtn}
+              contentStyle={styles.whisperUndoBtn}
             >
               <RotateCcw size={13} strokeWidth={2.2} color={palette.copperText} />
               <Text style={[styles.whisperUndoText, { color: palette.copperText }]}>
                 Undo
               </Text>
-            </Pressable>
-          </View>
+            </TactilePressable>
+          </Animated.View>
         </View>
       ) : null}
 
@@ -2250,15 +2427,16 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
         ]}
       >
         <View style={styles.queueDockRow}>
-          <Pressable
+          <TactilePressable
             onPress={() => {
               tactile.navTap();
               openPhase5Sheet({ id: 'workout_queue' });
             }}
             hitSlop={6}
+            pressedScale={0.94}
             accessibilityRole="button"
             accessibilityLabel={`Open session queue, exercise ${safeExIdx + 1} of ${activeSession.exercises.length}`}
-            style={[
+            contentStyle={[
               styles.queueBadgeBtn,
               { backgroundColor: palette.surface, borderColor: palette.borderStrong },
             ]}
@@ -2267,7 +2445,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
             <Text style={[styles.queueBadgeText, TABULAR_NUMS_STYLE, { color: palette.textPrimary }]}>
               {safeExIdx + 1}/{activeSession.exercises.length}
             </Text>
-          </Pressable>
+          </TactilePressable>
 
           <ScrollView
             horizontal
@@ -2278,7 +2456,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
               const isCur = idx === safeExIdx;
               const isDone = ex.sets.length > 0 && ex.sets.every((s) => s.isCompleted);
               return (
-                <Pressable
+                <TactilePressable
                   key={ex.id}
                   onPress={() => {
                     tactile.navTap();
@@ -2290,10 +2468,11 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                     const firstOpen = ex.sets.findIndex((s) => !s.isCompleted);
                     setActiveFocusCursor(idx, firstOpen >= 0 ? firstOpen : 0);
                   }}
+                  pressedScale={0.95}
                   accessibilityRole="button"
                   accessibilityLabel={`Switch to ${ex.name}${isDone ? ', completed' : ''}`}
                   accessibilityState={{ selected: isCur }}
-                  style={[
+                  contentStyle={[
                     styles.queueExPill,
                     {
                       backgroundColor: isCur ? palette.textPrimary : palette.surface,
@@ -2327,7 +2506,7 @@ export function ActiveWorkoutScreen(): React.ReactElement | null {
                   >
                     {ex.name}
                   </Text>
-                </Pressable>
+                </TactilePressable>
               );
             })}
           </ScrollView>
@@ -2363,13 +2542,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 14,
-    paddingBottom: 10,
+    paddingBottom: 8,
     borderBottomWidth: 1,
   },
   headerIconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -2408,13 +2587,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     paddingHorizontal: 8,
-    paddingTop: 4,
+    paddingTop: 2,
     paddingBottom: 0,
   },
   exerciseHeroTitle: {
     fontFamily: NATIVE_FONT_FAMILY.displaySemiBold,
-    fontSize: 20,
-    lineHeight: 24,
+    fontSize: 19,
+    lineHeight: 23,
     letterSpacing: -0.35,
     textAlign: 'center',
     flexShrink: 1,
@@ -2437,16 +2616,16 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   headerLockBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
   finishQuietPill: {
-    minHeight: 34,
-    paddingHorizontal: 11,
+    minHeight: 36,
+    paddingHorizontal: 12,
     borderRadius: 10,
     borderWidth: 1,
     alignItems: 'center',
@@ -2458,8 +2637,8 @@ const styles = StyleSheet.create({
   },
   bodyScrollContent: {
     paddingHorizontal: 16,
-    paddingTop: 4,
-    gap: 10,
+    paddingTop: 2,
+    gap: 8,
   },
   rigZone: {
     width: '100%',
@@ -2470,11 +2649,12 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   vernierFill: {
+    width: '100%',
     height: '100%',
   },
   cockpitInner: {
-    padding: 14,
-    gap: 11,
+    padding: 13,
+    gap: 9,
   },
   inlineRestBar: {
     height: 32,
@@ -2567,6 +2747,29 @@ const styles = StyleSheet.create({
   ghostRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  ghostTapChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: 7,
+    borderWidth: 1,
+    flexShrink: 1,
+  },
+  inlineWarmupChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3.5,
+    borderRadius: 7,
+    borderWidth: 1,
+    flexShrink: 0,
+  },
+  inlineWarmupText: {
+    fontFamily: NATIVE_FONT_FAMILY.sansMedium,
+    fontSize: 11,
   },
   ghostText: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
@@ -2634,11 +2837,11 @@ const styles = StyleSheet.create({
   },
   heroWeightCenter: {
     flex: 1,
-    minHeight: 72,
+    minHeight: 62,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
-    paddingVertical: 12,
+    paddingVertical: 8,
   },
   heroValueRow: {
     flexDirection: 'row',
@@ -2659,7 +2862,7 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
     fontSize: 10,
     letterSpacing: 0.45,
-    marginTop: 4,
+    marginTop: 3,
     opacity: 0.45,
   },
   heroWeightInput: {
@@ -2672,7 +2875,7 @@ const styles = StyleSheet.create({
   repsRirRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 11,
+    paddingVertical: 9,
     borderTopWidth: 1,
     borderBottomWidth: 1,
     gap: 10,

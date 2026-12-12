@@ -45,21 +45,29 @@ const LIGHT_PAPER_BOX_SHADOW_PRIMARY =
 const LIGHT_PAPER_BOX_SHADOW_SECONDARY =
   '0px 6px 16px -4px rgba(38, 32, 24, 0.08), 0px 1px 4px -1px rgba(38, 32, 24, 0.05)';
 
-export function DepthCard({
-  children,
-  style,
-  contentStyle,
-  padding = 16,
-  radius = RADII.card,
-  depthMultiplier = 1.0,
-  tiltEnabled = false,
+interface AnimatedDepthSurfaceProps {
+  readonly radius: number;
+  readonly borderColor: string;
+  readonly backgroundColor: string;
+  readonly boxShadow: string | undefined;
+  readonly depthMultiplier: number;
+  readonly tiltEnabled: boolean;
+  readonly pressDepth?: SharedValue<number>;
+  readonly children: React.ReactNode;
+}
+
+function AnimatedDepthSurface({
+  radius,
+  borderColor,
+  backgroundColor,
+  boxShadow,
+  depthMultiplier,
+  tiltEnabled,
   pressDepth,
-  testID,
-}: DepthCardProps): React.ReactElement {
-  const { palette, isDark } = useTheme();
+  children,
+}: AnimatedDepthSurfaceProps): React.ReactElement {
   const depth = useMotionDepth();
 
-  // Inner card surface motion: subtle mass-weighted press compression & optional micro-parallax
   const cardTransformStyle = useAnimatedStyle(() => {
     const p = pressDepth ? pressDepth.value : 0;
     const tx = tiltEnabled ? depth.tiltX.value * 2.2 * depthMultiplier : 0;
@@ -73,50 +81,102 @@ export function DepthCard({
     };
   }, [depthMultiplier, pressDepth, tiltEnabled]);
 
-  const borderColor = isDark ? 'rgba(255, 255, 255, 0.075)' : palette.border;
-  const lightBoxShadow =
-    depthMultiplier >= 0.85
-      ? LIGHT_PAPER_BOX_SHADOW_PRIMARY
-      : LIGHT_PAPER_BOX_SHADOW_SECONDARY;
-  const specularInset = Math.max(10, Math.round(radius * 0.48));
-
   return (
-    <View testID={testID} style={[styles.outerHost, { borderRadius: radius }, style]}>
-      <Animated.View
+    <Animated.View style={cardTransformStyle}>
+      <View
         style={[
           styles.surface,
           {
             borderRadius: radius,
             borderColor,
-            backgroundColor: palette.surface,
-            boxShadow: isDark ? undefined : lightBoxShadow,
+            backgroundColor,
+            boxShadow,
           },
-          cardTransformStyle,
         ]}
       >
-        <LinearGradient
-          colors={isDark ? DARK_CHAMFER_GRADIENT : LIGHT_PAPER_GRADIENT}
-          start={{ x: 0.25, y: 0 }}
-          end={{ x: 0.75, y: 1 }}
-          style={styles.fullFill}
-          pointerEvents="none"
-        />
+        {children}
+      </View>
+    </Animated.View>
+  );
+}
 
-        {/* 1dp top inner specular hairline bevel */}
+export function DepthCard({
+  children,
+  style,
+  contentStyle,
+  padding = 16,
+  radius = RADII.card,
+  depthMultiplier = 1.0,
+  tiltEnabled = false,
+  pressDepth,
+  testID,
+}: DepthCardProps): React.ReactElement {
+  const { palette, isDark } = useTheme();
+
+  const borderColor = isDark ? 'rgba(255, 255, 255, 0.075)' : palette.border;
+  const lightBoxShadow =
+    depthMultiplier >= 0.85
+      ? LIGHT_PAPER_BOX_SHADOW_PRIMARY
+      : LIGHT_PAPER_BOX_SHADOW_SECONDARY;
+  const boxShadow = isDark ? undefined : lightBoxShadow;
+  const specularInset = Math.max(10, Math.round(radius * 0.48));
+
+  const interior = (
+    <>
+      <LinearGradient
+        colors={isDark ? DARK_CHAMFER_GRADIENT : LIGHT_PAPER_GRADIENT}
+        start={{ x: 0.25, y: 0 }}
+        end={{ x: 0.75, y: 1 }}
+        style={styles.fullFill}
+        pointerEvents="none"
+      />
+
+      {/* 1dp top inner specular hairline bevel */}
+      <View
+        pointerEvents="none"
+        style={[
+          styles.topBevel,
+          {
+            backgroundColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.94)',
+            left: specularInset,
+            right: specularInset,
+          },
+        ]}
+      />
+
+      <View style={[{ padding }, contentStyle]}>{children}</View>
+    </>
+  );
+
+  return (
+    <View testID={testID} style={[styles.outerHost, { borderRadius: radius }, style]}>
+      {tiltEnabled || pressDepth ? (
+        <AnimatedDepthSurface
+          radius={radius}
+          borderColor={borderColor}
+          backgroundColor={palette.surface}
+          boxShadow={boxShadow}
+          depthMultiplier={depthMultiplier}
+          tiltEnabled={tiltEnabled}
+          pressDepth={pressDepth}
+        >
+          {interior}
+        </AnimatedDepthSurface>
+      ) : (
         <View
-          pointerEvents="none"
           style={[
-            styles.topBevel,
+            styles.surface,
             {
-              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.94)',
-              left: specularInset,
-              right: specularInset,
+              borderRadius: radius,
+              borderColor,
+              backgroundColor: palette.surface,
+              boxShadow,
             },
           ]}
-        />
-
-        <View style={[{ padding }, contentStyle]}>{children}</View>
-      </Animated.View>
+        >
+          {interior}
+        </View>
+      )}
     </View>
   );
 }

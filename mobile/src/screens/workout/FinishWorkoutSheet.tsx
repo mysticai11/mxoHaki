@@ -20,10 +20,11 @@ import {
 import { AlertTriangle, Check, Clock, Trash2 } from 'lucide-react-native';
 import {
   computeSessionDurationMinutes,
+  evaluateForgottenSessionGuard,
   formatDuration,
   isWorkingSet,
 } from '../../domain';
-import { RecessedWell, TactileButton } from '../../kit';
+import { RecessedWell, TactileButton, TactilePressable } from '../../kit';
 import { tactile } from '../../native/tactile';
 import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
@@ -78,17 +79,31 @@ export function FinishWorkoutSheet({
     return count;
   }, [activeSession]);
 
+  const forgottenGuard = useMemo(
+    () => (activeSession ? evaluateForgottenSessionGuard(activeSession, initialNowMs) : null),
+    [activeSession, initialNowMs]
+  );
+  const [trimmedToLastSet, setTrimmedToLastSet] = useState<boolean>(false);
+
   if (!activeSession) return null;
 
   const canSave = workingSetsCount > 0 && !busy;
 
+  const handleTrimToLastSet = () => {
+    if (!forgottenGuard) return;
+    tactile.magneticSnap();
+    setDurationMin(clampFinishDurationMinutes(forgottenGuard.suggestedDurationMinutes));
+    setCompletedAtMs(clampCompletionTimestampMs(forgottenGuard.suggestedCompletedAtMs, Date.now()));
+    setTrimmedToLastSet(true);
+  };
+
   const handleAdjustDuration = (deltaMin: number) => {
-    tactile.scrubDetent(0.9, deltaMin > 0 ? 1 : -1);
+    tactile.navTap();
     setDurationMin((prev) => clampFinishDurationMinutes(prev + deltaMin));
   };
 
   const handleShiftCompletionTime = (deltaMin: number) => {
-    tactile.scrubDetent(0.9, deltaMin > 0 ? 1 : -1);
+    tactile.navTap();
     const now = Date.now();
     setCompletedAtMs((prev) =>
       clampCompletionTimestampMs(prev + deltaMin * 60_000, now)
@@ -96,7 +111,7 @@ export function FinishWorkoutSheet({
   };
 
   const handleSetCompletionNow = () => {
-    tactile.scrubDetent(0.9, 1);
+    tactile.navTap();
     setCompletedAtMs(Date.now());
   };
 
@@ -214,6 +229,44 @@ export function FinishWorkoutSheet({
           </View>
         </RecessedWell>
       )}
+
+      {/* Forgotten-Session Duration Guard */}
+      {workingSetsCount > 0 && forgottenGuard?.isSuspicious && !trimmedToLastSet ? (
+        <View
+          style={[
+            styles.forgottenBanner,
+            {
+              backgroundColor: palette.copperSoft,
+              borderColor: palette.copper,
+            },
+          ]}
+        >
+          <View style={styles.forgottenCopy}>
+            <Text style={[styles.forgottenTitle, { color: palette.copperText }]}>
+              {forgottenGuard.idleMinutes > 20
+                ? `Last set logged ${forgottenGuard.idleMinutes} min ago`
+                : `Session running for ${formatDuration(forgottenGuard.elapsedMinutes)}`}
+            </Text>
+            <Text style={[styles.forgottenSub, { color: palette.textSecondary }]}>
+              Trim duration to your final logged set so History stays accurate.
+            </Text>
+          </View>
+          <TactilePressable
+            onPress={handleTrimToLastSet}
+            pressedScale={0.95}
+            accessibilityRole="button"
+            accessibilityLabel={`Trim duration to last set, ${forgottenGuard.suggestedDurationMinutes} minutes`}
+            contentStyle={[
+              styles.trimChip,
+              { backgroundColor: palette.surface, borderColor: palette.copper },
+            ]}
+          >
+            <Text style={[styles.trimChipText, TABULAR_NUMS_STYLE, { color: palette.copperText }]}>
+              Trim to {formatDuration(forgottenGuard.suggestedDurationMinutes)}
+            </Text>
+          </TactilePressable>
+        </View>
+      ) : null}
 
       {/* Separate Control 1: Adjust Duration (1..360 min) */}
       <View style={styles.section}>
@@ -476,5 +529,34 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.sansMedium,
     fontSize: 13,
     lineHeight: 18,
+  },
+  forgottenBanner: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    gap: 10,
+  },
+  forgottenCopy: {
+    gap: 3,
+  },
+  forgottenTitle: {
+    fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
+    fontSize: 13,
+  },
+  forgottenSub: {
+    fontFamily: NATIVE_FONT_FAMILY.sansRegular,
+    fontSize: 12,
+    lineHeight: 17,
+  },
+  trimChip: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 9,
+    borderWidth: 1,
+  },
+  trimChipText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 12,
   },
 });

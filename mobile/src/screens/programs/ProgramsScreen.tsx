@@ -23,6 +23,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   FileUp,
   Play,
@@ -35,6 +36,7 @@ import Animated from 'react-native-reanimated';
 import {
   CANONICAL_MUSCLE_ORDER,
   EXERCISE_CATALOG,
+  formatLoadWithUnit,
   formatMuscleLabel,
   getExerciseById,
   getProgramTrainingDaysCount,
@@ -57,6 +59,7 @@ import {
   ScrubbableRail,
   SwipeableRow,
   TactileButton,
+  TactilePressable,
   useBottomDockClearance,
 } from '../../kit';
 import { useScrollStringHandler } from '../../motion';
@@ -104,10 +107,12 @@ export function ProgramsScreen({
   const { openPhase5Sheet, openFullscreenOverlay } = usePhase5Overlay();
 
   const profile = useActiveSessionStore((s) => s.profile);
+  const exerciseBaselines = useActiveSessionStore((s) => s.exerciseBaselines);
   const getRepository = useActiveSessionStore((s) => s.getRepository);
   const activeSession = useActiveSessionStore((s) => s.activeSession);
   const updateProgram = useActiveSessionStore((s) => s.updateProgram);
   const discardWorkout = useActiveSessionStore((s) => s.discardWorkout);
+  const unit = usePreferencesStore((s) => s.unit);
   const volumeLandmarkPreset = usePreferencesStore((s) => s.volumeLandmarkPreset);
 
   const program = profile?.program ?? null;
@@ -170,22 +175,40 @@ export function ProgramsScreen({
     return program.days.find((d) => d.id === selectedDayId) ?? program.days[0] ?? null;
   }, [program, selectedDayId]);
 
-  // Lazy gated on active tab + balance sub-tab (ENG-026)
+  // Lazy gated on active tab + balance sub-tab, caching last value when inactive so tab switches never flash blank
+  const lastCoverageRef = useRef<ReturnType<typeof splitBalancer.computePhilosophySplitCoverage> | null>(null);
   const philosophyCoverage = useMemo(() => {
-    if (!isActive || subTab !== 'balance' || !program) return null;
-    return splitBalancer.computePhilosophySplitCoverage({
+    if (!program) {
+      lastCoverageRef.current = null;
+      return null;
+    }
+    if (!isActive && lastCoverageRef.current) {
+      return lastCoverageRef.current;
+    }
+    if (subTab !== 'balance') {
+      return lastCoverageRef.current;
+    }
+    const next = splitBalancer.computePhilosophySplitCoverage({
       program,
       workouts,
       volumeLandmarkPreset,
       customExercises,
     });
+    lastCoverageRef.current = next;
+    return next;
   }, [isActive, subTab, program, workouts, volumeLandmarkPreset, customExercises]);
 
+  const lastLibraryRef = useRef<ExerciseDefinition[]>([]);
   const libraryResults = useMemo(() => {
-    if (!isActive || subTab !== 'library') return [];
+    if (!isActive && lastLibraryRef.current.length > 0) {
+      return lastLibraryRef.current;
+    }
+    if (subTab !== 'library') {
+      return lastLibraryRef.current;
+    }
     const q = libraryQuery.trim().toLowerCase();
     const all = [...EXERCISE_CATALOG, ...customExercises];
-    return all.filter((ex) => {
+    const next = all.filter((ex) => {
       if (libraryMuscle !== 'all' && ex.primaryMuscle !== libraryMuscle) {
         return false;
       }
@@ -196,6 +219,8 @@ export function ProgramsScreen({
         ex.equipment.toLowerCase().includes(q)
       );
     });
+    lastLibraryRef.current = next;
+    return next;
   }, [isActive, subTab, libraryQuery, libraryMuscle, customExercises]);
 
   const visibleLibraryItems = useMemo(
@@ -238,7 +263,7 @@ export function ProgramsScreen({
 
   const handleUndoProgramChange = async () => {
     if (!undoSnapshot) return;
-    tactile.scrubDetent(0.5, -1);
+    tactile.hydraulicRelease();
     if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
     const prev = undoSnapshot.prevProgram;
     setUndoSnapshot(null);
@@ -247,7 +272,7 @@ export function ProgramsScreen({
 
   const handleReorderLift = async (dayId: string, fromIdx: number, toIdx: number) => {
     if (!program || toIdx === fromIdx) return;
-    tactile.scrubDetent(0.45, toIdx < fromIdx ? -1 : 1);
+    tactile.navTap();
     const dir: -1 | 1 = toIdx < fromIdx ? -1 : 1;
     const updated = reorderLiftInProgramDay(program, dayId, fromIdx, dir);
     await updateProgram(updated);
@@ -255,7 +280,7 @@ export function ProgramsScreen({
 
   const handleRemoveLift = async (dayId: string, liftIndex: number, exerciseName: string) => {
     if (!program) return;
-    tactile.setLatch(0.45, false);
+    tactile.hydraulicRelease();
     const prevProgram = program;
     const updated = removeLiftFromProgramDay(program, dayId, liftIndex);
     await updateProgram(updated);
@@ -367,39 +392,61 @@ export function ProgramsScreen({
   );
 
   const renderLibraryItem = useCallback(
-    ({ item: ex }: { item: ExerciseDefinition }) => (
-      <Pressable
-        onPress={() => {
-          tactile.scrubDetent(0.45, 1);
-          openPhase5Sheet({ id: 'lift_dossier', exerciseId: ex.id });
-        }}
-        accessibilityRole="button"
-        accessibilityLabel={`${ex.name}, ${formatMuscleLabel(ex.primaryMuscle)}, ${ex.equipment}`}
-        style={[
-          styles.libraryRow,
-          { backgroundColor: palette.surface, borderColor: palette.border },
-        ]}
-      >
-        <View style={styles.flexMin}>
-          <Text
-            style={[styles.liftRowTitle, { color: palette.textPrimary }]}
-            numberOfLines={1}
-          >
-            {ex.name}
-          </Text>
-          <Text
-            style={[styles.liftRowSub, { color: palette.textMuted }]}
-            numberOfLines={1}
-          >
-            {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
-          </Text>
-        </View>
-      </Pressable>
-    ),
-    [openPhase5Sheet, palette.border, palette.surface, palette.textMuted, palette.textPrimary]
+    ({ item: ex }: { item: ExerciseDefinition }) => {
+      const baseline = exerciseBaselines[ex.id];
+      const baselineKg = baseline?.workingWeightKg;
+      return (
+        <TactilePressable
+          pressedScale={0.985}
+          pressedOpacity={0.82}
+          onPress={() => {
+            tactile.navTap();
+            openPhase5Sheet({ id: 'lift_dossier', exerciseId: ex.id });
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={`${ex.name}, ${formatMuscleLabel(ex.primaryMuscle)}, ${ex.equipment}`}
+          contentStyle={styles.libraryFlatRow}
+        >
+          <View style={styles.flexMin}>
+            <Text
+              style={[styles.liftRowTitle, { color: palette.textPrimary }]}
+              numberOfLines={1}
+            >
+              {ex.name}
+            </Text>
+            <Text
+              style={[styles.liftRowSub, { color: palette.textMuted }]}
+              numberOfLines={1}
+            >
+              {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
+            </Text>
+          </View>
+          <View style={styles.libraryRightCol}>
+            {baselineKg && baselineKg > 0 ? (
+              <Text
+                style={[
+                  styles.libraryBaselineText,
+                  TABULAR_NUMS_STYLE,
+                  { color: palette.textSecondary },
+                ]}
+              >
+                {formatLoadWithUnit(baselineKg, unit)}
+              </Text>
+            ) : null}
+            <ChevronRight size={15} strokeWidth={2} color={palette.textMuted} />
+          </View>
+        </TactilePressable>
+      );
+    },
+    [exerciseBaselines, openPhase5Sheet, palette.textMuted, palette.textPrimary, palette.textSecondary, unit]
   );
 
-  // Virtualized Year-3 FlatList path for Exercises Library
+  const renderLibrarySeparator = useCallback(
+    () => <View style={[styles.libraryHairlineSep, { backgroundColor: palette.hairline }]} />,
+    [palette.hairline]
+  );
+
+  // Virtualized Year-3 FlatList path for Exercises Library (flat hairline-divided list)
   if (subTab === 'library') {
     const fadeStart = isDark ? 'rgba(11,12,15,0)' : 'rgba(244,242,236,0)';
     return (
@@ -416,12 +463,11 @@ export function ProgramsScreen({
           initialNumToRender={14}
           maxToRenderPerBatch={12}
           windowSize={5}
-          removeClippedSubviews
           contentContainerStyle={[
             styles.scrollContent,
             { paddingBottom: dockClearance + 24 },
           ]}
-          ItemSeparatorComponent={() => <View style={styles.listGap8} />}
+          ItemSeparatorComponent={renderLibrarySeparator}
           ListHeaderComponent={
             <View style={styles.libraryHeaderWrap}>
               {headerAndControls}
@@ -550,7 +596,7 @@ export function ProgramsScreen({
                   size="md"
                   fullWidth
                   onPress={() => {
-                    tactile.scrubDetent(0.5, 1);
+                    tactile.navTap();
                     setLibraryVisibleCount((c) => c + LIBRARY_PAGE_SIZE);
                   }}
                 />
@@ -1218,10 +1264,25 @@ const styles = StyleSheet.create({
     right: 0,
     width: 28,
   },
-  libraryRow: {
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+  libraryFlatRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 14,
+    paddingHorizontal: 4,
+    gap: 10,
+  },
+  libraryRightCol: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  libraryBaselineText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoMedium,
+    fontSize: 12.5,
+  },
+  libraryHairlineSep: {
+    height: StyleSheet.hairlineWidth,
   },
 });

@@ -84,9 +84,9 @@ export interface MotionDepthProviderProps {
 }
 
 const GRAVITY_NORM = 9.81;
-const EMA_PREV = 0.78;
-const EMA_RAW = 0.22;
-const TILT_DEADBAND = 0.035;
+const EMA_PREV = 0.74;
+const EMA_RAW = 0.26;
+const TILT_DEADBAND = 0.015;
 
 export function MotionDepthProvider({
   children,
@@ -194,6 +194,50 @@ export function MotionDepthProvider({
       const springMass = Math.pow(Math.max(0.5, massFactor.value), 0.35);
       tiltX.value = withSpring(sx, { stiffness: 128, damping: 18, mass: springMass });
       tiltY.value = withSpring(sy, { stiffness: 128, damping: 18, mass: springMass });
+    }
+  );
+
+  const lastDecayScheduleMs = useSharedValue(0);
+
+  // Decay touch energy cleanly once pointer lifts (avoiding 120 Hz withTiming restarts during pan)
+  useAnimatedReaction(
+    () => touchActive.value,
+    (isActive, prevActive) => {
+      'worklet';
+      if (isActive === 1) {
+        cancelAnimation(impulseEnergy);
+        return;
+      }
+      if (prevActive === 1 && isActive === 0) {
+        impulseEnergy.value = withTiming(0, {
+          duration: 540,
+          easing: Easing.out(Easing.cubic),
+        });
+        scrollImpulse.value = withTiming(0, {
+          duration: 420,
+          easing: Easing.out(Easing.cubic),
+        });
+      }
+    }
+  );
+
+  // Throttled decay for momentum scroll impulses when pointer is lifted (>= 180ms cadence)
+  useAnimatedReaction(
+    () => wakeToken.value,
+    (nextToken, prevToken) => {
+      'worklet';
+      if (prevToken === null || nextToken === prevToken || touchActive.value === 1) return;
+      const now = Date.now();
+      if (now - lastDecayScheduleMs.value < 180) return;
+      lastDecayScheduleMs.value = now;
+      impulseEnergy.value = withTiming(0, {
+        duration: 540,
+        easing: Easing.out(Easing.cubic),
+      });
+      scrollImpulse.value = withTiming(0, {
+        duration: 420,
+        easing: Easing.out(Easing.cubic),
+      });
     }
   );
 

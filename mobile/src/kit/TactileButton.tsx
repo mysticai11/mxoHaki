@@ -142,7 +142,7 @@ export function TactileButton({
         } else if (variant === 'danger') {
           tactile.hydraulicRelease();
         } else {
-          tactile.scrubDetent(0.45, 1);
+          tactile.navTap();
         }
       }
 
@@ -167,8 +167,8 @@ export function TactileButton({
 
   const animatedCapStyle = useAnimatedStyle(() => {
     const p = pressSV.value;
-    const sy = 1 - p * 0.032;
-    const sx = squashX(sy, 0.45);
+    const sy = 1 - p * 0.044;
+    const sx = squashX(sy, 0.42);
     return {
       transform: [
         { translateY: p * MOTION_THRESHOLDS.buttonPressTravelDp },

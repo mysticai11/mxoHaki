@@ -33,6 +33,7 @@ import {
   MachinedCard,
   RecessedWell,
   TactileButton,
+  TactilePressable,
 } from '../../kit';
 import { tactile } from '../../native/tactile';
 import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
@@ -147,7 +148,7 @@ export function OnboardingScreen({
       const converted = Math.round(kgToUnit(kgVal, nextUnit));
       setUnit(nextUnit);
       setWeightDisplay(converted);
-      tactile.scrubDetent(1.0, 0);
+      tactile.navTap();
     },
     [unit, weightDisplay]
   );
@@ -266,18 +267,19 @@ export function OnboardingScreen({
       >
         <View style={styles.topRow}>
           {step > 1 ? (
-            <Pressable
+            <TactilePressable
               onPress={handleBack}
               hitSlop={8}
+              pressedScale={0.94}
               accessibilityRole="button"
               accessibilityLabel="Previous step"
-              style={[
+              contentStyle={[
                 styles.backBtn,
                 { backgroundColor: palette.elevated, borderColor: palette.hairline },
               ]}
             >
               <ChevronLeft size={19} color={palette.textPrimary} strokeWidth={2.2} />
-            </Pressable>
+            </TactilePressable>
           ) : (
             <Text style={[styles.brandMark, { color: palette.textPrimary }]}>HAKI</Text>
           )}
@@ -288,15 +290,16 @@ export function OnboardingScreen({
               Step {step} of 4
             </Text>
             {allowDismiss && onCancel ? (
-              <Pressable
+              <TactilePressable
                 onPress={() => {
                   tactile.navTap();
                   onCancel();
                 }}
                 hitSlop={8}
+                pressedScale={0.96}
                 accessibilityRole="button"
                 accessibilityLabel="Cancel setup"
-                style={[
+                contentStyle={[
                   styles.cancelBtn,
                   { backgroundColor: palette.elevated, borderColor: palette.hairline },
                 ]}
@@ -304,7 +307,7 @@ export function OnboardingScreen({
                 <Text style={[styles.cancelBtnText, { color: palette.textSecondary }]}>
                   Cancel
                 </Text>
-              </Pressable>
+              </TactilePressable>
             ) : null}
           </View>
         </View>

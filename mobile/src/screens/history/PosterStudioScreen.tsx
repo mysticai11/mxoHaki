@@ -227,7 +227,7 @@ export function PosterStudioScreen({
     }
     setPhotoUri(null);
     setNotice(null);
-    tactile.scrubDetent(0.45, -1);
+    tactile.hydraulicRelease();
   }, [photoUri]);
 
   const handleExportPng = useCallback(async () => {

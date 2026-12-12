@@ -15,7 +15,7 @@
  */
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   ReduceMotion,
@@ -50,7 +50,7 @@ import {
 } from '../domain/equipmentRig';
 import { KG_TO_LB } from '../domain/formatters';
 import type { WeightUnit } from '../domain/types';
-import { RecessedWell } from '../kit';
+import { RecessedWell, TactilePressable } from '../kit';
 import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../theme';
 import {
@@ -1783,7 +1783,7 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
   const svgStage = (
     <Svg
       width="100%"
-      height={frameless ? 104 : NATIVE_RIG_CAPS.stageViewBoxHeight}
+      height={frameless ? 94 : NATIVE_RIG_CAPS.stageViewBoxHeight}
       viewBox={`0 0 ${NATIVE_RIG_CAPS.stageViewBoxWidth} ${NATIVE_RIG_CAPS.stageViewBoxHeight}`}
       preserveAspectRatio="xMidYMid meet"
     >
@@ -1871,15 +1871,16 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
       ? `${summary.mathSummary} · ${compactChips}`
       : summary.mathSummary;
     return (
-      <Pressable
+      <TactilePressable
         onPress={() => {
           tactile.navTap();
           setBreakdownExpanded((prev) => !prev);
         }}
+        pressedScale={0.985}
         accessibilityRole="button"
         accessibilityLabel={`${summary.apparatusLabel}, ${summary.totalLoadLabel}. ${summary.mathSummary}`}
         accessibilityHint="Tap to toggle detailed load breakdown"
-        style={styles.framelessContainer}
+        contentStyle={styles.framelessContainer}
       >
         <View style={styles.framelessStageWrap}>{svgStage}</View>
         <View
@@ -1899,7 +1900,7 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
               TABULAR_NUMS_STYLE,
               { color: breakdownExpanded ? palette.textPrimary : palette.textSecondary },
             ]}
-            numberOfLines={breakdownExpanded ? 2 : 1}
+            numberOfLines={2}
             maxFontSizeMultiplier={1.25}
           >
             {breakdownExpanded
@@ -1907,7 +1908,7 @@ export const KineticEquipmentRig = React.memo(function KineticEquipmentRig({
               : compactBreakdown}
           </Text>
         </View>
-      </Pressable>
+      </TactilePressable>
     );
   }
 
@@ -1998,12 +1999,12 @@ const styles = StyleSheet.create({
   framelessContainer: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 4,
-    gap: 6,
+    paddingVertical: 2,
+    gap: 5,
   },
   framelessStageWrap: {
     width: '100%',
-    height: 104,
+    height: 94,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -2012,11 +2013,12 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    maxWidth: '94%',
+    maxWidth: '96%',
   },
   framelessPillText: {
     fontFamily: NATIVE_FONT_FAMILY.monoMedium,
     fontSize: 10.5,
+    lineHeight: 14.5,
     letterSpacing: 0.2,
     textAlign: 'center',
   },

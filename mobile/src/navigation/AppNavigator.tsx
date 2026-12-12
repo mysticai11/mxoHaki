@@ -27,16 +27,22 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { ChevronRight, Dumbbell, History, LayoutGrid } from 'lucide-react-native';
 import Animated, {
+  Easing,
+  FadeInDown,
   interpolate,
+  ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
+  withSequence,
   withSpring,
+  withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   computeSessionElapsedSeconds,
   formatElapsedClock,
 } from '../domain';
+import { TactilePressable } from '../kit/TactilePressable';
 import { useMotionDepth } from '../motion/MotionDepthProvider';
 import { SPRING_PRESETS } from '../motion/tokens';
 import { tactile } from '../native/tactile';
@@ -118,6 +124,77 @@ function MiniBarLiveSubtitle(): React.ReactElement | null {
   );
 }
 
+interface AnimatedDockTabButtonProps {
+  readonly label: string;
+  readonly isSelected: boolean;
+  readonly tint: string;
+  readonly IconComponent: typeof Dumbbell;
+  readonly onPress: () => void;
+}
+
+function AnimatedDockTabButton({
+  label,
+  isSelected,
+  tint,
+  IconComponent,
+  onPress,
+}: AnimatedDockTabButtonProps): React.ReactElement {
+  const pressSV = useSharedValue(0);
+  const popSV = useSharedValue(1);
+
+  useEffect(() => {
+    if (isSelected) {
+      popSV.value = withSequence(
+        withSpring(1.12, SPRING_PRESETS.pressDown),
+        withSpring(1, SPRING_PRESETS.pressReleaseQuick)
+      );
+    }
+  }, [isSelected, popSV]);
+
+  const animStyle = useAnimatedStyle(() => ({
+    transform: [
+      { scale: (1 - pressSV.value * 0.09) * popSV.value },
+      { translateY: pressSV.value * 1.2 },
+    ],
+  }));
+
+  return (
+    <Pressable
+      onPressIn={() => {
+        pressSV.value = withSpring(1, SPRING_PRESETS.pressDown);
+      }}
+      onPressOut={() => {
+        pressSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
+      }}
+      onPress={onPress}
+      hitSlop={6}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: isSelected }}
+      accessibilityLabel={label}
+      style={styles.tabButton}
+    >
+      <Animated.View style={[styles.tabButtonInner, animStyle]}>
+        <IconComponent size={20} strokeWidth={isSelected ? 2.1 : 1.75} color={tint} />
+        <Text
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.35}
+          style={[
+            styles.tabLabel,
+            {
+              color: tint,
+              fontFamily: isSelected
+                ? NATIVE_FONT_FAMILY.sansSemiBold
+                : NATIVE_FONT_FAMILY.sansMedium,
+            },
+          ]}
+        >
+          {label}
+        </Text>
+      </Animated.View>
+    </Pressable>
+  );
+}
+
 export function AppNavigator(): React.ReactElement {
   const { palette, isDark } = useTheme();
   const insets = useSafeAreaInsets();
@@ -139,7 +216,11 @@ export function AppNavigator(): React.ReactElement {
   const [dockTrackWidth, setDockTrackWidth] = useState<number>(0);
 
   const activeIndex = TABS.findIndex((t) => t.id === activeTab);
+  const prevTabIndexRef = React.useRef<number>(activeIndex);
+  const prevDockWidthRef = React.useRef<number>(0);
   const pillXSV = useSharedValue(0);
+  const tabFadeSV = useSharedValue(1);
+  const tabShiftSV = useSharedValue(0);
 
   const isFirstBootPending = storeStatus === 'ready' && !onboardingCompleted;
   const showFirstBootOnboarding =
@@ -152,15 +233,41 @@ export function AppNavigator(): React.ReactElement {
     !activeOverlay &&
     !isFirstBootPending &&
     activeTab !== 'train';
+  const dockHidden = showFullWorkout || Boolean(activeOverlay) || showFirstBootOnboarding;
+  const dockVisibleSV = useSharedValue(dockHidden ? 0 : 1);
 
-  // Drive concentric dock indicator & Layer 0 volumetric parallax progress (0 -> 0.5 -> 1.0)
+  useEffect(() => {
+    dockVisibleSV.value = withTiming(dockHidden ? 0 : 1, {
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
+      reduceMotion: ReduceMotion.System,
+    });
+  }, [dockHidden, dockVisibleSV]);
+
+  // Drive concentric dock indicator, Layer 0 parallax & smooth directional tab glide
   useEffect(() => {
     const targetPager = activeIndex / Math.max(1, TABS.length - 1);
     motionDepth.pagerProgress.value = withSpring(targetPager, SPRING_PRESETS.settle);
+
+    const dir = activeIndex >= prevTabIndexRef.current ? 1 : -1;
+    if (prevTabIndexRef.current !== activeIndex) {
+      prevTabIndexRef.current = activeIndex;
+      tabFadeSV.value = 0.72;
+      tabShiftSV.value = dir * 12;
+      tabFadeSV.value = withTiming(1, { duration: 190, easing: Easing.out(Easing.cubic) });
+      tabShiftSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
+    }
+
     if (dockTrackWidth <= 0) return;
     const segW = dockTrackWidth / TABS.length;
-    pillXSV.value = withSpring(activeIndex * segW, SPRING_PRESETS.thumb);
-  }, [activeIndex, dockTrackWidth, motionDepth.pagerProgress, pillXSV]);
+    const wasUnmeasured = prevDockWidthRef.current <= 0;
+    prevDockWidthRef.current = dockTrackWidth;
+    if (wasUnmeasured) {
+      pillXSV.value = activeIndex * segW;
+    } else {
+      pillXSV.value = withSpring(activeIndex * segW, SPRING_PRESETS.thumb);
+    }
+  }, [activeIndex, dockTrackWidth, motionDepth.pagerProgress, pillXSV, tabFadeSV, tabShiftSV]);
 
   // Register Tier-7 centralized Back priority: non-train tab -> switch back to train
   useEffect(() => {
@@ -189,29 +296,36 @@ export function AppNavigator(): React.ReactElement {
     [activeTab]
   );
 
-  // Layer 0 Spatial Depth Portal Viewport Recession (scale 1->0.935, translateY 0->12, radius 0->26)
+  // Layer 0 Spatial Depth Portal Viewport Recession (pure GPU transform — zero animated borderRadius clip flash)
   const viewportRecedeStyle = useAnimatedStyle(() => {
     const p = motionDepth.sheetProgress.value;
-    const scale = interpolate(p, [0, 1], [1, 0.935]);
-    const translateY = interpolate(p, [0, 1], [0, 12]);
-    const borderRadius = interpolate(p, [0, 1], [0, 26]);
+    const scale = interpolate(p, [0, 1], [1, 0.948]);
+    const translateY = interpolate(p, [0, 1], [0, 10]);
     return {
       transform: [{ translateY }, { scale }],
-      borderRadius,
-      overflow: p > 0.01 ? 'hidden' : 'visible',
     };
   });
 
+  const dockVisibilityStyle = useAnimatedStyle(() => ({
+    opacity: dockVisibleSV.value,
+    transform: [{ translateY: interpolate(dockVisibleSV.value, [0, 1], [24, 0]) }],
+  }));
+
   const pillAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: pillXSV.value }],
+  }));
+
+  const tabMotionStyle = useAnimatedStyle(() => ({
+    opacity: tabFadeSV.value,
+    transform: [{ translateX: tabShiftSV.value }],
   }));
 
   const segWidth = dockTrackWidth > 0 ? dockTrackWidth / TABS.length : 0;
 
   return (
     <Animated.View style={[styles.viewportLayer, viewportRecedeStyle]}>
-      {/* Zero-Flash, Zero-Bleed Mounted 3-Tab Stack */}
-      <View style={styles.tabsHost}>
+      {/* Zero-Flash, Zero-Bleed Mounted 3-Tab Stack with Smooth Directional Glide */}
+      <Animated.View style={[styles.tabsHost, tabMotionStyle]}>
         <View
           style={[
             styles.tabSlot,
@@ -238,52 +352,56 @@ export function AppNavigator(): React.ReactElement {
         >
           <HistoryScreen hasMiniBar={showMiniBar} isActive={activeTab === 'history'} />
         </View>
-      </View>
+      </Animated.View>
 
-      {/* Bottom Dock Assembly — Clean Floating 58dp Capsule + Flush Mini-Bar Slot */}
-      {!showFullWorkout && !activeOverlay && !showFirstBootOnboarding ? (
-        <View
-          style={[
-            styles.dockAnchor,
-            {
-              backgroundColor: palette.bg,
-              paddingBottom: Math.max(insets.bottom, 10),
-            },
-          ]}
-        >
-          {/* Flush Active-Session Mini-Bar Slot (strictly hidden on Train, shown on Programs/History) */}
-          {showMiniBar && liveActiveSession ? (
-            <Pressable
-              onPress={() => {
-                tactile.navTap();
-                expandWorkout();
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={`Resume ${liveActiveSession.name}`}
-              style={[
-                styles.miniBar,
-                {
-                  backgroundColor: palette.elevated,
-                  borderColor: palette.accentBorder,
-                },
-              ]}
-            >
-              <View
-                style={[styles.miniBarAccentRail, { backgroundColor: palette.accentBright }]}
-              />
-              <View style={styles.miniBarTextCol}>
-                <Text
-                  style={[styles.miniBarTitle, { color: palette.textPrimary }]}
-                  numberOfLines={1}
-                  maxFontSizeMultiplier={1.35}
-                >
-                  {liveActiveSession.name}
-                </Text>
-                <MiniBarLiveSubtitle />
-              </View>
-              <ChevronRight size={17} strokeWidth={2} color={palette.textSecondary} />
-            </Pressable>
-          ) : null}
+      {/* Bottom Dock Assembly — Persistently Mounted (Zero Re-Mount Pop) + Flush Mini-Bar Slot */}
+      <Animated.View
+        pointerEvents={dockHidden ? 'none' : 'box-none'}
+        accessibilityElementsHidden={dockHidden}
+        importantForAccessibility={dockHidden ? 'no-hide-descendants' : 'yes'}
+        style={[
+          styles.dockAnchor,
+          {
+            backgroundColor: palette.bg,
+            paddingBottom: Math.max(insets.bottom, 10),
+          },
+          dockVisibilityStyle,
+        ]}
+      >
+        {/* Flush Active-Session Mini-Bar Slot (strictly hidden on Train, shown on Programs/History) */}
+        {showMiniBar && liveActiveSession ? (
+          <TactilePressable
+            onPress={() => {
+              tactile.navTap();
+              expandWorkout();
+            }}
+            pressedScale={0.98}
+            accessibilityRole="button"
+            accessibilityLabel={`Resume ${liveActiveSession.name}`}
+            contentStyle={[
+              styles.miniBar,
+              {
+                backgroundColor: palette.elevated,
+                borderColor: palette.accentBorder,
+              },
+            ]}
+          >
+            <View
+              style={[styles.miniBarAccentRail, { backgroundColor: palette.accentBright }]}
+            />
+            <View style={styles.miniBarTextCol}>
+              <Text
+                style={[styles.miniBarTitle, { color: palette.textPrimary }]}
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.35}
+              >
+                {liveActiveSession.name}
+              </Text>
+              <MiniBarLiveSubtitle />
+            </View>
+            <ChevronRight size={17} strokeWidth={2} color={palette.textSecondary} />
+          </TactilePressable>
+        ) : null}
 
           {/* Sleek 58dp Capsule 3-Tab Dock with Concentric Gliding Indicator */}
           <View
@@ -349,43 +467,28 @@ export function AppNavigator(): React.ReactElement {
                       : History;
 
                 return (
-                  <Pressable
+                  <AnimatedDockTabButton
                     key={tab.id}
+                    label={tab.label}
+                    isSelected={isSelected}
+                    tint={tint}
+                    IconComponent={IconComponent}
                     onPress={() => handleSelectTab(tab.id)}
-                    accessibilityRole="tab"
-                    accessibilityState={{ selected: isSelected }}
-                    accessibilityLabel={tab.label}
-                    style={styles.tabButton}
-                  >
-                    <IconComponent size={19} strokeWidth={1.75} color={tint} />
-                    <Text
-                      numberOfLines={1}
-                      maxFontSizeMultiplier={1.35}
-                      style={[
-                        styles.tabLabel,
-                        {
-                          color: tint,
-                          fontFamily: isSelected
-                            ? NATIVE_FONT_FAMILY.sansSemiBold
-                            : NATIVE_FONT_FAMILY.sansMedium,
-                        },
-                      ]}
-                    >
-                      {tab.label}
-                    </Text>
-                  </Pressable>
+                  />
                 );
               })}
             </View>
           </View>
-        </View>
-      ) : null}
+      </Animated.View>
 
       {/* Full-Screen Opaque Active Workout Screen (Layer 20) */}
       {showFullWorkout && !activeOverlay && !isFirstBootPending ? (
-        <View style={[styles.workoutFullscreenLayer, { backgroundColor: palette.bg }]}>
+        <Animated.View
+          entering={FadeInDown.duration(210).withInitialValues({ transform: [{ translateY: 20 }] }).reduceMotion(ReduceMotion.System)}
+          style={[styles.workoutFullscreenLayer, { backgroundColor: palette.bg }]}
+        >
           <ActiveWorkoutScreen />
-        </View>
+        </Animated.View>
       ) : null}
 
       {/* First-boot Onboarding stays mounted behind Smart Import so typed fields survive (UX-004) */}
@@ -411,7 +514,11 @@ export function AppNavigator(): React.ReactElement {
 
       {/* Layer 20 Fullscreen Context Overlays */}
       {activeOverlay ? (
-        <View style={[styles.contextOverlayLayer, { backgroundColor: palette.bg }]}>
+        <Animated.View
+          key={activeOverlay.id}
+          entering={FadeInDown.duration(200).withInitialValues({ transform: [{ translateY: 18 }] }).reduceMotion(ReduceMotion.System)}
+          style={[styles.contextOverlayLayer, { backgroundColor: palette.bg }]}
+        >
           {activeOverlay.id === 'settings_vault' ? (
             <SettingsVaultScreen
               onBack={closeFullscreenOverlay}
@@ -440,7 +547,7 @@ export function AppNavigator(): React.ReactElement {
               }
             />
           )}
-        </View>
+        </Animated.View>
       ) : null}
     </Animated.View>
   );
@@ -565,8 +672,12 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 48,
+  },
+  tabButtonInner: {
+    alignItems: 'center',
+    justifyContent: 'center',
     gap: 2,
-    minHeight: 46,
   },
   tabLabel: {
     fontSize: 10.5,

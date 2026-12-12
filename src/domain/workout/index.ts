@@ -11,14 +11,15 @@ import {
 } from '../analytics';
 import { defaultLoad } from '../core/load';
 import { getExerciseById, normalizeExerciseName } from '../exercises/catalog';
+import { kgToUnit } from '../formatters';
 import { computeSessionDurationMinutes } from '../timers';
-import { resolveExercisePrefill } from '../textImport';
 import type { ExerciseBaseline } from '../textImport/types';
 import type {
   ActiveSession,
   ExerciseDefinition,
   ProgramDay,
   TrainingProgram,
+  WeightUnit,
   WorkoutExercise,
   WorkoutRecord,
   WorkoutSet,
@@ -93,11 +94,282 @@ export function renumberSets(sets: readonly WorkoutSet[]): WorkoutSet[] {
 export function getPreviousExerciseSets(
   workouts: readonly WorkoutRecord[],
   exerciseId: string,
-  customExercises: readonly ExerciseDefinition[] = []
+  customExercises: readonly ExerciseDefinition[] = [],
+  programDayId?: string | null
 ): readonly WorkoutSet[] {
+  if (programDayId) {
+    const splitWorkouts = workouts.filter((w) => w.programDayId === programDayId);
+    if (splitWorkouts.length > 0) {
+      const splitHistory = getExerciseHistorySeries(splitWorkouts, exerciseId, customExercises);
+      if (splitHistory.length > 0) {
+        return splitHistory[splitHistory.length - 1]!.sets;
+      }
+    }
+  }
   const history = getExerciseHistorySeries(workouts, exerciseId, customExercises);
   if (history.length === 0) return [];
   return history[history.length - 1]!.sets;
+}
+
+export interface SplitDayGhostTarget {
+  readonly weightKg: number | null;
+  readonly reps: number | null;
+  readonly loadMode: WorkoutSet['loadMode'] | null;
+  readonly source: 'baseline' | 'split_day' | 'global' | 'none';
+  readonly sets: readonly WorkoutSet[];
+  readonly updatedAtMs: number;
+}
+
+function resolveWorkoutTimestampMs(
+  workouts: readonly WorkoutRecord[],
+  workoutId: string,
+  dateKey: string
+): number {
+  const matched = workouts.find((w) => w.id === workoutId);
+  const raw = matched?.endTime ?? matched?.startTime ?? `${dateKey}T12:00:00Z`;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/**
+ * Resolves the Ghost Target & prefill for an exercise using strict 3-tier precedence:
+ * 1. Manual/imported ExerciseBaseline when newer than latest logged workout (or no workout exists)
+ * 2. Latest logged workout matching `(programDayId, exerciseId)`
+ * 3. Global latest logged workout for `exerciseId`
+ */
+export function resolveSplitDayGhostTarget(params: {
+  readonly workouts: readonly WorkoutRecord[];
+  readonly exerciseId: string;
+  readonly programDayId?: string | null;
+  readonly baselines?: Readonly<Record<string, ExerciseBaseline>>;
+  readonly customExercises?: readonly ExerciseDefinition[];
+  readonly setIndex?: number;
+}): SplitDayGhostTarget {
+  const custom = params.customExercises ?? [];
+  const setIdx = Math.max(0, params.setIndex ?? 0);
+
+  const globalHistory = getExerciseHistorySeries(params.workouts, params.exerciseId, custom);
+  const latestGlobal =
+    globalHistory.length > 0 ? globalHistory[globalHistory.length - 1]! : null;
+  const globalTs = latestGlobal
+    ? resolveWorkoutTimestampMs(params.workouts, latestGlobal.workoutId, latestGlobal.dateKey)
+    : 0;
+
+  let latestSplit: (typeof globalHistory)[number] | null = null;
+  let splitTs = 0;
+  if (params.programDayId) {
+    const splitWorkouts = params.workouts.filter((w) => w.programDayId === params.programDayId);
+    if (splitWorkouts.length > 0) {
+      const splitHistory = getExerciseHistorySeries(splitWorkouts, params.exerciseId, custom);
+      if (splitHistory.length > 0) {
+        latestSplit = splitHistory[splitHistory.length - 1]!;
+        splitTs = resolveWorkoutTimestampMs(
+          splitWorkouts,
+          latestSplit.workoutId,
+          latestSplit.dateKey
+        );
+      }
+    }
+  }
+
+  const latestWorkoutMs = Math.max(splitTs, globalTs);
+  const baseline = params.baselines?.[params.exerciseId] ?? null;
+  const baseTs = baseline ? Date.parse(baseline.updatedAt) : 0;
+  const safeBaseTs = Number.isFinite(baseTs) ? baseTs : 0;
+
+  const chosenHist = latestSplit ?? latestGlobal;
+  const chosenSource: 'split_day' | 'global' = latestSplit ? 'split_day' : 'global';
+  const chosenTs = latestSplit ? splitTs : globalTs;
+
+  if (baseline && (!chosenHist || safeBaseTs > latestWorkoutMs)) {
+    return {
+      weightKg: baseline.workingWeightKg,
+      reps: baseline.workingReps,
+      loadMode: baseline.loadMode ?? null,
+      source: 'baseline',
+      sets: [],
+      updatedAtMs: safeBaseTs,
+    };
+  }
+
+  if (chosenHist && chosenHist.sets.length > 0) {
+    const working = chosenHist.sets.filter((s) => isWorkingSet(s));
+    const pool = working.length > 0 ? working : chosenHist.sets;
+    const matchedSet = pool[setIdx] ?? pool[pool.length - 1] ?? null;
+    return {
+      weightKg: matchedSet?.weightKg ?? null,
+      reps: matchedSet?.reps ?? null,
+      loadMode: matchedSet?.loadMode ?? null,
+      source: chosenSource,
+      sets: pool,
+      updatedAtMs: chosenTs,
+    };
+  }
+
+  return {
+    weightKg: null,
+    reps: null,
+    loadMode: null,
+    source: 'none',
+    sets: [],
+    updatedAtMs: 0,
+  };
+}
+
+/**
+ * Strict gate for offering a 3-step Warm-Up Ramp:
+ * - Non-bodyweight exercise
+ * - Working weight >= 40 kg
+ * - No warm-up sets already present on the exercise
+ */
+export function isWarmupRampEligible(
+  exercise: { readonly bodyweight?: boolean; readonly sets: readonly WorkoutSet[] },
+  workingWeightKg: number | null
+): boolean {
+  if (exercise.bodyweight) return false;
+  if (workingWeightKg === null || !Number.isFinite(workingWeightKg) || workingWeightKg < 40) {
+    return false;
+  }
+  return !exercise.sets.some((s) => s.setType === 'warmup');
+}
+
+export interface ForgottenSessionGuardResult {
+  readonly isSuspicious: boolean;
+  readonly idleMinutes: number;
+  readonly elapsedMinutes: number;
+  readonly lastSetCompletedAtMs: number | null;
+  readonly suggestedDurationMinutes: number;
+  readonly suggestedCompletedAtMs: number;
+}
+
+/**
+ * Detects forgotten running sessions (> 20 min idle since last logged set or > 150 min elapsed)
+ * and suggests a clean trimmed duration anchored to the final completed set.
+ */
+export function evaluateForgottenSessionGuard(
+  session: ActiveSession,
+  nowMs: number
+): ForgottenSessionGuardResult {
+  let lastSetCompletedAtMs: number | null = null;
+  for (const ex of session.exercises) {
+    for (const s of ex.sets) {
+      if (
+        s.isCompleted &&
+        typeof s.completedAtMs === 'number' &&
+        Number.isFinite(s.completedAtMs)
+      ) {
+        if (lastSetCompletedAtMs === null || s.completedAtMs > lastSetCompletedAtMs) {
+          lastSetCompletedAtMs = s.completedAtMs;
+        }
+      }
+    }
+  }
+
+  const elapsedMinutes = computeSessionDurationMinutes(session, nowMs);
+  const idleMinutes =
+    lastSetCompletedAtMs !== null
+      ? Math.max(0, Math.round((nowMs - lastSetCompletedAtMs) / 60_000))
+      : 0;
+  const isSuspicious =
+    (lastSetCompletedAtMs !== null && idleMinutes > 20) || elapsedMinutes > 150;
+
+  const suggestedCompletedAtMs =
+    lastSetCompletedAtMs !== null ? Math.min(nowMs, lastSetCompletedAtMs) : nowMs;
+  const rawSuggested =
+    lastSetCompletedAtMs !== null
+      ? computeSessionDurationMinutes(session, suggestedCompletedAtMs)
+      : elapsedMinutes;
+  const suggestedDurationMinutes = Math.max(1, Math.min(360, Math.round(rawSuggested)));
+
+  return {
+    isSuspicious,
+    idleMinutes,
+    elapsedMinutes,
+    lastSetCompletedAtMs,
+    suggestedDurationMinutes,
+    suggestedCompletedAtMs,
+  };
+}
+
+export interface ExerciseSessionDelta {
+  readonly status: 'up' | 'matched' | 'down' | 'first';
+  readonly deltaLabel: string;
+}
+
+function pickTopWorkingSet(sets: readonly WorkoutSet[]): WorkoutSet | null {
+  const working = sets.filter((s) => isWorkingSet(s));
+  const pool = working.length > 0 ? working : sets.filter((s) => s.isCompleted);
+  if (pool.length === 0) return null;
+  let best = pool[0]!;
+  for (let i = 1; i < pool.length; i += 1) {
+    const s = pool[i]!;
+    const bw = best.weightKg ?? 0;
+    const sw = s.weightKg ?? 0;
+    if (sw > bw || (sw === bw && s.reps > best.reps)) {
+      best = s;
+    }
+  }
+  return best;
+}
+
+/**
+ * Compares a logged exercise's top working set against the immediately preceding session
+ * containing that same exercise.
+ */
+export function compareExerciseToPriorSession(params: {
+  readonly workouts: readonly WorkoutRecord[];
+  readonly targetWorkoutId: string;
+  readonly exerciseId: string;
+  readonly customExercises?: readonly ExerciseDefinition[];
+  readonly unit: WeightUnit;
+}): ExerciseSessionDelta {
+  const history = getExerciseHistorySeries(
+    params.workouts,
+    params.exerciseId,
+    params.customExercises ?? []
+  );
+  const idx = history.findIndex((h) => h.workoutId === params.targetWorkoutId);
+  if (idx <= 0) {
+    return { status: 'first', deltaLabel: '' };
+  }
+
+  const currTop = pickTopWorkingSet(history[idx]!.sets);
+  const prevTop = pickTopWorkingSet(history[idx - 1]!.sets);
+  if (!currTop || !prevTop) {
+    return { status: 'first', deltaLabel: '' };
+  }
+
+  const currW = currTop.weightKg ?? 0;
+  const prevW = prevTop.weightKg ?? 0;
+
+  if (currW > 0 || prevW > 0) {
+    const diffKg = currW - prevW;
+    if (Math.abs(diffKg) >= 0.05) {
+      const displayDiff =
+        params.unit === 'lb'
+          ? Math.round(kgToUnit(Math.abs(diffKg), 'lb') * 2) / 2
+          : Math.round(Math.abs(diffKg) * 4) / 4;
+      const formatted =
+        displayDiff % 1 === 0 ? String(displayDiff) : displayDiff.toFixed(1).replace(/\.0$/, '');
+      const sign = diffKg > 0 ? '+' : '−';
+      return {
+        status: diffKg > 0 ? 'up' : 'down',
+        deltaLabel: `${sign}${formatted} ${params.unit}`,
+      };
+    }
+  }
+
+  const diffReps = currTop.reps - prevTop.reps;
+  if (diffReps !== 0) {
+    const sign = diffReps > 0 ? '+' : '−';
+    const abs = Math.abs(diffReps);
+    return {
+      status: diffReps > 0 ? 'up' : 'down',
+      deltaLabel: `${sign}${abs} ${abs === 1 ? 'rep' : 'reps'}`,
+    };
+  }
+
+  return { status: 'matched', deltaLabel: 'Matched' };
 }
 
 export function createActiveSessionFromProgramDay(params: {
@@ -116,9 +388,15 @@ export function createActiveSessionFromProgramDay(params: {
 
   const exercises: WorkoutExercise[] = params.day.lifts.map((lift, exIdx) => {
     const cat = getExerciseById(lift.exerciseId, custom);
-    const prevSets = getPreviousExerciseSets(params.workouts, lift.exerciseId, custom);
-    const resolvedPrefill = resolveExercisePrefill({
+    const prevSets = getPreviousExerciseSets(
+      params.workouts,
+      lift.exerciseId,
+      custom,
+      params.day.id
+    );
+    const resolvedPrefill = resolveSplitDayGhostTarget({
       exerciseId: lift.exerciseId,
+      programDayId: params.day.id,
       workouts: params.workouts,
       baselines: params.baselines,
       customExercises: custom,

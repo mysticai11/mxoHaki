@@ -76,7 +76,7 @@ export function IconButton({
   const handlePress = useCallback(() => {
     if (disabled) return;
     if (!silent) {
-      tactile.scrubDetent(0.45, 1);
+      tactile.navTap();
     }
     onPress?.();
   }, [disabled, onPress, silent]);

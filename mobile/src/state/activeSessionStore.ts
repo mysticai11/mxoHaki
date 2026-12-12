@@ -13,6 +13,7 @@
 import { create } from 'zustand';
 import type { VaultRepository } from '../data/vaultRepository';
 import {
+  computeE1RM,
   loadModes,
   resolveBodyweightKgAt,
   tapeReview,
@@ -103,6 +104,7 @@ export interface LastLoggedSetCursor {
   readonly prevSetsSnapshot: readonly WorkoutSet[];
   readonly didAutoStartRest: boolean;
   readonly prevRestTimer: RestTimerState;
+  readonly autoAdvancedToExerciseIndex?: number | null;
 }
 
 export interface CompletedWorkoutSummary {
@@ -291,6 +293,13 @@ export interface ActiveSessionStoreState {
   setOnboardingCompleted: (completed: boolean) => Promise<void>;
   saveExerciseStickyNote: (exerciseId: string, note: string) => Promise<void>;
   saveExerciseSetupPin: (exerciseId: string, pinText: string) => Promise<void>;
+  setManualExerciseBaseline: (params: {
+    readonly exerciseId: string;
+    readonly weightKg: number;
+    readonly reps?: number;
+    readonly nowIso?: string;
+  }) => Promise<ExerciseBaseline | null>;
+  clearExerciseBaseline: (exerciseId: string) => Promise<void>;
   updateProgram: (program: TrainingProgram) => Promise<void>;
   addCustomExercise: (def: ExerciseDefinition) => Promise<void>;
   commitImportedWorkouts: (params: {
@@ -518,7 +527,9 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       return;
     }
     try {
-      set({ status: 'loading', errorMessage: null });
+      if (get().status !== 'ready') {
+        set({ status: 'loading', errorMessage: null });
+      }
       const profile = await boundRepo.ensureDefaultProfile();
       const [activeSession, restTimer] = await Promise.all([
         boundRepo.loadActiveSession(),
@@ -836,11 +847,22 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
 
     const safeReps = Math.max(1, Math.min(200, Math.round(Number.isFinite(reps) ? reps : 1)));
     const resolvedTypeForCarry = setType ?? targetSet.setType;
+    // Warm-up (W) sets MUST NEVER overwrite heavier working weights on subsequent sets.
     const shouldCarryWeight =
       resolvedTypeForCarry !== 'warmup' &&
       weightKg !== null &&
       Number.isFinite(weightKg) &&
       weightKg > 0;
+    const baselinePrefillKg =
+      targetSet.plannedWeightKg !== undefined && targetSet.plannedWeightKg !== null
+        ? targetSet.plannedWeightKg
+        : targetSet.weightKg !== null && targetSet.weightKg > 0
+          ? targetSet.weightKg
+          : null;
+    const userAdjustedFromPrefill =
+      shouldCarryWeight &&
+      baselinePrefillKg !== null &&
+      Math.abs((weightKg as number) - baselinePrefillKg) > 0.001;
 
     const updatedExercises = baseSession.exercises.map((ex, eIdx) => {
       if (eIdx !== exerciseIndex) return ex;
@@ -862,19 +884,31 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
               ...(explicitLoadMode !== null ? { loadMode: explicitLoadMode } : {}),
             };
           }
-          // Automatically carry completed working-set load forward into subsequent empty unlogged working sets
+          // Carry live working-set weight forward into subsequent unlogged working sets when empty,
+          // when the lifter adjusted away from prefill, or when a subsequent set holds a lower stale prefill.
           if (
             shouldCarryWeight &&
             sIdx > setIndex &&
             !s.isCompleted &&
-            s.setType !== 'warmup' &&
-            (s.weightKg === null || s.weightKg <= 0)
+            s.setType !== 'warmup'
           ) {
-            return {
-              ...s,
-              weightKg,
-              plannedWeightKg: s.plannedWeightKg ?? weightKg,
-            };
+            const isEmpty = s.weightKg === null || s.weightKg <= 0;
+            const isUntouchedPrefill =
+              s.weightKg !== null &&
+              ((baselinePrefillKg !== null &&
+                Math.abs(s.weightKg - baselinePrefillKg) < 0.001) ||
+                (s.plannedWeightKg !== undefined &&
+                  s.plannedWeightKg !== null &&
+                  Math.abs(s.weightKg - s.plannedWeightKg) < 0.001));
+            const isStaleLowerPrefill =
+              s.weightKg !== null && s.weightKg < (weightKg as number) && isUntouchedPrefill;
+            if (isEmpty || (userAdjustedFromPrefill && isUntouchedPrefill) || isStaleLowerPrefill) {
+              return {
+                ...s,
+                weightKg,
+                plannedWeightKg: s.plannedWeightKg ?? weightKg,
+              };
+            }
           }
           return s;
         }),
@@ -886,6 +920,39 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
     const prefs = usePreferencesStore.getState();
     const resolvedType = setType ?? targetSet.setType;
     const didAutoStartRest = Boolean(autoStartRest && prefs.autoStartRest && resolvedType !== 'warmup');
+
+    const nextSession: ActiveSession = { ...baseSession, exercises: updatedExercises };
+    const updatedTargetEx = updatedExercises[exerciseIndex];
+    let nextFocusExIdx = get().focusedExerciseIndex;
+    let nextFocusSetIdx = get().focusedSetIndex;
+    let autoAdvancedToExerciseIndex: number | null = null;
+
+    if (!targetSet.isCompleted && updatedTargetEx && get().focusedExerciseIndex === exerciseIndex) {
+      const nextAfterIdx = updatedTargetEx.sets.findIndex((s, idx) => idx > setIndex && !s.isCompleted);
+      const nextAnyInExIdx =
+        nextAfterIdx >= 0
+          ? nextAfterIdx
+          : updatedTargetEx.sets.findIndex((s, idx) => idx !== setIndex && !s.isCompleted);
+
+      if (nextAnyInExIdx >= 0) {
+        nextFocusSetIdx = nextAnyInExIdx;
+      } else {
+        // Current exercise has zero uncompleted sets left — auto-advance to next uncompleted exercise
+        const exCount = updatedExercises.length;
+        for (let offset = 1; offset < exCount; offset += 1) {
+          const candIdx = (exerciseIndex + offset) % exCount;
+          const candEx = updatedExercises[candIdx];
+          if (!candEx) continue;
+          const firstOpenSetIdx = candEx.sets.findIndex((s) => !s.isCompleted);
+          if (firstOpenSetIdx >= 0) {
+            nextFocusExIdx = candIdx;
+            nextFocusSetIdx = firstOpenSetIdx;
+            autoAdvancedToExerciseIndex = candIdx;
+            break;
+          }
+        }
+      }
+    }
 
     const cursorSnapshot: LastLoggedSetCursor = {
       exerciseIndex,
@@ -903,21 +970,15 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       prevSetsSnapshot,
       didAutoStartRest,
       prevRestTimer,
+      autoAdvancedToExerciseIndex,
     };
 
-    const nextSession: ActiveSession = { ...baseSession, exercises: updatedExercises };
-    const updatedTargetEx = updatedExercises[exerciseIndex];
-    const nextUnloggedIdx =
-      !targetSet.isCompleted && updatedTargetEx
-        ? updatedTargetEx.sets.findIndex((s, idx) => idx > setIndex && !s.isCompleted)
-        : -1;
     set({
       activeSession: nextSession,
       lastDeletedSet: null,
       lastLoggedSetCursor: cursorSnapshot,
-      ...(nextUnloggedIdx >= 0 && get().focusedExerciseIndex === exerciseIndex
-        ? { focusedSetIndex: nextUnloggedIdx }
-        : {}),
+      focusedExerciseIndex: nextFocusExIdx,
+      focusedSetIndex: nextFocusSetIdx,
     });
     await persistSessionWriteThrough(nextSession, nowMs);
 
@@ -1298,7 +1359,10 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
       eIdx === exerciseIndex ? { ...item, sets: renumberSets([...ramp, ...nonWarmupExisting]) } : item
     );
     const nextSession: ActiveSession = { ...current, exercises: updatedExercises };
-    set({ activeSession: nextSession });
+    set({
+      activeSession: nextSession,
+      ...(get().focusedExerciseIndex === exerciseIndex ? { focusedSetIndex: 0 } : {}),
+    });
     await persistSessionWriteThrough(nextSession, nowMs);
   },
 
@@ -2249,6 +2313,58 @@ export const useActiveSessionStore = create<ActiveSessionStoreState>((rawSet, ge
         await boundRepo.saveProfile(updated);
       }
       set({ profile: updated });
+    }),
+
+  setManualExerciseBaseline: async ({ exerciseId, weightKg, reps, nowIso }) =>
+    enqueueProfileMutation(async () => {
+      const cleanId = exerciseId.trim();
+      if (!cleanId || !Number.isFinite(weightKg) || weightKg <= 0) return null;
+      const roundedKg = Math.round(weightKg * 100) / 100;
+      const prev = get().exerciseBaselines[cleanId];
+      const safeReps = Math.max(
+        1,
+        Math.min(100, Math.round(reps && Number.isFinite(reps) && reps > 0 ? reps : (prev?.workingReps ?? 8)))
+      );
+      const timestamp = nowIso ?? new Date().toISOString();
+      const nextBaseline: ExerciseBaseline = {
+        exerciseId: cleanId,
+        workingWeightKg: roundedKg,
+        workingReps: safeReps,
+        workingSets: prev?.workingSets ?? 3,
+        loadMode: prev?.loadMode ?? null,
+        estimated1RmKg: computeE1RM(roundedKg, safeReps),
+        updatedAt: timestamp,
+        source: 'manual',
+        importBatchId: null,
+        seedPR: false,
+      };
+      const nextBaselines: Record<string, ExerciseBaseline> = {
+        ...get().exerciseBaselines,
+        [cleanId]: nextBaseline,
+      };
+      if (boundRepo) {
+        await boundRepo.setSetting<Record<string, ExerciseBaseline>>(
+          'exercise_baselines',
+          nextBaselines
+        );
+      }
+      set({ exerciseBaselines: nextBaselines });
+      return nextBaseline;
+    }),
+
+  clearExerciseBaseline: async (exerciseId) =>
+    enqueueProfileMutation(async () => {
+      const cleanId = exerciseId.trim();
+      if (!cleanId || !(cleanId in get().exerciseBaselines)) return;
+      const nextBaselines: Record<string, ExerciseBaseline> = { ...get().exerciseBaselines };
+      delete nextBaselines[cleanId];
+      if (boundRepo) {
+        await boundRepo.setSetting<Record<string, ExerciseBaseline>>(
+          'exercise_baselines',
+          nextBaselines
+        );
+      }
+      set({ exerciseBaselines: nextBaselines });
     }),
 
   addCustomExercise: async (def) =>

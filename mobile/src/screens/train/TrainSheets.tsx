@@ -40,6 +40,7 @@ import {
 import { RecessedWell, ScrubbableRail, TactileButton } from '../../kit';
 import { tactile } from '../../native/tactile';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
+import { useForegroundClock } from '../../state/useForegroundClock';
 import { usePreferencesStore } from '../../state/preferencesStore';
 import { useSheetStore } from '../../state/sheetStore';
 import { NATIVE_FONT_FAMILY, TABULAR_NUMS_STYLE, useTheme } from '../../theme';
@@ -83,7 +84,7 @@ export function LogWeightSheetBody(): React.ReactElement {
   }, [profile?.weights]);
 
   const handleStep = (deltaDisplay: number) => {
-    tactile.scrubDetent(0.95, deltaDisplay > 0 ? 1 : -1);
+    tactile.navTap();
     const base = Number.isFinite(parsedValue) ? parsedValue : Number(initialDisplay);
     const next = Math.max(20, Math.min(450, Math.round((base + deltaDisplay) * 10) / 10));
     setWeightText(next.toFixed(1));
@@ -243,6 +244,7 @@ export function MuscleDetailSheetBody({
   const { palette } = useTheme();
   const profile = useActiveSessionStore((s) => s.profile);
   const gymSetup = usePreferencesStore((s) => s.gymSetup);
+  const { nowMs } = useForegroundClock();
 
   const regionSpec = useMemo(
     () => ANATOMY_REGIONS.find((r) => r.id === regionId) ?? ANATOMY_REGIONS[0]!,
@@ -252,11 +254,11 @@ export function MuscleDetailSheetBody({
   const recovery = useMemo(() => {
     const map = computeAnatomy14Recovery({
       workouts: profile?.workouts ?? [],
-      nowMs: Date.now(),
+      nowMs,
       customExercises: profile?.customExercises ?? [],
     });
     return map[regionId];
-  }, [profile?.workouts, profile?.customExercises, regionId]);
+  }, [nowMs, profile?.workouts, profile?.customExercises, regionId]);
 
   const targetedExercises = useMemo(() => {
     const all = [...EXERCISE_CATALOG, ...(profile?.customExercises ?? [])];
@@ -322,34 +324,42 @@ export function MuscleDetailSheetBody({
         <Text style={[styles.sectionEyebrow, { color: palette.textMuted }]}>
           TARGETED {regionSpec.shortLabel} EXERCISES
         </Text>
-        <View style={styles.targetedList}>
-          {targetedExercises.map((ex) => (
-            <View
-              key={ex.id}
-              style={[
-                styles.targetedRow,
-                {
-                  backgroundColor: palette.surface,
-                  borderColor: palette.border,
-                },
-              ]}
-            >
-              <View style={styles.targetedMain}>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.targetedName, { color: palette.textPrimary }]}
-                >
-                  {ex.name}
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.targetedMeta, { color: palette.textMuted }]}
-                >
-                  {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
-                </Text>
+        <View
+          style={[
+            styles.targetedGroup,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
+          {targetedExercises.map((ex, idx) => {
+            const isLast = idx === targetedExercises.length - 1;
+            return (
+              <View
+                key={ex.id}
+                style={[
+                  styles.targetedRow,
+                  !isLast && {
+                    borderBottomWidth: StyleSheet.hairlineWidth,
+                    borderBottomColor: palette.hairline,
+                  },
+                ]}
+              >
+                <View style={styles.targetedMain}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.targetedName, { color: palette.textPrimary }]}
+                  >
+                    {ex.name}
+                  </Text>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.targetedMeta, { color: palette.textMuted }]}
+                  >
+                    {formatMuscleLabel(ex.primaryMuscle)} · {ex.equipment} · {ex.reps} reps
+                  </Text>
+                </View>
               </View>
-            </View>
-          ))}
+            );
+          })}
         </View>
       </View>
     </ScrollView>
@@ -723,12 +733,12 @@ const styles = StyleSheet.create({
     fontFamily: NATIVE_FONT_FAMILY.sansRegular,
     fontSize: 12,
   },
-  targetedList: {
-    gap: 8,
-  },
-  targetedRow: {
+  targetedGroup: {
     borderRadius: 14,
     borderWidth: 1,
+    overflow: 'hidden',
+  },
+  targetedRow: {
     paddingHorizontal: 14,
     paddingVertical: 11,
   },

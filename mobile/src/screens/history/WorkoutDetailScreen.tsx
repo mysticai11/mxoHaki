@@ -38,6 +38,7 @@ import {
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  compareExerciseToPriorSession,
   computeWorkoutVolumeKg,
   formatDateShort,
   formatDuration,
@@ -47,7 +48,7 @@ import {
   getWorkingSetsCount,
 } from '../../domain';
 import type { WorkoutExercise, WorkoutRecord, WorkoutSet } from '../../domain/types';
-import { MachinedCard, RecessedWell, TactileButton } from '../../kit';
+import { MachinedCard, RecessedWell, TactileButton, TactilePressable } from '../../kit';
 import { tactile } from '../../native/tactile';
 import { usePhase5Overlay } from '../../navigation/Phase5OverlayHost';
 import { useActiveSessionStore } from '../../state/activeSessionStore';
@@ -117,6 +118,7 @@ export function WorkoutDetailScreen({
   const activeSession = useActiveSessionStore((s) => s.activeSession);
   const repeatWorkoutSession = useActiveSessionStore((s) => s.repeatWorkoutSession);
   const discardWorkout = useActiveSessionStore((s) => s.discardWorkout);
+  const deleteWorkoutRecord = useActiveSessionStore((s) => s.deleteWorkoutRecord);
   const editCompletedWorkoutRecord = useActiveSessionStore(
     (s) => s.editCompletedWorkoutRecord
   );
@@ -155,6 +157,8 @@ export function WorkoutDetailScreen({
   const [draftNotes, setDraftNotes] = useState<string>(liveWorkout.notes ?? '');
   const [isDirty, setIsDirty] = useState<boolean>(false);
   const [confirmDiscard, setConfirmDiscard] = useState<boolean>(false);
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState<boolean>(false);
+  const [deletingSession, setDeletingSession] = useState<boolean>(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
 
@@ -162,7 +166,7 @@ export function WorkoutDetailScreen({
   const workingSets = useMemo(() => getWorkingSetsCount(liveWorkout), [liveWorkout]);
 
   const enterEditMode = useCallback(() => {
-    tactile.scrubDetent(1.0, 0);
+    tactile.navTap();
     const cloned = liveWorkout.exercises.map((ex) => ({
       ...ex,
       sets: ex.sets.map((s) => ({ ...s })),
@@ -227,7 +231,7 @@ export function WorkoutDetailScreen({
   }, [confirmDiscard, isDirty, isEditing, registerOverlayBackHandler]);
 
   const handleAddDraftSet = (exIdx: number) => {
-    tactile.scrubDetent(1.0, 1);
+    tactile.navTap();
     const newId = `edit_set_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     let createdWeightKg: number | null = 20;
     let createdReps = 8;
@@ -427,18 +431,19 @@ export function WorkoutDetailScreen({
     >
       {/* Top Bar */}
       <View style={[styles.topBar, { borderBottomColor: palette.hairline }]}>
-        <Pressable
+        <TactilePressable
           onPress={handleRequestExitEdit}
           hitSlop={10}
+          pressedScale={0.92}
           accessibilityRole="button"
           accessibilityLabel={isEditing ? 'Cancel editing' : 'Back to History'}
-          style={[
+          contentStyle={[
             styles.iconBtn,
             { backgroundColor: palette.surface, borderColor: palette.border },
           ]}
         >
           <ArrowLeft size={18} strokeWidth={2} color={palette.textPrimary} />
-        </Pressable>
+        </TactilePressable>
 
         <View style={styles.flexMin}>
           <Text
@@ -454,44 +459,66 @@ export function WorkoutDetailScreen({
 
         {!isEditing ? (
           <View style={styles.topActions}>
-            <Pressable
+            <TactilePressable
               onPress={() => {
-                tactile.glide(true);
+                tactile.navTap();
                 openPhase5Sheet({
                   id: 'poster_studio',
                   target: { scope: 'day', workout: liveWorkout },
                 });
               }}
               hitSlop={8}
+              pressedScale={0.92}
               accessibilityRole="button"
               accessibilityLabel="Share poster"
-              style={[
+              contentStyle={[
                 styles.iconBtn,
                 { backgroundColor: palette.surface, borderColor: palette.border },
               ]}
             >
               <Share2 size={16} strokeWidth={2} color={palette.textPrimary} />
-            </Pressable>
+            </TactilePressable>
 
-            <Pressable
+            <TactilePressable
               onPress={enterEditMode}
               hitSlop={8}
+              pressedScale={0.92}
               accessibilityRole="button"
               accessibilityLabel="Edit session"
-              style={[
+              contentStyle={[
                 styles.iconBtn,
                 { backgroundColor: palette.surface, borderColor: palette.border },
               ]}
             >
               <Pencil size={16} strokeWidth={2} color={palette.textPrimary} />
-            </Pressable>
+            </TactilePressable>
+
+            <TactilePressable
+              onPress={() => {
+                tactile.navTap();
+                setConfirmDeleteSession((prev) => !prev);
+              }}
+              hitSlop={8}
+              pressedScale={0.92}
+              accessibilityRole="button"
+              accessibilityLabel="Delete session"
+              contentStyle={[
+                styles.iconBtn,
+                {
+                  backgroundColor: confirmDeleteSession ? palette.dangerSoft : palette.surface,
+                  borderColor: confirmDeleteSession ? palette.danger : palette.border,
+                },
+              ]}
+            >
+              <Trash2 size={16} strokeWidth={2} color={palette.dangerText} />
+            </TactilePressable>
           </View>
         ) : null}
       </View>
 
       <KeyboardAvoidingView
         style={styles.flexOne}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView
           style={styles.flexOne}
@@ -503,6 +530,73 @@ export function WorkoutDetailScreen({
             { paddingBottom: Math.max(insets.bottom, 20) + 28 },
           ]}
         >
+          {/* Inline Delete Session Confirmation */}
+          {!isEditing && confirmDeleteSession ? (
+            <View
+              style={[
+                styles.discardBanner,
+                {
+                  backgroundColor: palette.dangerSoft,
+                  borderColor: palette.danger,
+                },
+              ]}
+            >
+              <Text style={[styles.discardTitle, { color: palette.dangerText }]}>
+                Delete this workout session?
+              </Text>
+              <Text style={[styles.discardSub, { color: palette.textSecondary }]}>
+                Removes this session from History and recalculates your personal records. You can Undo right after from History.
+              </Text>
+              <View style={styles.discardActions}>
+                <TactileButton
+                  label="Cancel"
+                  variant="secondary"
+                  size="sm"
+                  disabled={deletingSession}
+                  onPress={() => setConfirmDeleteSession(false)}
+                />
+                <TactileButton
+                  label={deletingSession ? 'Deleting…' : 'Delete Session'}
+                  variant="danger"
+                  size="sm"
+                  disabled={deletingSession}
+                  onPress={() => {
+                    setDeletingSession(true);
+                    setSaveError(null);
+                    void deleteWorkoutRecord(liveWorkout.id)
+                      .then(() => {
+                        tactile.hydraulicRelease();
+                        onClose();
+                      })
+                      .catch((err: unknown) => {
+                        tactile.validationReject();
+                        setConfirmDeleteSession(false);
+                        setSaveError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to delete workout session. Please try again.'
+                        );
+                      })
+                      .finally(() => {
+                        setDeletingSession(false);
+                      });
+                  }}
+                />
+              </View>
+            </View>
+          ) : null}
+
+          {!isEditing && saveError ? (
+            <View
+              style={[
+                styles.errorBanner,
+                { backgroundColor: palette.dangerSoft, borderColor: palette.danger },
+              ]}
+            >
+              <Text style={[styles.errorText, { color: palette.dangerText }]}>{saveError}</Text>
+            </View>
+          ) : null}
+
           {/* Inline Discard Unsaved Edits Guard */}
           {isEditing && confirmDiscard ? (
             <View
@@ -603,7 +697,7 @@ export function WorkoutDetailScreen({
                   <View style={styles.stepPill}>
                     <Pressable
                       onPress={() => {
-                        tactile.scrubDetent(0.9, -1);
+                        tactile.navTap();
                         setDraftDurationMin((m) => clampFinishDurationMinutes(m - 5));
                         setIsDirty(true);
                       }}
@@ -628,7 +722,7 @@ export function WorkoutDetailScreen({
                     </Text>
                     <Pressable
                       onPress={() => {
-                        tactile.scrubDetent(0.9, 1);
+                        tactile.navTap();
                         setDraftDurationMin((m) => clampFinishDurationMinutes(m + 5));
                         setIsDirty(true);
                       }}
@@ -654,7 +748,7 @@ export function WorkoutDetailScreen({
                   <View style={styles.stepPill}>
                     <Pressable
                       onPress={() => {
-                        tactile.scrubDetent(0.9, -1);
+                        tactile.navTap();
                         setDraftEndMs((ms) =>
                           clampCompletionTimestampMs(ms - 15 * 60_000, Date.now())
                         );
@@ -681,7 +775,7 @@ export function WorkoutDetailScreen({
                     </Text>
                     <Pressable
                       onPress={() => {
-                        tactile.scrubDetent(0.9, 1);
+                        tactile.navTap();
                         setDraftEndMs((ms) =>
                           clampCompletionTimestampMs(ms + 15 * 60_000, Date.now())
                         );
@@ -949,34 +1043,68 @@ export function WorkoutDetailScreen({
                 <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
                   {formatExerciseCountLabel(liveWorkout.exercises.length).toUpperCase()}
                 </Text>
-                {liveWorkout.exercises.map((ex, idx) => (
-                  <MachinedCard
-                    key={`${ex.exerciseId}-${idx}`}
-                    elevation="L1"
-                    padding={14}
-                    radius={16}
-                  >
-                    <Text style={[styles.exTitle, { color: palette.textPrimary }]}>
-                      {ex.name}
-                    </Text>
-                    <View style={styles.readSetList}>
-                      {ex.sets
-                        .filter((s) => s.isCompleted)
-                        .map((s, sIdx) => {
+                {liveWorkout.exercises.map((ex, idx) => {
+                  const delta = compareExerciseToPriorSession({
+                    workouts: profile?.workouts ?? [liveWorkout],
+                    targetWorkoutId: liveWorkout.id,
+                    exerciseId: ex.exerciseId,
+                    customExercises: profile?.customExercises ?? [],
+                    unit,
+                  });
+                  const completedSets = ex.sets.filter((s) => s.isCompleted);
+                  return (
+                    <MachinedCard
+                      key={`${ex.exerciseId}-${idx}`}
+                      elevation="L1"
+                      padding={14}
+                      radius={16}
+                    >
+                      <View style={styles.exReadHeader}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.exTitle, styles.flexMin, { color: palette.textPrimary }]}
+                        >
+                          {ex.name}
+                        </Text>
+                        {delta.deltaLabel ? (
+                          <Text
+                            style={[
+                              styles.exDeltaText,
+                              TABULAR_NUMS_STYLE,
+                              {
+                                color:
+                                  delta.status === 'up'
+                                    ? palette.accentBright
+                                    : palette.textMuted,
+                              },
+                            ]}
+                          >
+                            {delta.deltaLabel}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View
+                        style={[
+                          styles.readSetList,
+                          { borderTopColor: palette.hairline },
+                        ]}
+                      >
+                        {completedSets.map((s, sIdx) => {
                           const loadText =
                             s.weightKg && s.weightKg > 0
                               ? `${formatLoadWithUnit(s.weightKg, unit)} × ${s.reps}`
                               : ex.bodyweight
                                 ? `Bodyweight × ${s.reps}`
                                 : `0 ${unit} × ${s.reps}`;
+                          const isLast = sIdx === completedSets.length - 1;
                           return (
                             <View
                               key={s.id}
                               style={[
                                 styles.readSetRow,
-                                {
-                                  backgroundColor: palette.well,
-                                  borderColor: palette.border,
+                                !isLast && {
+                                  borderBottomWidth: StyleSheet.hairlineWidth,
+                                  borderBottomColor: palette.hairline,
                                 },
                               ]}
                             >
@@ -1026,9 +1154,10 @@ export function WorkoutDetailScreen({
                             </View>
                           );
                         })}
-                    </View>
-                  </MachinedCard>
-                ))}
+                      </View>
+                    </MachinedCard>
+                  );
+                })}
               </View>
 
               {/* Single Tier-1 Primary CTA: Repeat Session */}
@@ -1068,8 +1197,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   iconBtn: {
-    width: 38,
-    height: 38,
+    width: 40,
+    height: 40,
     borderRadius: 12,
     borderWidth: 1,
     alignItems: 'center',
@@ -1171,19 +1300,27 @@ const styles = StyleSheet.create({
   readList: {
     gap: 10,
   },
+  exReadHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   exTitle: {
     fontFamily: NATIVE_FONT_FAMILY.sansSemiBold,
     fontSize: 15,
   },
+  exDeltaText: {
+    fontFamily: NATIVE_FONT_FAMILY.monoSemiBold,
+    fontSize: 11.5,
+    flexShrink: 0,
+  },
   readSetList: {
     marginTop: 10,
-    gap: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
   readSetRow: {
-    borderRadius: 11,
-    borderWidth: 1,
-    paddingHorizontal: 11,
-    paddingVertical: 8,
+    paddingVertical: 9,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,

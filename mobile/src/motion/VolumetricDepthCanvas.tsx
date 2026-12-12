@@ -1,20 +1,15 @@
 /**
  * HAKI Native Layer 0 — VolumetricDepthCanvas (Pure Declarative Skia 2.14)
  *
- * Pure declarative Skia Layer-0 depth field (eliminates ENG-010 S0 JSI crash).
- *
- * Architectural Guarantees:
+ * Pure declarative Skia Layer-0 physics-reactive depth field:
  * - 100% declarative Skia (`<Canvas>`, `<Rect>`, `<Circle>`, `<RadialGradient>`, `<LinearGradient>`,
  *   `<Group>`) — ZERO `SkPicture`, `SkPathBuilder`, or `SkPaint` imperative allocations.
- * - ALL `useDerivedValue` hooks declared unconditionally at the top BEFORE any early return or
- *   conditional render; theme state mirrored via `isDarkSV` SharedValue so 20x rapid theme toggles
- *   never violate React Rules-of-Hooks or capture stale JS closures.
- * - Explicit `FULL_FILL` positioning (ZERO `StyleSheet.absoluteFill*`).
- * - Plane 1: Volumetric light field (`0.35x` `pagerProgress` parallax + inverse gravity tilt).
- * - Plane 2: Concentric cavity rings — Dark Carbon specular gradient ring / Daylight Paper clean
- *   hybrid dual-pass blind-debossed cotton-paper cavity rings (`-1.1px` warm umber shadow wall
- *   `rgba(38,32,24,0.13)` + `+1.1px` crisp white highlight wall `rgba(255,255,255,0.94)`).
- * - Plane 3: Kinetic anodized copper bloom + expanding hairline ring on set commits & PRs.
+ * - Plane 1: Volumetric light field reacting to pager parallax, gravity tilt, scroll momentum,
+ *   and subtle touch-point attraction.
+ * - Plane 2: Concentric architectural cavity rings that breathe subtly with `impulseEnergy`
+ *   and parallax smoothly on tilt & scroll.
+ * - Plane 3: Subtle physics touch aura following `touchX/touchY` with `impulseEnergy` decay +
+ *   kinetic anodized copper bloom & expanding hairline ring on set commits & PRs.
  */
 
 import React, { useEffect } from 'react';
@@ -32,21 +27,31 @@ import { useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { useTheme } from '../theme';
 import { useMotionDepth } from './MotionDepthProvider';
 
-const DARK_LIGHT_COLORS: string[] = ['rgba(44, 50, 66, 0.28)', 'rgba(11, 12, 15, 0.0)'];
+const DARK_LIGHT_COLORS: string[] = ['rgba(52, 60, 80, 0.34)', 'rgba(11, 12, 15, 0.0)'];
 const LIGHT_SKYLIGHT_COLORS: string[] = ['#FFFEFA', '#F4F2EC', '#D8D1C3'];
 const DARK_RING_GRADIENT: string[] = [
-  'rgba(255, 255, 255, 0.095)',
-  'rgba(255, 255, 255, 0.015)',
-  'rgba(212, 135, 84, 0.06)',
+  'rgba(255, 255, 255, 0.115)',
+  'rgba(255, 255, 255, 0.02)',
+  'rgba(212, 135, 84, 0.08)',
+];
+const DARK_TOUCH_AURA_COLORS: string[] = [
+  'rgba(212, 135, 84, 0.20)',
+  'rgba(120, 138, 175, 0.08)',
+  'rgba(11, 12, 15, 0.0)',
+];
+const LIGHT_TOUCH_AURA_COLORS: string[] = [
+  'rgba(184, 93, 42, 0.14)',
+  'rgba(184, 93, 42, 0.04)',
+  'rgba(244, 242, 236, 0.0)',
 ];
 const DARK_BLOOM_COLORS: string[] = [
   'rgba(212, 135, 84, 1)',
-  'rgba(212, 135, 84, 0.22)',
+  'rgba(212, 135, 84, 0.24)',
   'rgba(212, 135, 84, 0)',
 ];
 const LIGHT_BLOOM_COLORS: string[] = [
   'rgba(184, 93, 42, 1)',
-  'rgba(184, 93, 42, 0.2)',
+  'rgba(184, 93, 42, 0.22)',
   'rgba(184, 93, 42, 0)',
 ];
 
@@ -66,65 +71,98 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
     isDarkSV.value = isDark ? 1 : 0;
   }, [isDark, isDarkSV]);
 
-  // Plane 1: Volumetric light center (0.35x pager parallax + inverse gravity tilt)
+  // Plane 1: Volumetric light center (pager parallax + gravity tilt + touch/scroll physics)
   const lightCenter = useDerivedValue(() => {
     'worklet';
-    const pagerOffset = (depth.pagerProgress.value - 0.5) * safeW * 0.35;
-    const tx = -depth.tiltX.value * 36;
-    const ty = -depth.tiltY.value * 24;
-    return vec(safeW * 0.52 - pagerOffset + tx, safeH * 0.16 + ty);
+    const pagerOffset = (depth.pagerProgress.value - 0.5) * safeW * 0.36;
+    const tx = -depth.tiltX.value * 44;
+    const ty = -depth.tiltY.value * 30;
+    const touchDriftX = ((depth.touchX.value / safeW) - 0.5) * 26 * depth.impulseEnergy.value;
+    const scrollDriftY = depth.scrollImpulse.value * 22;
+    return vec(
+      safeW * 0.52 - pagerOffset + tx + touchDriftX,
+      safeH * 0.16 + ty + scrollDriftY
+    );
   }, [safeW, safeH]);
 
   const lightRadius = useDerivedValue(() => {
     'worklet';
-    return Math.max(safeW, safeH) * 0.78;
+    return Math.max(safeW, safeH) * (0.78 + depth.impulseEnergy.value * 0.04);
   }, [safeW, safeH]);
 
-  // Plane 2: Concentric architectural cavity rings reacting subtly to gravity tilt & pager
+  // Plane 2: Concentric architectural cavity rings reacting to gravity tilt, pager & touch energy
   const ringCx = useDerivedValue(() => {
     'worklet';
-    const pagerShift = (depth.pagerProgress.value - 0.5) * safeW * 0.16;
-    return safeW * 0.5 - pagerShift + depth.tiltX.value * 14;
+    const pagerShift = (depth.pagerProgress.value - 0.5) * safeW * 0.18;
+    const touchPullX = ((depth.touchX.value / safeW) - 0.5) * 14 * depth.impulseEnergy.value;
+    return safeW * 0.5 - pagerShift + depth.tiltX.value * 18 + touchPullX;
   }, [safeW]);
 
   const ringCy = useDerivedValue(() => {
     'worklet';
-    return safeH * 0.41 + depth.tiltY.value * 10;
+    const scrollShift = depth.scrollImpulse.value * 16;
+    return safeH * 0.41 + depth.tiltY.value * 14 + scrollShift;
   }, [safeH]);
 
-  const outerRingRadius = Math.min(safeW, safeH) * 0.44;
-  const innerRingRadius = Math.min(safeW, safeH) * 0.27;
+  const baseOuterR = Math.min(safeW, safeH) * 0.44;
+  const baseInnerR = Math.min(safeW, safeH) * 0.27;
+
+  const outerRingRadius = useDerivedValue(() => {
+    'worklet';
+    return baseOuterR * (1 + depth.impulseEnergy.value * 0.028);
+  }, [baseOuterR]);
+
+  const innerRingRadius = useDerivedValue(() => {
+    'worklet';
+    return baseInnerR * (1 - depth.impulseEnergy.value * 0.018);
+  }, [baseInnerR]);
 
   // Daylight Paper dual-pass blind-debossed cotton-paper cavity wall offsets
   const debossShadowCx = useDerivedValue(() => {
     'worklet';
-    return ringCx.value - 1.1 - depth.tiltX.value * 0.85;
+    return ringCx.value - 1.15 - depth.tiltX.value * 1.1;
   });
 
   const debossShadowCy = useDerivedValue(() => {
     'worklet';
-    return ringCy.value - 1.1 - depth.tiltY.value * 0.85;
+    return ringCy.value - 1.15 - depth.tiltY.value * 1.1;
   });
 
   const debossHighlightCx = useDerivedValue(() => {
     'worklet';
-    return ringCx.value + 1.1 + depth.tiltX.value * 0.85;
+    return ringCx.value + 1.15 + depth.tiltX.value * 1.1;
   });
 
   const debossHighlightCy = useDerivedValue(() => {
     'worklet';
-    return ringCy.value + 1.1 + depth.tiltY.value * 0.85;
+    return ringCy.value + 1.15 + depth.tiltY.value * 1.1;
   });
 
   const darkRingStart = useDerivedValue(() => {
     'worklet';
-    return vec(ringCx.value - outerRingRadius, ringCy.value - outerRingRadius);
-  }, [outerRingRadius]);
+    return vec(ringCx.value - baseOuterR, ringCy.value - baseOuterR);
+  }, [baseOuterR]);
 
   const darkRingEnd = useDerivedValue(() => {
     'worklet';
-    return vec(ringCx.value + outerRingRadius, ringCy.value + outerRingRadius);
-  }, [outerRingRadius]);
+    return vec(ringCx.value + baseOuterR, ringCy.value + baseOuterR);
+  }, [baseOuterR]);
+
+  // Plane 2.5: Subtle live touch aura responding to finger contact & gesture velocity
+  const touchAuraCenter = useDerivedValue(() => {
+    'worklet';
+    return vec(depth.touchX.value, depth.touchY.value);
+  });
+
+  const touchAuraRadius = useDerivedValue(() => {
+    'worklet';
+    return 72 + depth.impulseEnergy.value * 115;
+  });
+
+  const touchAuraOpacity = useDerivedValue(() => {
+    'worklet';
+    return Math.max(0, Math.min(0.85, depth.impulseEnergy.value * 0.72));
+  });
 
   // Plane 3: Kinetic anodized copper bloom + expanding hairline ring
   const bloomCx = useDerivedValue(() => {
@@ -150,15 +188,15 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
 
   const bloomGlowOpacity = useDerivedValue(() => {
     'worklet';
-    const scale = isDarkSV.value === 1 ? 0.24 : 0.17;
-    return Math.max(0, Math.min(0.42, depth.bloomIntensity.value * scale));
+    const scale = isDarkSV.value === 1 ? 0.26 : 0.19;
+    return Math.max(0, Math.min(0.45, depth.bloomIntensity.value * scale));
   });
 
   const bloomHairlineOpacity = useDerivedValue(() => {
     'worklet';
     const fade = 1 - depth.bloomProgress.value * 0.85;
-    const scale = isDarkSV.value === 1 ? 0.52 : 0.42;
-    return Math.max(0, Math.min(0.65, depth.bloomIntensity.value * fade * scale));
+    const scale = isDarkSV.value === 1 ? 0.55 : 0.45;
+    return Math.max(0, Math.min(0.68, depth.bloomIntensity.value * fade * scale));
   });
 
   // Guard strictly AFTER all hook declarations
@@ -185,7 +223,7 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
             cy={ringCy}
             r={outerRingRadius}
             style="stroke"
-            strokeWidth={1.1}
+            strokeWidth={1.15}
           >
             <LinearGradient start={darkRingStart} end={darkRingEnd} colors={DARK_RING_GRADIENT} />
           </Circle>
@@ -194,8 +232,8 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
             cy={ringCy}
             r={innerRingRadius}
             style="stroke"
-            strokeWidth={0.9}
-            color="rgba(255, 255, 255, 0.045)"
+            strokeWidth={0.95}
+            color="rgba(255, 255, 255, 0.055)"
           />
         </Group>
       ) : (
@@ -235,6 +273,17 @@ export function VolumetricDepthCanvas(): React.ReactElement | null {
           />
         </Group>
       )}
+
+      {/* PLANE 2.5 — Subtle Physics Touch Aura */}
+      <Group opacity={touchAuraOpacity}>
+        <Circle cx={depth.touchX} cy={depth.touchY} r={touchAuraRadius}>
+          <RadialGradient
+            c={touchAuraCenter}
+            r={touchAuraRadius}
+            colors={isDark ? DARK_TOUCH_AURA_COLORS : LIGHT_TOUCH_AURA_COLORS}
+          />
+        </Circle>
+      </Group>
 
       {/* PLANE 3 — Single Active-Theme Kinetic Anodized Copper Bloom + Expanding Ring */}
       <Group opacity={bloomGlowOpacity}>

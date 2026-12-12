@@ -3,9 +3,10 @@
  */
 
 import React from 'react';
-import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { tactile } from '../native/tactile';
 import { NATIVE_FONT_FAMILY, useTheme } from '../theme';
+import { TactilePressable } from './TactilePressable';
 
 export interface EmptySearchStateProps {
   readonly query?: string;
@@ -40,15 +41,16 @@ export function EmptySearchState({
       <Text style={[styles.title, { color: palette.textPrimary }]}>{heading}</Text>
       <Text style={[styles.subtitle, { color: palette.textMuted }]}>{subtitle}</Text>
       {onClear ? (
-        <Pressable
+        <TactilePressable
           onPress={() => {
-            tactile.scrubDetent(0.4, -1);
+            tactile.navTap();
             onClear();
           }}
           hitSlop={8}
+          pressedScale={0.95}
           accessibilityRole="button"
           accessibilityLabel={clearLabel}
-          style={[
+          contentStyle={[
             styles.clearBtn,
             { backgroundColor: palette.surface, borderColor: palette.borderStrong },
           ]}
@@ -56,7 +58,7 @@ export function EmptySearchState({
           <Text style={[styles.clearText, { color: palette.textPrimary }]}>
             {clearLabel}
           </Text>
-        </Pressable>
+        </TactilePressable>
       ) : null}
     </View>
   );

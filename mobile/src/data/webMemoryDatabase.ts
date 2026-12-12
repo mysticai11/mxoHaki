@@ -204,6 +204,36 @@ export function createWebMemoryDatabase(storageKey?: string): DatabasePort {
       return ok;
     }
 
+    if (q === 'DELETE FROM workout_sets') {
+      store.workout_sets.clear();
+      return ok;
+    }
+
+    if (q === 'DELETE FROM workout_exercises') {
+      store.workout_exercises.clear();
+      return ok;
+    }
+
+    if (q === 'DELETE FROM workouts') {
+      store.workouts.clear();
+      return ok;
+    }
+
+    if (q === 'DELETE FROM weight_entries') {
+      store.weight_entries.clear();
+      return ok;
+    }
+
+    if (q === 'DELETE FROM measurement_entries') {
+      store.measurement_entries.clear();
+      return ok;
+    }
+
+    if (q === 'DELETE FROM custom_exercises') {
+      store.custom_exercises.clear();
+      return ok;
+    }
+
     if (q === 'DELETE FROM profiles') {
       store.profiles.clear();
       store.workouts.clear();
@@ -474,6 +504,23 @@ export function createWebMemoryDatabase(storageKey?: string): DatabasePort {
       return Array.from(store.schema_migrations.values())
         .sort((a, b) => a.version - b.version)
         .map((r) => ({ version: r.version })) as unknown as T[];
+    }
+
+    const countMatch = /^SELECT\s+COUNT\(\*\)\s+AS\s+count\s+FROM\s+([a-z_]+)$/i.exec(q);
+    if (countMatch) {
+      const tbl = countMatch[1]!.toLowerCase();
+      let count = 0;
+      if (tbl === 'workouts') count = store.workouts.size;
+      else if (tbl === 'workout_exercises') count = store.workout_exercises.size;
+      else if (tbl === 'workout_sets') count = store.workout_sets.size;
+      else if (tbl === 'weight_entries') count = store.weight_entries.size;
+      else if (tbl === 'measurement_entries') count = store.measurement_entries.size;
+      else if (tbl === 'custom_exercises') count = store.custom_exercises.size;
+      else if (tbl === 'active_session') count = store.active_session ? 1 : 0;
+      else if (tbl === 'rest_timer_state') count = store.rest_timer_state ? 1 : 0;
+      else if (tbl === 'app_settings') count = store.app_settings.size;
+      else if (tbl === 'profiles') count = store.profiles.size;
+      return [{ count } as unknown as T];
     }
 
     if (q.startsWith('SELECT * FROM app_settings')) {

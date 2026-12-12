@@ -299,43 +299,56 @@ export function WeightTrendSheetBody(): React.ReactElement {
           <Text style={[styles.eyebrow, { color: palette.textMuted }]}>
             RECENT WEIGH-INS
           </Text>
-          {recentDesc.map((entry) => (
-            <View
-              key={entry.id}
-              style={[
-                styles.entryRow,
-                { backgroundColor: palette.surface, borderColor: palette.border },
-              ]}
-            >
-              <View style={styles.flexMin}>
-                <Text
+          <View
+            style={[
+              styles.unifiedGroup,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            {recentDesc.map((entry, idx) => {
+              const isLast = idx === recentDesc.length - 1;
+              return (
+                <View
+                  key={entry.id}
                   style={[
-                    styles.entryWeight,
-                    TABULAR_NUMS_STYLE,
-                    { color: palette.textPrimary },
+                    styles.entryRow,
+                    !isLast && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: palette.hairline,
+                    },
                   ]}
                 >
-                  {formatBodyweight(entry.weightKg, unit)}
-                </Text>
-                <Text style={[styles.entryDate, { color: palette.textMuted }]}>
-                  {formatDateShort(entry.dateKey)}
-                  {entry.note ? ` · ${entry.note}` : ''}
-                </Text>
-              </View>
-              <Pressable
-                onPress={() => void handleDeleteEntry(entry.id)}
-                hitSlop={10}
-                accessibilityRole="button"
-                accessibilityLabel={`Delete weigh-in ${formatBodyweight(entry.weightKg, unit)}`}
-                style={[
-                  styles.trashBtn,
-                  { backgroundColor: palette.well, borderColor: palette.border },
-                ]}
-              >
-                <Trash2 size={14} strokeWidth={2} color={palette.dangerText} />
-              </Pressable>
-            </View>
-          ))}
+                  <View style={styles.flexMin}>
+                    <Text
+                      style={[
+                        styles.entryWeight,
+                        TABULAR_NUMS_STYLE,
+                        { color: palette.textPrimary },
+                      ]}
+                    >
+                      {formatBodyweight(entry.weightKg, unit)}
+                    </Text>
+                    <Text style={[styles.entryDate, { color: palette.textMuted }]}>
+                      {formatDateShort(entry.dateKey)}
+                      {entry.note ? ` · ${entry.note}` : ''}
+                    </Text>
+                  </View>
+                  <Pressable
+                    onPress={() => void handleDeleteEntry(entry.id)}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete weigh-in ${formatBodyweight(entry.weightKg, unit)}`}
+                    style={[
+                      styles.trashBtn,
+                      { backgroundColor: palette.well, borderColor: palette.border },
+                    ]}
+                  >
+                    <Trash2 size={14} strokeWidth={2} color={palette.dangerText} />
+                  </Pressable>
+                </View>
+              );
+            })}
+          </View>
         </View>
       ) : null}
     </ScrollView>
@@ -465,46 +478,59 @@ export function StrengthRecordsSheetBody(): React.ReactElement {
             Complete your first workout to populate personal strength records.
           </Text>
         ) : (
-          ledger.slice(0, 40).map((entry) => (
-            <View
-              key={entry.exerciseId}
-              style={[
-                styles.prCard,
-                { backgroundColor: palette.surface, borderColor: palette.border },
-              ]}
-            >
-              <View style={styles.prTopRow}>
-                <View style={styles.flexMin}>
-                  <Text
-                    style={[styles.prName, { color: palette.textPrimary }]}
-                    numberOfLines={2}
-                  >
-                    {entry.exerciseName}
-                  </Text>
-                  <Text style={[styles.entryDate, { color: palette.textMuted }]}>
-                    {formatDateShort(entry.dateKey)}
-                    {entry.topWeightKg && entry.topWeightKg > 0
-                      ? ` · Top ${formatLoadWithUnit(entry.topWeightKg, unit)} × ${entry.topReps}`
-                      : ` · Best ${entry.topReps} reps`}
-                  </Text>
+          <View
+            style={[
+              styles.unifiedGroup,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            {ledger.slice(0, 40).map((entry, idx, arr) => {
+              const isLast = idx === arr.length - 1;
+              return (
+                <View
+                  key={entry.exerciseId}
+                  style={[
+                    styles.prRow,
+                    !isLast && {
+                      borderBottomWidth: StyleSheet.hairlineWidth,
+                      borderBottomColor: palette.hairline,
+                    },
+                  ]}
+                >
+                  <View style={styles.prTopRow}>
+                    <View style={styles.flexMin}>
+                      <Text
+                        style={[styles.prName, { color: palette.textPrimary }]}
+                        numberOfLines={2}
+                      >
+                        {entry.exerciseName}
+                      </Text>
+                      <Text style={[styles.entryDate, { color: palette.textMuted }]}>
+                        {formatDateShort(entry.dateKey)}
+                        {entry.topWeightKg && entry.topWeightKg > 0
+                          ? ` · Top ${formatLoadWithUnit(entry.topWeightKg, unit)} × ${entry.topReps}`
+                          : ` · Best ${entry.topReps} reps`}
+                      </Text>
+                    </View>
+                    <View style={styles.prRightCol}>
+                      <Text
+                        style={[
+                          styles.prE1rm,
+                          TABULAR_NUMS_STYLE,
+                          { color: palette.copperText },
+                        ]}
+                      >
+                        {entry.e1rmKg ? formatE1RM(entry.e1rmKg, unit) : `${entry.topReps} reps`}
+                      </Text>
+                      <Text style={[styles.prUnitHint, { color: palette.textMuted }]}>
+                        Est. 1RM
+                      </Text>
+                    </View>
+                  </View>
                 </View>
-                <View style={styles.prRightCol}>
-                  <Text
-                    style={[
-                      styles.prE1rm,
-                      TABULAR_NUMS_STYLE,
-                      { color: palette.copperText },
-                    ]}
-                  >
-                    {entry.e1rmKg ? formatE1RM(entry.e1rmKg, unit) : `${entry.topReps} reps`}
-                  </Text>
-                  <Text style={[styles.prUnitHint, { color: palette.textMuted }]}>
-                    Est. 1RM
-                  </Text>
-                </View>
-              </View>
-            </View>
-          ))
+              );
+            })}
+          </View>
         )}
       </View>
     </ScrollView>
@@ -594,11 +620,14 @@ const styles = StyleSheet.create({
   listGroup: {
     gap: 8,
   },
-  entryRow: {
-    borderRadius: 13,
+  unifiedGroup: {
+    borderRadius: 14,
     borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 10,
+    overflow: 'hidden',
+  },
+  entryRow: {
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -648,11 +677,9 @@ const styles = StyleSheet.create({
   nextMilestonesWrap: {
     marginTop: 12,
   },
-  prCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
+  prRow: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
   prTopRow: {
     flexDirection: 'row',

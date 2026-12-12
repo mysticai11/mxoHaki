@@ -1257,16 +1257,21 @@ export class VaultRepository {
   }
 
   /**
-   * Atomically wipes all user vault tables inside a single SQLite transaction.
-   * Cascading foreign keys remove workouts, workout_exercises, workout_sets,
-   * weight_entries, measurement_entries, and custom_exercises cleanly.
+   * Atomically wipes all 10 user vault tables inside a single SQLite transaction
+   * in explicit child-to-parent order so no orphaned rows can ever survive a reset.
    */
   async wipeAllData(): Promise<void> {
     await this.db.withTransaction(async (tx) => {
-      await tx.run('DELETE FROM profiles');
+      await tx.run('DELETE FROM workout_sets');
+      await tx.run('DELETE FROM workout_exercises');
+      await tx.run('DELETE FROM workouts');
+      await tx.run('DELETE FROM weight_entries');
+      await tx.run('DELETE FROM measurement_entries');
+      await tx.run('DELETE FROM custom_exercises');
       await tx.run('DELETE FROM active_session');
       await tx.run('DELETE FROM rest_timer_state');
       await tx.run('DELETE FROM app_settings');
+      await tx.run('DELETE FROM profiles');
     });
   }
 }

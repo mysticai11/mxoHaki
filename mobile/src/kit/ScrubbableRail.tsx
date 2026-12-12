@@ -1,23 +1,22 @@
 /**
- * HAKI ScrubbableRail — Recessed Concentric Segmented Rail with Velocity-Projected Snap (Round B — B2.2)
+ * HAKI ScrubbableRail — Recessed Concentric Segmented Rail with Instant Tap & Velocity Snap
  *
  * Guarantees:
  * - Outer `RecessedWell` track (`radius: 16`, `padding: 4`) + concentric sliding thumb
  *   (`radius: concentricRadius(16, 4) = 12`).
  * - Equal-width no-clip segments (`flex: 1`, `minWidth: 0`, `numberOfLines={1}`,
- *   `adjustsFontSizeToFit`) so labels like `Weekly Split` never clip.
- * - Re-syncs `thumbX` & `thumbIndexSV` cleanly on BOTH `selectedIndex` AND `trackWidth`
- *   transitions (including hidden-tab `display: 'none'` `0 -> W` mounts).
- * - `Gesture.Pan().activeOffsetX([-8, 8]).failOffsetY([-12, 12])` so horizontal scrubbing
- *   locks cleanly while vertical ScrollView scrolling is never stolen.
- * - Commits final value inside `React.startTransition` with zero trailing flick streaks.
+ *   `adjustsFontSizeToFit`) so labels never clip.
+ * - Uses `Gesture.Exclusive(pan, tap)` directly on the track so tapping ANY segment
+ *   switches BOTH the thumb AND screen content immediately with zero Pressable/Pan fight
+ *   and zero `startTransition` desync.
+ * - Tactile thumb squash (`scaleY: 0.94`, `scaleX: 1.03`) while pressing/scrubbing.
  */
 
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Pressable,
   StyleSheet,
   View,
+  type AccessibilityActionEvent,
   type LayoutChangeEvent,
   type StyleProp,
   type ViewStyle,
@@ -25,6 +24,7 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
+  cancelAnimation,
   interpolateColor,
   useAnimatedStyle,
   useSharedValue,
@@ -68,10 +68,10 @@ interface SegmentLabelProps {
   readonly index: number;
   readonly selected: boolean;
   readonly disabled: boolean;
-  readonly onSelectIndex: (idx: number) => void;
   readonly thumbIndexSV: SharedValue<number>;
   readonly activeColor: string;
   readonly inactiveColor: string;
+  readonly onActivateIndex: (index: number) => void;
 }
 
 function SegmentLabel({
@@ -79,10 +79,10 @@ function SegmentLabel({
   index,
   selected,
   disabled,
-  onSelectIndex,
   thumbIndexSV,
   activeColor,
   inactiveColor,
+  onActivateIndex,
 }: SegmentLabelProps): React.ReactElement {
   const animatedTextStyle = useAnimatedStyle(() => {
     const dist = Math.min(1, Math.abs(thumbIndexSV.value - index));
@@ -91,16 +91,34 @@ function SegmentLabel({
     };
   });
 
+  const handleA11yAction = useCallback(
+    (event: AccessibilityActionEvent) => {
+      if (disabled) return;
+      if (event.nativeEvent.actionName === 'activate') {
+        onActivateIndex(index);
+      }
+    },
+    [disabled, index, onActivateIndex]
+  );
+
+  const handleA11yTap = useCallback(() => {
+    if (disabled) return;
+    onActivateIndex(index);
+  }, [disabled, index, onActivateIndex]);
+
   return (
-    <Pressable
-      disabled={disabled}
-      onPress={() => onSelectIndex(index)}
+    <View
+      accessible
       accessibilityRole="radio"
       accessibilityLabel={label}
       accessibilityState={{ selected, checked: selected, disabled }}
+      accessibilityActions={disabled ? undefined : [{ name: 'activate', label }]}
+      onAccessibilityAction={disabled ? undefined : handleA11yAction}
+      onAccessibilityTap={disabled ? undefined : handleA11yTap}
       style={styles.segmentCell}
     >
       <Animated.Text
+        pointerEvents="none"
         numberOfLines={1}
         adjustsFontSizeToFit
         minimumFontScale={0.82}
@@ -108,7 +126,7 @@ function SegmentLabel({
       >
         {label}
       </Animated.Text>
-    </Pressable>
+    </View>
   );
 }
 
@@ -136,6 +154,7 @@ export function ScrubbableRail<T extends string>({
   const startThumbX = useSharedValue(0);
   const thumbIndexSV = useSharedValue(selectedIndex);
   const lastDetentSV = useSharedValue(selectedIndex);
+  const thumbPressSV = useSharedValue(0);
 
   const segWidth = trackWidth > 0 ? trackWidth / count : 0;
 
@@ -148,7 +167,6 @@ export function ScrubbableRail<T extends string>({
     prevTrackWidthRef.current = trackWidth;
 
     if (wasHiddenOrUnmeasured) {
-      // Snap synchronously when emerging from display:'none' / 0 width so thumb never desyncs
       thumbX.value = targetX;
       thumbIndexSV.value = selectedIndex;
     } else {
@@ -174,51 +192,22 @@ export function ScrubbableRail<T extends string>({
       const clamped = Math.max(0, Math.min(options.length - 1, index));
       const option = options[clamped];
       if (!option || option.value === value) return;
-      startTransition(() => {
-        onChange(option.value);
-      });
+      onChange(option.value);
     },
     [onChange, options, value]
-  );
-
-  const handleSelectSegmentPress = useCallback(
-    (index: number) => {
-      if (disabled) return;
-      const clamped = Math.max(0, Math.min(options.length - 1, index));
-      if (trackWidth > 0) {
-        const sw = trackWidth / count;
-        thumbX.value = withSpring(clamped * sw, SPRING_PRESETS.thumb);
-        thumbIndexSV.value = withSpring(clamped, SPRING_PRESETS.thumb);
-        lastDetentSV.value = clamped;
-      }
-      if (clamped !== selectedIndex) {
-        const dir: 1 | -1 = clamped > selectedIndex ? 1 : -1;
-        fireDetentFeedback(dir);
-        commitSelectionIndex(clamped);
-      }
-    },
-    [
-      commitSelectionIndex,
-      count,
-      disabled,
-      fireDetentFeedback,
-      lastDetentSV,
-      options.length,
-      selectedIndex,
-      thumbIndexSV,
-      thumbX,
-      trackWidth,
-    ]
   );
 
   const composedGesture = useMemo(() => {
     const pan = Gesture.Pan()
       .enabled(!disabled && count > 1)
-      .activeOffsetX([-8, 8])
+      .activeOffsetX([-10, 10])
       .failOffsetY([-12, 12])
       .onStart(() => {
         'worklet';
+        cancelAnimation(thumbX);
+        cancelAnimation(thumbIndexSV);
         startThumbX.value = thumbX.value;
+        thumbPressSV.value = withSpring(1, SPRING_PRESETS.pressDown);
       })
       .onUpdate((event) => {
         'worklet';
@@ -266,9 +255,42 @@ export function ScrubbableRail<T extends string>({
           scheduleOnRN(fireDetentFeedback, dir);
         }
         scheduleOnRN(commitSelectionIndex, targetIndex);
+      })
+      .onFinalize(() => {
+        'worklet';
+        thumbPressSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
       });
 
-    return pan;
+    const tap = Gesture.Tap()
+      .enabled(!disabled && count > 1)
+      .maxDuration(450)
+      .maxDistance(18)
+      .onBegin(() => {
+        'worklet';
+        thumbPressSV.value = withSpring(1, SPRING_PRESETS.pressDown);
+      })
+      .onEnd((event, success) => {
+        'worklet';
+        if (!success) return;
+        const w = innerWidthSV.value;
+        if (w <= 0) return;
+        const sw = w / count;
+        const targetIndex = clampNumber(Math.floor(event.x / sw), 0, count - 1);
+        thumbX.value = withSpring(targetIndex * sw, SPRING_PRESETS.thumb);
+        thumbIndexSV.value = withSpring(targetIndex, SPRING_PRESETS.thumb);
+        if (targetIndex !== lastDetentSV.value) {
+          const dir: 1 | -1 = targetIndex > lastDetentSV.value ? 1 : -1;
+          lastDetentSV.value = targetIndex;
+          scheduleOnRN(fireDetentFeedback, dir);
+        }
+        scheduleOnRN(commitSelectionIndex, targetIndex);
+      })
+      .onFinalize(() => {
+        'worklet';
+        thumbPressSV.value = withSpring(0, SPRING_PRESETS.pressReleaseQuick);
+      });
+
+    return Gesture.Exclusive(pan, tap);
   }, [
     commitSelectionIndex,
     count,
@@ -278,14 +300,22 @@ export function ScrubbableRail<T extends string>({
     lastDetentSV,
     startThumbX,
     thumbIndexSV,
+    thumbPressSV,
     thumbX,
   ]);
 
-  const thumbAnimatedStyle = useAnimatedStyle(() => ({
-    transform: [{ translateX: thumbX.value }],
-  }));
+  const thumbAnimatedStyle = useAnimatedStyle(() => {
+    const p = thumbPressSV.value;
+    return {
+      transform: [
+        { translateX: thumbX.value },
+        { scaleX: 1 + p * 0.028 },
+        { scaleY: 1 - p * 0.055 },
+      ],
+    };
+  });
 
-  const thumbHeight = Math.max(36, height - TRACK_PADDING * 2);
+  const thumbHeight = Math.max(38, height - TRACK_PADDING * 2);
 
   return (
     <View
@@ -330,7 +360,7 @@ export function ScrubbableRail<T extends string>({
               </Animated.View>
             ) : null}
 
-            <View style={styles.labelsRow}>
+            <View style={styles.labelsRow} pointerEvents="box-none">
               {options.map((option, idx) => (
                 <SegmentLabel
                   key={option.value}
@@ -338,10 +368,10 @@ export function ScrubbableRail<T extends string>({
                   index={idx}
                   selected={idx === selectedIndex}
                   disabled={disabled}
-                  onSelectIndex={handleSelectSegmentPress}
                   thumbIndexSV={thumbIndexSV}
                   activeColor={palette.textPrimary}
                   inactiveColor={palette.textMuted}
+                  onActivateIndex={commitSelectionIndex}
                 />
               ))}
             </View>
